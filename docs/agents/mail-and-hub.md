@@ -106,6 +106,23 @@ sends and receives exactly as before.
   m4b7290eb4130, md80cba4b906f]
 - **A hub that is connected without a valid session** for more than 30 seconds
   counts as one that is down: it is owed a copy.
+- **Every organization has its session before it is polled for**
+  (`payload::live::ready`). All organizations on one hub share a poll. One
+  polled for without its session looks like an old app to that hub for 90
+  seconds, and until then its own messages take one hub only. So each one's
+  health answer is read and its session opened first, also after a lost
+  connection. One that isn't ready is left out and tried again every second,
+  while the others go on over HTTP. After 30 seconds it is polled for as an
+  ordinary one, because its mail must arrive. A refused key and a hub that
+  offers no copies are polled as before, without waiting. [decided:
+  @coordinator-opus 2026-12-22 m0732da0e22da]
+- **A message taken back on one hub, while another still has a copy**, is kept
+  from the agent (`receiver::held_back`). The other hub is asked for it only once
+  its connection is 60 seconds old, so the sender's app can take it back there
+  too. If that hub still has it, it is delivered. An unsend isn't signed by the
+  sender, so one hub's word never removes another hub's copy. Known limit: with
+  the sender's app closed, the agent can still read the message. [decided:
+  @coordinator-opus 2026-12-22 m0b2c4c73f5f6]
 - **One hub never holds up another.** What is due is chosen from the hubs that can
   be asked now, each hub is asked side by side with the others, and a hub that
   gave no answer is not asked for the rest of that pass (`legs::drain`,

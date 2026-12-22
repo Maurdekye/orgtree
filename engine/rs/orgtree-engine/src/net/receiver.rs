@@ -602,6 +602,24 @@ pub(crate) async fn cancel(
     Ok(None)
 }
 
+/// A hub that is just back can hear of an unsend only from the sender's app, which must reach it first. A message
+/// already taken back on another hub is not asked for there before this much of the connection has passed
+/// (@coordinator-opus 2026-12-22 m0b2c4c73f5f6). Known limit: with the sender's app closed, it is still delivered.
+const UNSEND_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[nolog]
+fn heard_out(e: &Engine, org: i64, hub: &str) -> bool {
+    e.net.status.pin().get(&(org, hub.to_owned())).and_then(|s| s.since).is_some_and(|at| at.elapsed() >= UNSEND_GRACE)
+}
+
+/// Fixtures: this connection began longer ago than `UNSEND_GRACE`.
+#[cfg(test)]
+#[nolog]
+pub(super) fn long_connected(e: &Engine, org: i64, hub: &str) {
+    let since = Some(std::time::Instant::now() - UNSEND_GRACE);
+    e.net.status.pin().insert((org, hub.to_owned()), super::Status { connected: true, since, ..Default::default() });
+}
+
 /// Unread mail its sender took back on one hub, while another hub's copy may still stand (`claim_batch` holds it
 /// back). Once every other copy is on a hub that was removed, it is withdrawn; when one of those hubs can be asked
 /// again, its agent is woken to ask: once for each connection, then every few minutes.
@@ -636,7 +654,7 @@ pub(super) async fn held_back(e: &std::sync::Arc<Engine>) -> Result<()> {
         let epoch = left.iter().find_map(|h| {
             let (hub, address) = (h[0].as_str()?, h[1].as_str()?);
             let session = e.net.parts.load().iter().find(|p| p.org_id == org).and_then(|p| payload::capture(e, p, hub, address))?;
-            (!super::backed_off(e, address)).then_some(session.epoch)
+            (!super::backed_off(e, address) && heard_out(e, org, hub)).then_some(session.epoch)
         });
         let (Some(epoch), Some(agent)) = (epoch, agent) else { continue };
         let now = std::time::Instant::now();
@@ -836,6 +854,7 @@ pub(crate) async fn claim_batch(
     let mut tracked = HashMap::new();
     let mut anchors = HashMap::new();
     let wanted: HashSet<_> = items.iter().cloned().collect();
+    let unsent: HashSet<String> = rows.iter().filter(|r| r.get::<_, bool>(6)).map(|r| r.get(0)).collect();
     for row in rows {
         let mid: String = row.get(0);
         let anchor: String = row.get(1);
@@ -857,6 +876,7 @@ pub(crate) async fn claim_batch(
             && (origin.epoch.is_some() || !proof.as_ref().is_some_and(Value::is_object))
             && payload::retained(e, p, &hub, row.get(4), &mid, row.get(9), proof.as_ref())
             && origin.current(e, org, &hub)
+            && (!unsent.contains(&mid) || heard_out(e, org, &hub))
         {
             tracked.insert((mid, hub), origin);
         }

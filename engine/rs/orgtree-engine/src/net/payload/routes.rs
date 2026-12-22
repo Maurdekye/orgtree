@@ -211,6 +211,13 @@ pub(in crate::net) fn was_there(e: &Engine, p: &Part, hub: &str, address: &str, 
     owner.is_some_and(|o| book(e).saved.as_ref().and_then(|s| s.get(&(p.org_id, hub.to_owned()))).is_some_and(|s| s.owners.contains_key(&o)))
 }
 
+/// Did this hub ever offer copies, as far as is known here? Also before a restart.
+#[nolog]
+pub(super) fn offered(e: &Engine, org: i64, hub: &str) -> bool {
+    let slot = (org, hub.to_owned());
+    e.net.payload.sessions.pin().contains_key(&slot) || book(e).saved.as_ref().is_some_and(|s| s.contains_key(&slot))
+}
+
 /// The connection to this hub was lost. Who was there still counts for a while.
 #[nolog]
 pub(in crate::net) fn lost(e: &Engine, org: i64, hub: &str) {

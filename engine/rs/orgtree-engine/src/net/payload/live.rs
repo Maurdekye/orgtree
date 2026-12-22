@@ -39,6 +39,7 @@ pub(in crate::net) async fn observe(
         .iter()
         .all(|f| health["features"].as_array().is_some_and(|l| l.iter().any(|v| v == f)));
     if !offered {
+        e.net.payload.ordinary.pin().insert(slot.clone());
         e.net.payload.sessions.pin().remove(&slot);
         e.net.payload.offers.pin().remove(&slot);
         if let Err(error) = routes::forget(e, org, hub).await {
@@ -46,7 +47,8 @@ pub(in crate::net) async fn observe(
         }
         return;
     }
-    e.net.payload.offers.pin().insert(slot, Arc::new(Offer { health: health.clone(), credential }));
+    e.net.payload.offers.pin().insert(slot.clone(), Arc::new(Offer { health: health.clone(), credential }));
+    e.net.payload.ordinary.pin().remove(&slot);
     let part = e.net.parts.load().iter().find(|p| p.org_id == org).cloned();
     if let Some(p) = part {
         open(e, &p, hub, address).await;
@@ -63,6 +65,14 @@ impl std::fmt::Display for Refused {
     }
 }
 
+/// Can this offer be taken up on the connection as it is now?
+#[nolog]
+fn fits(e: &Engine, p: &Part, hub: &str, address: &str, offer: &Offer) -> bool {
+    offer.health["hub_id"].as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()).is_none_or(|i| receiver::active(e, p, hub, address, i))
+        && offer.credential == e.net.tokens.token_fingerprint(e, address)
+        && !e.net.tokens.is_held(address)
+}
+
 /// Take up what the hub last offered, once the organization is registered on
 /// that very instance with the credential the offer was read with. The poller
 /// asks before each poll; an offer is taken up, or refused, once. After a passing error (the database, a
@@ -71,11 +81,8 @@ impl std::fmt::Display for Refused {
 #[nolog]
 pub(in crate::net) async fn open(e: &Engine, p: &Part, hub: &str, address: &str) {
     let slot = (p.org_id, hub.to_owned());
-    let Some(offer) = e.net.payload.offers.pin().get(&slot).cloned() else { return };
-    let registered = offer.health["hub_id"].as_str().and_then(|s| uuid::Uuid::parse_str(s).ok()).is_none_or(|i| receiver::active(e, p, hub, address, i));
-    if !registered || offer.credential != e.net.tokens.token_fingerprint(e, address) || e.net.tokens.is_held(address) {
-        return;
-    }
+    let _turn = e.net.payload.opening.lock().await;
+    let Some(offer) = e.net.payload.offers.pin().get(&slot).cloned().filter(|o| fits(e, p, hub, address, o)) else { return };
     e.net.payload.offers.pin().remove(&slot);
     match bind(e, p, hub, address, &offer.health, offer.credential).await {
         Ok(()) => {}
@@ -86,10 +93,80 @@ pub(in crate::net) async fn open(e: &Engine, p: &Part, hub: &str, address: &str)
         }
         Err(error) => {
             e.net.payload.sessions.pin().remove(&slot);
+            e.net.payload.ordinary.pin().insert(slot);
             tracing::warn!(org = %p.slug, hub = %address, error = %format!("{error:#}"),
                 "this hub's signing key was not accepted; its mail is taken as single-hub mail");
         }
     }
+}
+
+/// How long a member without a session is left out of the poll. After it the member polls as an ordinary one: its
+/// mail must arrive, even when the session never opens.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(30);
+#[cfg(test)]
+pub(in crate::net) static IMPATIENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[nolog]
+fn patience() -> std::time::Duration {
+    #[cfg(test)]
+    if IMPATIENT.load(std::sync::atomic::Ordering::SeqCst) {
+        return std::time::Duration::ZERO;
+    }
+    PATIENCE
+}
+
+/// One member, its hub's id there, and its session.
+pub(in crate::net) type Member = ((Part, String), Option<Arc<Session>>);
+
+/// The members to poll this hub for now. A poll of a member without its session shows it as an app that may show a
+/// message twice, for 90 seconds, and its own messages then take one hub only. So each member's features are read and
+/// its session is opened first, and one whose session isn't open yet is left out for this poll, up to `PATIENCE`.
+/// `since`: when each was first left out. A hub that offers no copies, or whose key was refused, is polled as before,
+/// and so is one that answers nobody's `/healthz`: whether that poll waits is `threads::Asker`'s to say, and then
+/// `back` is asked before it goes.
+#[nolog]
+pub(in crate::net) async fn ready(e: &Engine, members: Vec<(Part, String)>, address: &str, since: &mut HashMap<i64, std::time::Instant>) -> Vec<Member> {
+    let looks: Vec<_> = members.iter().map(|(p, hub)| Box::pin(look(e, p, hub, address))).collect();
+    let looks = futures::future::join_all(looks).await;
+    let offers = looks.iter().flatten().any(|f| f.message_copies) || members.iter().any(|(p, hub)| routes::offered(e, p.org_id, hub));
+    let nobody = looks.iter().all(Option::is_none);
+    let mut out = Vec::with_capacity(members.len());
+    for ((p, hub), features) in members.into_iter().zip(looks) {
+        let session = capture(e, &p, &hub, address);
+        let slot = (p.org_id, hub.clone());
+        let ordinary = features.is_some_and(|f| !f.message_copies || e.net.payload.ordinary.pin().contains(&slot));
+        if session.is_some() || ordinary || nobody || !offers {
+            since.remove(&p.org_id);
+        } else {
+            let waited = since.entry(p.org_id).or_insert_with(std::time::Instant::now).elapsed();
+            if waited < patience() {
+                // what the hub said fits this connection no longer: ask it again
+                if features.is_some() && !e.net.payload.offers.pin().get(&slot).is_some_and(|o| fits(e, &p, &hub, address, o)) {
+                    e.net.presence.forget(p.org_id, &hub);
+                }
+                continue;
+            }
+            tracing::warn!(org = %p.slug, hub = %address, "no session with this hub could be opened; its mail is taken as single-hub mail meanwhile");
+        }
+        out.push(((p, hub), session));
+    }
+    out
+}
+
+/// A member here had no session because its hub's `/healthz` said nothing, and it has said something since.
+#[nolog]
+pub(in crate::net) fn back(e: &Engine, members: &[(Part, String)], sessions: &[Option<Arc<Session>>], since: &HashMap<i64, std::time::Instant>) -> bool {
+    members.iter().zip(sessions).any(|((p, hub), session)| {
+        session.is_none() && !since.contains_key(&p.org_id)
+            && e.net.presence.features_read(p.org_id, hub).is_some_and(|f| f.message_copies)
+            && !e.net.payload.ordinary.pin().contains(&(p.org_id, hub.clone()))
+    })
+}
+
+#[nolog]
+async fn look(e: &Engine, p: &Part, hub: &str, address: &str) -> Option<presence::Features> {
+    let features = presence::hub_features_known(e, p.org_id, hub, address).await;
+    open(e, p, hub, address).await;
+    features
 }
 
 #[nolog]

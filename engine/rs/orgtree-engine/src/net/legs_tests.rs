@@ -25,7 +25,7 @@ type Codes = Arc<StdMutex<Vec<u16>>>;
 type Shared = (String, Arc<StdMutex<Vec<(String, Value)>>>, Codes, Codes, Arc<StdMutex<u64>>);
 
 #[nolog]
-async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::http::Uri, body: axum::body::Bytes) -> axum::response::Response {
+async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::http::Uri, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> axum::response::Response {
     if uri.path() == "/healthz" {
         // any 32 bytes: these tests verify no signature
         let key = json!({"version": "1", "public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"});
@@ -43,6 +43,12 @@ async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::ht
         return (StatusCode::from_u16(code).unwrap(), Json(json!({"id": file}))).into_response();
     }
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    if uri.path() == "/api/poll" {
+        let who: Vec<&str> = headers["x-org-auth"].to_str().unwrap().split(' ').map(|a| a.split(':').next().unwrap()).collect();
+        seen.lock().unwrap().push(("/api/poll".into(), json!({"who": who, "once": body["receiver_dedup_v1"]})));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        return Json(json!({})).into_response();
+    }
     seen.lock().unwrap().push((uri.path().to_string(), body.clone()));
     if uri.path() == "/api/threads" {
         // `uploads` says what it answers here too
@@ -1052,4 +1058,116 @@ async fn who_is_on_a_hub_is_stored_until_the_hub_says_otherwise_or_a_month_passe
     forget_removed_hub_keys(&w.c, w.org).await.unwrap();
     payload::live::observe(&w.engine, w.org, "h2", &w.part.hubs[1].1, &json!({"ok": true, "hub_id": UUIDS[1], "features": ["threads"]}), None).await;
     assert_eq!(w.c.query_one("SELECT count(*) FROM ot.net_contact_hubs", &[]).await.unwrap().get::<_, i64>(0), 0);
+}
+
+// ---------------------------------------------------------------- several organizations on one hub
+
+const SECOND: &str = "second.fake";
+
+/// A second organization on the first hub, and that hub's poller. Nobody has read anything of the hub yet.
+#[nolog]
+async fn two_orgs() -> (World, [Hub; 2], i64, CancellationToken) {
+    let (w, h) = two().await;
+    let org: i64 = w
+        .c
+        .query_one("INSERT INTO ot.orgs(uuid,slug,name,settings,net) SELECT gen_random_uuid(),'second','Second','{}',net FROM ot.orgs WHERE id=$1 RETURNING id", &[&w.org])
+        .await
+        .unwrap()
+        .get(0);
+    w.engine.orgs.insert(crate::orgs::provisional(org, "second".into(), "second".into(), "Second".into()));
+    let second = Part { org_id: org, slug: "second".into(), name: "Second".into(), net_slug: SECOND.into(), secret: "second-sec".into(), ..w.part.clone() };
+    w.engine.net.parts.store(Arc::new(vec![w.part.clone(), second]));
+    w.engine.net.payload.close_for_test(w.org, "h1");
+    w.engine.net.presence.forget(w.org, "h1");
+    h[0].clear();
+    (w, h, org, CancellationToken::new())
+}
+
+/// Every poll since the last look: who it was for, and who of them shows a message once.
+#[nolog]
+fn polls(h: &Hub) -> Vec<(Vec<String>, Vec<String>)> {
+    let mut seen = h.seen.lock().unwrap();
+    let polls = seen.iter().filter(|(p, _)| p == "/api/poll").map(|(_, b)| {
+        let mut who: Vec<String> = b["who"].as_array().unwrap().iter().map(|v| v.as_str().unwrap().into()).collect();
+        who.sort();
+        (who, b["once"].as_object().map(|o| o.keys().cloned().collect()).unwrap_or_default())
+    }).collect();
+    seen.clear();
+    polls
+}
+
+#[nolog]
+fn both() -> (Vec<String>, Vec<String>) {
+    let all = vec![RECIPIENT_SLUG.to_string(), SECOND.to_string()];
+    (all.clone(), all)
+}
+
+#[nolog]
+async fn while_it_polls(w: &World, h: &Hub, stop: &CancellationToken, secs: u64) -> Vec<(Vec<String>, Vec<String>)> {
+    let task = tokio::spawn(super::poller(w.engine.clone(), h.addr.clone(), stop.clone()));
+    tokio::time::sleep(Duration::from_secs(secs)).await;
+    let seen = polls(h);
+    assert!(!task.is_finished());
+    // the caller goes on with the same poller
+    drop(task);
+    seen
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn every_organization_shows_a_message_once_from_its_first_poll_on() {
+    let (w, h, org, stop) = two_orgs().await;
+    let first = while_it_polls(&w, &h[0], &stop, 3).await;
+    assert!(!first.is_empty() && first.iter().all(|p| p.0 == p.1), "after the start: {:?}", &first[..first.len().min(3)]);
+    assert_eq!(first.last(), Some(&both()));
+    // the connection is lost and comes back
+    for o in [w.org, org] {
+        set_status(&w.engine, o, "h1", false, Some("unreachable".into()));
+    }
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let again = polls(&h[0]);
+    assert!(again.len() > 3 && again.iter().all(|p| p.0 == p.1), "after it came back: {again:?}");
+    assert_eq!(again.last(), Some(&both()));
+    stop.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_organization_whose_session_cannot_open_yet_is_left_out_and_the_others_go_on() {
+    let (w, h, org, stop) = two_orgs().await;
+    w.c.batch_execute(&format!(
+        "CREATE FUNCTION ot.not_now() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'not now'; END $$;
+         CREATE TRIGGER not_now BEFORE INSERT ON ot.net_hub_keys FOR EACH ROW WHEN (NEW.org_id={org}) EXECUTE FUNCTION ot.not_now();"
+    ))
+    .await
+    .unwrap();
+    let one = (vec![RECIPIENT_SLUG.to_string()], vec![RECIPIENT_SLUG.to_string()]);
+    let seen = while_it_polls(&w, &h[0], &stop, 4).await;
+    assert!(seen.len() >= 2 && seen.iter().all(|p| *p == one), "{seen:?}");
+    // an error that stays: its mail must arrive all the same
+    payload::live::IMPATIENT.store(true, std::sync::atomic::Ordering::SeqCst);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let seen = polls(&h[0]);
+    payload::live::IMPATIENT.store(false, std::sync::atomic::Ordering::SeqCst);
+    assert_eq!(seen.last(), Some(&(both().0, one.1.clone())));
+    // and when it passes, both are there with their sessions
+    w.c.batch_execute("DROP TRIGGER not_now ON ot.net_hub_keys").await.unwrap();
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(polls(&h[0]).last(), Some(&both()));
+    stop.cancel();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_organization_whose_hub_key_is_refused_is_polled_as_before_at_once() {
+    let (w, h, org, stop) = two_orgs().await;
+    let id: uuid::Uuid = UUIDS[0].parse().unwrap();
+    let other = json!({"1": "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI"});
+    w.c.execute("INSERT INTO ot.net_hub_keys (org_id,hub,instance,keys,accepted) VALUES ($1,'h1',$2,$3,'first_use')", &[&org, &id, &other]).await.unwrap();
+    let seen = while_it_polls(&w, &h[0], &stop, 3).await;
+    assert!(!seen.is_empty() && seen.iter().all(|p| *p == (both().0, vec![RECIPIENT_SLUG.to_string()])), "{seen:?}");
+    stop.cancel();
 }

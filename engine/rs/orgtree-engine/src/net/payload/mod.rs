@@ -21,6 +21,10 @@ pub(super) struct State {
     book: std::sync::Mutex<routes::Book>,
     /// what each hub last offered, until a session is opened with it (`live::open`)
     offers: papaya::HashMap<(i64, String), Arc<live::Offer>>,
+    /// hubs polled as ordinary ones, as their last health answer decided: they offer no copies, or their key was refused
+    ordinary: papaya::HashSet<(i64, String)>,
+    /// one session is opened at a time, so nobody takes one that is just being opened for a refused one
+    opening: tokio::sync::Mutex<()>,
     /// messages whose files are being read for their hashes; false: one could not be read
     pub(super) hashing: std::sync::Mutex<HashMap<i64, bool>>,
     /// mail whose agent was woken to ask a hub again (`receiver::held_back`): mail, session, when

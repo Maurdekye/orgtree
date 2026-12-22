@@ -31,6 +31,7 @@ pub(crate) async fn pair() -> (World, [FakeHub290; 2]) {
             w.engine.net.presence.hub_id_read(w.org, id).as_deref(),
             Some(UUIDS[i])
         );
+        receiver::long_connected(&w.engine, w.org, id);
     }
     (w, h)
 }
@@ -1300,6 +1301,45 @@ async fn held_back_mail_wakes_its_agent_once_for_each_connection() {
     }
     assert!(w.front_rx.try_recv().is_ok());
     assert!(w.front_rx.try_recv().is_err(), "once");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_message_taken_back_on_one_hub_is_not_asked_for_as_soon_as_the_other_is_back() {
+    let (mut w, h, poll) = signed_pair().await;
+    configured(&w, &w.part.hubs).await;
+    for (n, mid) in ["heard", "never"].into_iter().enumerate() {
+        assert_eq!(sender_send(&h[1].addr, json!({"id": mid, "to": RECIPIENT_SLUG, "body": "x"})).await.0, 200);
+        arrives(&w, &h[0], &poll, mid).await;
+        receive_file(&w, &poll, 1, mid, b"abc").await;
+        cancel_news(&w, &cancel_request(&w).await, &[mid]).await;
+        // the other hub was down and is back
+        set_status(&w.engine, w.org, "h2", false, Some("unreachable".into()));
+        presence::hub_features_known(&w.engine, w.org, "h2", &h[1].addr).await.unwrap();
+        payload::live::observe(&w.engine, w.org, "h2", &h[1].addr, &health_of(UUIDS[1], &[HubKey::new(2, 1).wire()]), None).await;
+        set_status(&w.engine, w.org, "h2", true, None);
+        assert!(payload::capture(&w.engine, &w.part, "h2", &h[1].addr).is_some());
+        while w.front_rx.try_recv().is_ok() {}
+        receiver::held_back(&w.engine).await.unwrap();
+        assert!(w.front_rx.try_recv().is_err(), "nobody is started for it yet");
+        let batch = claim(&w, mid).await;
+        assert_eq!((batch.approved_ids.len(), batch.cancelled_ids.len()), (0, 1), "{mid}: the agent does not get the text");
+        assert_eq!(h[1].state.lock().unwrap().claim_calls, 0, "the hub is not asked");
+        assert_eq!(count(&w, mid).await, (1, 1));
+        if n == 0 {
+            // the sender's app passes the unsend on there too
+            let s = payload::capture(&w.engine, &w.part, "h2", &h[1].addr).unwrap();
+            let origin = cancels::CancelOrigin { instance: UUIDS[1].parse().unwrap(), recipient: receiver::owner(&w.part), epoch: Some(s.epoch) };
+            crate::domain::orginbox::cancel_inbound_from(&w.engine, w.org, "h2", mid, Some(&origin)).await.unwrap();
+            assert_eq!(count(&w, mid).await, (0, 0));
+        }
+    }
+    // POSITIVE CONTROL: the hub never hears of the unsend, and its copy is delivered after the wait
+    receiver::long_connected(&w.engine, w.org, "h2");
+    receiver::held_back(&w.engine).await.unwrap();
+    assert!(w.front_rx.try_recv().is_ok());
+    assert_eq!(claim(&w, "never").await.approved_ids.len(), 1);
 }
 
 #[tokio::test]

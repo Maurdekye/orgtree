@@ -156,6 +156,8 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Status {
     connected: bool,
+    /// when this connection began
+    since: Option<Instant>,
     last_ok: Option<String>,
     error: Option<String>,
 }
@@ -596,6 +598,11 @@ fn set_status(engine: &Engine, org_id: i64, hub_id: &str, connected: bool, error
     let prev = map.get(&key).cloned().unwrap_or_default();
     let next = Status {
         connected,
+        since: match prev.connected {
+            true if connected => prev.since,
+            false if connected => Some(Instant::now()),
+            _ => None,
+        },
         last_ok: if connected { Some(now_iso()) } else { prev.last_ok.clone() },
         error: if connected { None } else { error },
     };
@@ -1162,18 +1169,41 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
     let mut more = false;
     // when this hub last refused the poll's feed news (HTTP 422)
     let mut feeds_refused: Option<std::time::Instant> = None;
+    // members without a session with this hub yet, and since when (`payload::live::ready`)
+    let mut unready: std::collections::HashMap<i64, std::time::Instant> = std::collections::HashMap::new();
+    let mut left_out = false;
     while !stop.is_cancelled() {
+        if std::mem::take(&mut left_out) {
+            wait = 0;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                _ = stop.cancelled() => break,
+            }
+        }
         let parts = engine.net.parts.load_full();
         let members: Vec<(Part, String)> = parts
             .iter()
             .filter_map(|p| p.hubs.iter().find(|(id, a)| a == &addr && p.registered.contains(id)).map(|(id, _)| (p.clone(), id.clone())))
             .collect();
         if members.is_empty() || backed_off(&engine, &addr) || engine.net.tokens.is_held(&addr) {
+            unready.clear();
             tokio::select! {
                 _ = tokio::time::sleep(Duration::from_secs(1)) => {}
                 _ = stop.cancelled() => break,
             }
             continue;
+        }
+        // One binding per member for both cancellation news and copies, captured before selecting cursors or
+        // dispatching either transport.
+        let all = members.len();
+        let (members, sessions): (Vec<_>, Vec<_>) = payload::live::ready(&engine, members, &addr, &mut unready).await.into_iter().unzip();
+        left_out = members.len() < all;
+        if members.is_empty() {
+            continue;
+        }
+        if left_out {
+            // the others go on, and it is looked at again soon
+            wait = 0;
         }
         let auth = members.iter().map(|(p, _)| p.auth()).collect::<Vec<_>>().join(" ");
         let member_ids: Vec<_> = members.iter().map(|(p,_)|p.org_id).collect();
@@ -1191,13 +1221,11 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
             threads::Ask::Plain => (None, Vec::new(), false),
             threads::Ask::Threads { body, sent, quick } => (Some(body), sent, quick),
         };
-        let sent_reactions = reactions::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused()).await;
-        // One binding per member for both cancellation news and copies,
-        // captured before selecting cursors or dispatching either transport.
-        for (p, h) in &members {
-            payload::live::open(&engine, p, h, &addr).await;
+        if payload::live::back(&engine, &members, &sessions, &unready) {
+            left_out = true;
+            continue;
         }
-        let sessions: Vec<_> = members.iter().map(|(p, h)| payload::capture(&engine, p, h, &addr)).collect();
+        let sent_reactions = reactions::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused()).await;
         let epochs: Vec<_> = sessions.iter().map(|s| s.as_ref().map(|s| s.epoch)).collect();
         let sent_cancels = cancels::attach_poll(&engine, &members, &addr, &mut ask, &sent, asker.refused(), &epochs).await;
         payload::live::attach_poll(&members, &sessions, &mut ask);
@@ -1214,9 +1242,14 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         }
         // the hub's stream when it offers one (Mail hub 2.5.0), else the HTTP long poll
         let hub_token = engine.net.tokens.token_for(&engine, &addr);
-        let polled = tokio::select! {
-            p = carrier.poll_with_token(&addr, &auth, hub_token.as_deref(), wait, ask.as_ref()) => p,
-            _ = stop.cancelled() => break,
+        // The stream speaks for the members it was opened with, so it waits until all are there.
+        let polled = if left_out {
+            stream::Polled::Http
+        } else {
+            tokio::select! {
+                p = carrier.poll_with_token(&addr, &auth, hub_token.as_deref(), wait, ask.as_ref()) => p,
+                _ = stop.cancelled() => break,
+            }
         };
         if carrier.take_dropped() {
             // this answer was asked for on the old connection: what it says of who is there is not taken
