@@ -1630,8 +1630,10 @@ pub async fn file(
     // Inbox uploads and downloaded parts share uploads/<owner>/@org-inbox.
     // Authorize against that owner, not the unrelated org in the URL. Resolve
     // the root as well as the file so spelling/relative aliases cannot bypass it.
+    let mut received = None;
     if let Ok(root) = std::fs::canonicalize(e.cfg.path("uploads")) {
         let root = crate::config::strip_verbatim(&root);
+        received = super::received_file::part_of(&root, &canon);
         if scope::path_within(&canon.to_string_lossy(), &root.to_string_lossy()) {
             let mut relative = canon.components().skip(root.components().count());
             let owner = relative.next().map(|c| c.as_os_str().to_string_lossy().to_string());
@@ -1663,21 +1665,30 @@ pub async fn file(
             .await?;
         allowed = named.get(0);
     }
-    drop(client);
     if !allowed {
         return Err(ApiError::forbidden("that file is outside this organization's folders"));
     }
+    // a file received through a mail hub is `<n>.part` on disk: the name it was sent under says what it is
+    let name = match &received {
+        Some(part) => super::received_file::recorded_name(&**client, org.id, part, &[q.path.clone(), canon.to_string_lossy().into_owned()]).await?,
+        None => None,
+    };
+    drop(client);
     if q.media.unwrap_or(false) {
         let mut ranges = headers.get_all(header::RANGE).iter();
         let range = ranges.next().map(|r| r.to_str().unwrap_or(""));
         let range = if ranges.next().is_some() { Some("") } else { range };
-        return super::media_file::serve(&canon, range).await.map_err(|status| {
+        return super::media_file::serve(&canon, name.as_deref().map_or(canon.as_path(), FsPath::new), range).await.map_err(|status| {
             ApiError::new(status, if status == axum::http::StatusCode::PAYLOAD_TOO_LARGE {
                 "Playback is limited to 256 MiB; download the file instead"
             } else { "Media preview unavailable; download the file instead" })
         });
     }
-    stream_download(&canon).await
+    let mut response = stream_download(&canon).await?;
+    if let Some(name) = name {
+        super::received_file::describe(response.headers_mut(), &name);
+    }
+    Ok(response)
 }
 
 /// The file as a STREAMED body: a delivery can be tens of GB, so it is never read
