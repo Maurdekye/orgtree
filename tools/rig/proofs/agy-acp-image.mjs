@@ -4,6 +4,7 @@
 //   imgrej: rejectImage=true -> first prompt rejected with -32602, driver retries text-only
 //           (image_count=0) and completes turn cleanly without error.
 //   imgcap: imageCapability=false -> sends text-only (image_count=0) directly.
+//   imgmid: a PNG that arrives during the turn goes into it as an image block.
 //   imgbig: > 5 MiB PNG exceeds inline cap -> sends text-only (image_count=0) directly.
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/agy-acp-image.mjs
 
@@ -12,7 +13,7 @@ import path from 'node:path'
 import { SEED_SETTLE_TIMEOUT } from '../seed-settle.mjs'
 import { Proof } from '../proof.mjs'
 
-const AGENTS = ['imgok', 'imgrej', 'imgcap', 'imgbig']
+const AGENTS = ['imgok', 'imgrej', 'imgcap', 'imgbig', 'imgmid']
 
 export async function setup() {
   return {
@@ -38,6 +39,7 @@ export default async function (rig) {
       imgok: { turns: [{ name: 'ok', match: 'IMG-OK', steps: [{ text: 'Saw red PNG inline.' }] }] },
       imgrej: { turns: [{ name: 'rej', match: 'IMG-REJ', steps: [{ text: 'Fell back to attachment path.' }] }] },
       imgcap: { turns: [{ name: 'nocap', match: 'IMG-NOCAP', steps: [{ text: 'No image capability.' }] }] },
+      imgmid: { turns: [{ name: 'wait', match: 'IMG-WAIT', steps: [{ wait_steer_ms: 30000 }, { text: 'Done.' }] }, { name: 'mid', match: 'IMG-MID', steps: [{ text: 'Saw it.' }] }] },
       imgbig: { turns: [{ name: 'big', match: 'IMG-BIG', steps: [{ text: 'Oversized image sent by path.' }] }] },
     },
     default: { turns: [{ name: 'default', steps: [{ text: 'OK.' }] }] },
@@ -114,6 +116,12 @@ export default async function (rig) {
     !big1.error && bigPrompts.length === 1 && bigPrompts[0].image_count === 0
     && /oversized\.png/.test(bigPrompts[0].text ?? ''),
     { error: big1.error, prompts: bigPrompts.map(x => ({ count: x.image_count })) })
+
+  await rig.userMail('imgmid', 'IMG-WAIT: wait for a picture.')
+  await rig.waitFor(() => log('imgmid', 'step').some(l => l.step?.wait_steer_ms), { what: 'imgmid waiting', timeout: SEED_SETTLE_TIMEOUT })
+  await sendWith('imgmid', 'IMG-MID: here it is.', smallPng)
+  const mid = await rig.waitFor(() => log('imgmid', 'prompt_received').find(l => (l.text ?? '').includes('IMG-MID')), { what: 'the picture', timeout: SEED_SETTLE_TIMEOUT })
+  p.check('imgmid: a picture that arrives during the turn goes into it', mid.active_turn === true && mid.image_count === 1 && /an IMAGE, sent along/.test(mid.text), mid)
 
   // Remove the 5.2 MiB temp file once done so evidence/runs stay small.
   fs.rmSync(hugePng, { force: true })
