@@ -64,7 +64,7 @@ export const isCatalogTier = (t: CatalogTierEntry): boolean =>
   CATALOG_TIER_RE.test(t.tier) && !/^(or|ls)-/.test(t.tier) && t.tier !== 'project' && PROVIDERS.has(t.provider)
 
 // Two lists are shown in the order their tiers joined them; a tier not named here follows in catalog order.
-const LEGACY_ORDER = ['pro', 'flash', 'argon', 'carbon']
+const LEGACY_ORDER = ['pro', 'flash', 'argon', 'carbon', 'hydrogen']
 const CONDITIONAL_ORDER = ['argon', 'krypton', 'neon', 'carbon', 'titanium', 'helium']
 const known = (first: readonly string[], ids: readonly string[]): string[] =>
   [...first.filter((t) => ids.includes(t)), ...ids.filter((t) => !first.includes(t))]

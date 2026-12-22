@@ -157,11 +157,11 @@ export const CODEX_TIER_SEAT = pick(CODEX_TIERS, SHIPPED_TABLES.seats)
  *  $0.75 launch price is a promo), pro $2 → 2 (the >200K long-context
  *  surcharge never sets a seat). */
 /** Hydrogen (`gemini-4-hydrogen`, user 2026-11-12) stands right after Flash, so it takes Flash's place in the
- *  default order while Flash is hidden as legacy. It is ALWAYS offered, unlike the conditional Gemini 4 tiers
- *  (user 2026-11-13 "make hydrogen always available unconditionally regardless of the check"). Seat 1 by the
+ *  default order. It waits on no list, unlike the conditional Gemini 4 tiers (user 2026-11-13 "make hydrogen always
+ *  available unconditionally regardless of the check"), and is opt-in legacy since USER 2026-12-22 m6d3676ab0671. Seat 1 by the
  *  input-price rule ($1.5 per million), a placeholder like its letter until a real turn. */
 /** Helium (`gemini-helium`, USER 2026-12-18 m95b52e782358) stands right after Hydrogen: a light model in its class at
- *  its seat 1, CONDITIONAL (offered only while agy lists it); Hydrogen is not replaced. Letter E: H is Hydrogen's. */
+ *  its seat 1, CONDITIONAL (offered only while agy lists it); it replaced Hydrogen on 2026-12-22. Letter E: H is Hydrogen's. */
 export const ANTIGRAVITY_TIERS = [...SHIPPED_TABLES.family.google]
 export const ANTIGRAVITY_TIER_LETTER = pick(ANTIGRAVITY_TIERS, SHIPPED_TABLES.letters)
 /** Argon and Krypton seats are PLACEHOLDERS copied from pro (coordinator ruling
