@@ -38,9 +38,9 @@ profile can differ from the ambient account. Verified at `2ec8c0e`:
 
 ## Legacy models
 
-**App settings > Runtime > Show legacy models** is a renderer localStorage preference `orgtree-show-legacy-models`, default off. The control is in Runtime, not Providers. It covers Gemini Pro and, since Gemini Hydrogen took its place, Gemini 3.8 Flash; what follows about Gemini Pro holds for Flash too (`flash · legacy`). Off, Gemini Pro is left out of every hire and model chooser. On, it comes back marked legacy: as `pro · legacy` in the canvas agent and project menus' hire submenus, as a dashed hire token whose tooltip ends in `· legacy`, and in the tooltip of its agent Model tab option. The Providers model-tier list and the docket **Staff…** menu never list Gemini Pro: the engine leaves legacy tiers out of both. Existing agents on Gemini Pro retain their model and remain visible either way. It does not buy entitlement, change runtime credentials, restart the app or alter a model's price.
+**App settings > Runtime > Show legacy models** is a renderer localStorage preference `orgtree-show-legacy-models`, default off. The control is in Runtime, not Providers. It covers Gemini Pro, Gemini 3.8 Flash and, since Gemini Helium took its place in 4.15.0, Gemini Hydrogen; what follows about Gemini Pro holds for those too (`flash · legacy`). Off, Gemini Pro is left out of every hire and model chooser. On, it comes back marked legacy: as `pro · legacy` in the canvas agent and project menus' hire submenus, as a dashed hire token whose tooltip ends in `· legacy`, and in the tooltip of its agent Model tab option. The Providers model-tier list and the docket **Staff…** menu never list Gemini Pro: the engine leaves legacy tiers out of both. Existing agents on Gemini Pro retain their model and remain visible either way. It does not buy entitlement, change runtime credentials, restart the app or alter a model's price.
 
-Gemini 4 Argon and Gemini 4 Carbon are legacy models: they show only with this setting on, marked legacy. The toggle label reflects the active opt-in legacy models (shipped defaults: **Show legacy models (Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon)**). A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
+Gemini 4 Argon and Gemini 4 Carbon are legacy models: they show only with this setting on, marked legacy. The toggle label reflects the active opt-in legacy models (shipped defaults: **Show legacy models (Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon, Gemini Hydrogen)**). A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
 
 ## Local model catalog (`model-catalog.json`)
 
@@ -56,7 +56,7 @@ Terra left this setting in 4.4.6 (user 2026-10-26): it is a current Codex tier a
 
 Gemini Titanium (T, seat 4 as an estimate) appears while the default or an enabled registered Antigravity account's model list names a Gemini Titanium model, with the effort levels that list shows; the chosen login itself must list it when placing or switching (4.13.0).
 
-Gemini Helium (E, seat 1, right after Hydrogen) appears while the default or an enabled registered Antigravity account's model list reports `gemini-helium`, with low, medium, high and xhigh like Hydrogen; the chosen login itself must list it when placing or switching, and Hydrogen stays offered beside it (4.14.0).
+Gemini Helium (E, seat 1, right after Hydrogen) appears while the default or an enabled registered Antigravity account's model list reports `gemini-helium`, with low, medium, high and xhigh like Hydrogen; the chosen login itself must list it when placing or switching (4.14.0). From 4.15.0 it takes the place of Hydrogen, now legacy.
 
 Gemini Neon is prepared speculatively ahead of provider availability. Like Krypton,
 it appears after the default or an enabled registered Antigravity account's model list reports `gemini-4-neon`, and the chosen login itself must list it when placing or switching. Its N

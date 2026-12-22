@@ -1,9 +1,9 @@
 // Proof: a turn on an Antigravity model the account cannot run ends soon, with a plain reason
-// (USER 2026-11-13 m6258781910ea: Gemini Hydrogen is offered on every Antigravity account whatever
+// (USER 2026-11-13 m6258781910ea: Gemini Hydrogen may be placed on every Antigravity account whatever
 // `agy models` lists, so its turns "will fail until the account really has access", and must fail
 // with a clear "not available on this account", never hang).
-//   - the fake agy's registry lists Carbon and no Hydrogen; Hydrogen is offered and hired anyway,
-//     and Flash, a legacy model now, is not offered
+//   - the fake agy's registry lists Carbon and no Hydrogen; Hydrogen, legacy since 2026-12-22, is
+//     not offered, like Flash, and is hired anyway when named
 //   - the CLI refuses the model in its own words: the turn ends at once, and its error says the
 //     model is not available on this Antigravity account, with the CLI's words kept in brackets
 //   - the CLI fails without naming a model: the account's own list is the evidence, same reason
@@ -58,12 +58,10 @@ export default async function (rig) {
   await rig.api('POST', '/api/providers/agy-models/refresh')
   await rig.waitFor(async () => (await offered()).includes('carbon'), { what: 'the engine to read the registry that lists Carbon', timeout: 30000 })
   p.check('control: the account lists Carbon, so Carbon is offered', (await offered()).includes('carbon'), await offered())
-  p.check('Hydrogen is offered although the account does not list it', (await offered()).includes('hydrogen') && (await staffed()).includes('hydrogen'),
+  p.check('Flash and Hydrogen are legacy models: neither the providers rows nor staffing offer them', ![...(await offered()), ...(await staffed())].some((t) => ['flash', 'hydrogen'].includes(t)),
     { offered: await offered(), staffed: await staffed() })
-  p.check('Flash is a legacy model: neither the providers rows nor staffing offer it', !(await offered()).includes('flash') && !(await staffed()).includes('flash'),
-    { offered: await offered(), staffed: await staffed() })
-  const row = ((await google())?.tiers ?? []).find((t) => t.tier === 'hydrogen')
-  p.check('the Hydrogen row is the catalog row (gemini-4-hydrogen, letter H, seat 1)', row?.model === 'gemini-4-hydrogen' && row?.letter === 'H' && row?.seat === 1, row)
+  const row = ((await rig.api('GET', '/api/providers')).catalog?.tiers ?? []).find((t) => t.tier === 'hydrogen')
+  p.check('Hydrogen keeps its catalog row, marked legacy (letter H, seat 1)', row?.letter === 'H' && row?.seat === 1 && row?.effective_legacy === 'opt_in', row)
 
   // 2. hired anyway
   let r = await refusal(rig.op({ op: 'hire', name: 'hyd', parent: 'boss', tier: 'hydrogen', title: 'Hydrogen seat' }))

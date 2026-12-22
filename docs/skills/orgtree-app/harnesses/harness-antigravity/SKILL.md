@@ -204,7 +204,7 @@ tools.orgtree_disabled currently restores no Antigravity tools: its existing nat
 
 ## Conditional Helium
 
-Gemini Helium (`gemini-helium`, E, 4.14.0; USER 2026-12-18) is a light model in Hydrogen's class: seat 1, Hydrogen's price and its four levels (low, medium, high, xhigh). It is offered only while the account's `agy models` lists `gemini-helium`, bare or with an effort suffix; the id has no version part, so there is no version pin. Hydrogen is not replaced and stays always offered. No real Helium turn has been verified.
+Gemini Helium (`gemini-helium`, E, 4.14.0; USER 2026-12-18) is a light model in Hydrogen's class: seat 1, Hydrogen's price and its four levels (low, medium, high, xhigh). It is offered only while the account's `agy models` lists `gemini-helium`, bare or with an effort suffix; the id has no version part, so there is no version pin. It replaced Hydrogen in 4.15.0: Hydrogen is a legacy model, shown only with **Show legacy models** on, and can still be placed by name. No real Helium turn has been verified.
 
 ## Conditional Titanium
 

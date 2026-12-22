@@ -26,9 +26,16 @@ Changing the account of a usage-limit frozen live agent no longer refuses with `
 
 [decided: USER 2026-12-13 m6bbb06244062 ("attempting to swithc a frozen agent's account should act like a continue_on rather than be denied"); verified: `runtime/freeze.rs`, `domain/{ops,undo}.rs`, `canvas/{modals,deskmodel}.tsx`, `api.ts`, `types.ts`, `tests/frozen-account-switch.test.tsx`]
 
+## Gemini Hydrogen permanently legacy; Helium takes its place (2026-12-22, 4.15.0)
+
+Hydrogen is `"legacy": "opt_in"` in `shipped_catalog.json`, so it leaves `orgtree_list_tiers`, the staffing options, the providers rows and every desktop chooser, and comes back marked legacy with **Show legacy models** on (the toggle names it). Its availability stays `always`: like Flash it can be placed by name on any Antigravity login. Seats on it keep running with their letter, colour and seat cost. A `model-catalog.json` that gives Hydrogen its own `legacy` value wins; one silent on it keeps the shipped value.
+
+Helium takes Hydrogen's seats in the built-in devteam (antigravity): coordinator, redteam, curator and Quick chat. The Hydrogen text's digest is in `SHIPPED_EARLIER`, so an unedited seeded copy refreshes; an edited one stays and says "hydrogen is a legacy model and is no longer offered" on those seats. Quick chat's own fallback follows the catalog order, where Helium is next. Consequence, accepted: no Gemini tier is offered unconditionally any more. Where a Google login lists no Helium, those seats block until another model is picked, and an Antigravity login that lists none of the current Gemini models offers none.
+[decided: USER 2026-12-22 m6d3676ab0671 ("also please mark hydrogen as legacy"); the template and Quick chat move: @coordinator-opus; verified: `providers/{catalog,catalog_tests,mod}.rs`, `domain/templates.rs`, `domain/staffing/menu_availability_tests.rs`, `tests/hydrogen.test.tsx`]
+
 ## Gemini Helium, a light conditional tier (2026-12-18, 4.14.0)
 
-Helium (`helium`, model `gemini-helium`, letter E) is a light Gemini tier in Hydrogen's class, declared right after Hydrogen in `providers/catalog.rs` and `ANTIGRAVITY_TIERS`. It is CONDITIONAL on its exact id: offered only while the account's `agy models` lists `gemini-helium`, bare or with an effort suffix (`agy_offers` via `agy_models::listed`), per Google account like every conditional Gemini tier. Hydrogen is not replaced: it stays current and always offered. The id has no version part, so the tier has no version pin and its display name is plain "Gemini Helium" (agy's own label). Seat 1 by the input-price rule; levels low, medium, high and xhigh, with max and persistent clamped to xhigh (`antigravity_effort`), as Hydrogen and Neon. Turns are priced at $1.50 in, $0.15 cached and $7.50 out per million (`runtime/agy.rs::request_cost_in_band`), not marked estimated. Context 1,048,576. Desktop colour `--tier-helium: #ffb6c1`, with Hydrogen's dark backing for the hire button on the light themes.
+Helium (`helium`, model `gemini-helium`, letter E) is a light Gemini tier in Hydrogen's class, declared right after Hydrogen in `providers/catalog.rs` and `ANTIGRAVITY_TIERS`. It is CONDITIONAL on its exact id: offered only while the account's `agy models` lists `gemini-helium`, bare or with an effort suffix (`agy_offers` via `agy_models::listed`), per Google account like every conditional Gemini tier. It replaced Hydrogen on 2026-12-22 (section above). The id has no version part, so the tier has no version pin and its display name is plain "Gemini Helium" (agy's own label). Seat 1 by the input-price rule; levels low, medium, high and xhigh, with max and persistent clamped to xhigh (`antigravity_effort`), as Hydrogen and Neon. Turns are priced at $1.50 in, $0.15 cached and $7.50 out per million (`runtime/agy.rs::request_cost_in_band`), not marked estimated. Context 1,048,576. Desktop colour `--tier-helium: #ffb6c1`, with Hydrogen's dark backing for the hire button on the light themes.
 
 Measured: `agy models` on the google-1 profile (agy 1.5.32, 2026-12-18 17:58Z) lists `gemini-helium-{low,medium,high,xhigh}` labelled "Gemini Helium (Low)" and so on. Inferred: the price, context and successor role come from news coverage of Google's 2026-12-18 launch (no official model card was reachable), and the cached rate is the usual tenth. No real Helium turn has been run.
 [decided: USER 2026-12-18 m9f848c4ef116, m95b52e782358 ("light hydrogen tier model. it likely replaces hydrogen, but dont replace it yet. only wben listed. research the details yourself"); verified: `providers/{catalog,mod}.rs` helium_tests, `runtime/agy.rs`, `canvas/shared.ts`, `tests/helium.test.tsx`]
@@ -142,7 +149,7 @@ Neon (`neon`, model/version `gemini-4-neon` / `4`, letter N) is added ahead of
 availability, directly after Krypton. It copies Krypton's conditional gate:
 only the account's confirmed model list can offer it in hiring, staffing and
 model switching. A missing entry hides it; adding Neon to the code does not
-establish provider access. Hydrogen stays unconditional. The seat costs 3
+establish provider access. Hydrogen, legacy now, waits on no list. The seat costs 3
 credits by the user's ruling (2026-11-25 meb8ff6987262 "neon should cost 3");
 it was an inferred 2 before. Seats hired at 2 keep it until rehired or
 switched to another model. No API price or real model turn was measured. Context is the same 1,000,000-token placeholder.
@@ -172,7 +179,7 @@ at most five attempts, then the failure is reported once. Claude, gateways and M
 
 ## Gemini Hydrogen takes Flash's place; Flash is a legacy model (2026-11-13, 4.5.13)
 
-- **Hydrogen** (`hydrogen`, model `gemini-4-hydrogen`, letter H) is an Antigravity tier that is ALWAYS offered: unlike
+- **Hydrogen** (`hydrogen`, model `gemini-4-hydrogen`, letter H) is an Antigravity tier that waits on no list (legacy since 2026-12-22, see above): unlike
   Argon, Krypton and Carbon it does not wait for the account's `agy models` to list it (user: "make hydrogen always
   available unconditionally regardless of the check"). The model is unreleased, so everything else is a PLACEHOLDER
   until a real turn: the id is the user's word, seat 1 by the input-price rule ($1.5 per million), efforts low, medium, high
@@ -203,9 +210,9 @@ at most five attempts, then the failure is reported once. Claude, gateways and M
   Pro seat always had. [decided: user 2026-11-13 md16909f83245 "Now"; verified: `providers/catalog.rs`,
   `domain/staffing/menu_availability_tests.rs`, `domain/templates.rs` tests]
   Gemini 4 Argon and Gemini 4 Carbon are legacy models: they show only with this setting on, marked legacy (Carbon since USER 2026-12-18 m4d51625d1e65). A legacy model whose provider is not signed in or not enabled is hidden from the hire tokens, not greyed, even with this setting on.
-- **The built-in Antigravity team** is Hydrogen for the coordinator, redteam and curator and Neon for the
-  implementer (Carbon until USER 2026-12-18 m4d51625d1e65 made it legacy); Quick chat starts on Hydrogen. Neon is
-  conditional: where agy does not list it only the implementer blocks until another model is picked. [decided: user
+- **The built-in Antigravity team** is Helium for the coordinator, redteam and curator (Hydrogen until 2026-12-22) and Neon for the
+  implementer (Carbon until USER 2026-12-18 m4d51625d1e65 made it legacy); Quick chat starts on Helium. Both are
+  conditional: where agy does not list one, only its seats block until another model is picked. [decided: user
   2026-11-13 mb720ed1d4d06, 2026-12-18 m4d51625d1e65; verified:
   `engine/docs/templates/devteam-antigravity.json`, `domain/templates.rs` tests]
 - **Fable in the built-in teams.** devteam (claude): the implementer is Fable (was Opus); coordinator, redteam and

@@ -63,3 +63,14 @@ When a provider releases a new model or version, you can add it without waiting 
 - If you remove a version that an agent is set to, the agent runs the latest one and says so. Its choice applies again
   when the version is back.
 - If you remove a model you added, agents on it can't start until you put it back or move them to another model.
+
+## Gemini Hydrogen is a legacy model
+
+Gemini Helium takes Hydrogen's place at the same seat cost and price. Hydrogen is left out of the model choices unless
+**App settings > Runtime > Show legacy models** is on.
+
+- Agents already on Hydrogen keep running.
+- The built-in Antigravity team and its Quick chat use Helium where they used Hydrogen. Copies of that team you haven't
+  edited follow along.
+- Helium is offered only when your Google login's own model list includes it. If it doesn't, those seats wait until you
+  pick another model.
