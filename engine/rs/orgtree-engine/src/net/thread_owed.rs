@@ -6,7 +6,8 @@
 use super::threads::{self, Said};
 use super::*;
 use crate::domain::hub_threads;
-use orgtree_mailhub_routing::threads::{need, Copy, Need, Place};
+use orgtree_mailhub_routing::threads::{need, Kept, Need, Place};
+use std::collections::HashMap;
 
 /// The longest one pass waits: mail that follows goes out regardless.
 const PASS: Duration = Duration::from_secs(5);
@@ -237,7 +238,7 @@ async fn make(engine: &Arc<Engine>, o: &Owed, held: &[Held]) -> Result<After> {
     let able = presence::hub_features_known(engine, org, &o.hub, &o.address).await.map(|f| f.threads && f.message_copies).filter(|able| listed || !able);
     let mut places: Vec<Place<'_>> = held
         .iter()
-        .map(|h| Place { hub: &h.hub, able: Some(true), owner: h.owner.as_deref(), copy: Some(Copy { open: h.open, state_at_ms: h.state_at.map(|t| t.timestamp_millis()) }) })
+        .map(|h| Place { hub: &h.hub, able: Some(true), owner: h.owner.as_deref(), copy: Some(Kept { open: h.open, state_at_ms: h.state_at.map(|t| t.timestamp_millis()) }) })
         .collect();
     if !held.iter().any(|h| h.hub == o.hub) {
         places.push(Place { hub: &o.hub, able, owner: owner.as_deref(), copy: None });

@@ -3,6 +3,7 @@
 use super::cancel_recipient_tests::{setup_world, World, RECIPIENT_SLUG};
 use super::*;
 use axum::{extract::State as Ax, http::StatusCode, response::IntoResponse, routing::any, Json, Router};
+use std::collections::HashMap;
 use std::sync::Mutex as StdMutex;
 
 const PEER: &str = "alex.3f9c2a";
