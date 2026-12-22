@@ -86,7 +86,7 @@ sends and receives exactly as before.
   copies, the message goes once more through one hub under the same ID.
 - **A hub that is down** (`net/payload/routes.rs`, migration 0113). Losing a
   connection says nothing about who is on that hub. What it last said counts for
-  24 hours, and for 5 minutes after its first answer when it is back, because a
+  30 days, and for 5 minutes after its first answer when it is back, because a
   restarted hub knows nobody until each device asks it again. A device only that
   hub reached gets its copy when the hub is back (`net_sent_legs.owed`); the
   message is sent with the first hub that is there. While every hub is
@@ -96,6 +96,15 @@ sends and receives exactly as before.
   Hubchat's. In memory only: after a restart of the app, a hub that is down has no
   known devices until it is back. [decided: @coordinator-opus 2026-12-22
   mf71c73b42e98, mfcdee94036de]
+- **A closed device.** A hub names the devices of the last 30 days that aren't
+  shown as open in a list of their own (`closed`, and `closed_legacy` when it
+  can't name one: an old app, or a device not seen since the hub was updated).
+  Closed and Invisible look the same there. Every hub that names one which no
+  chosen hub has open, or that can't name one, also gets a copy. It never makes another hub unnecessary, because the
+  device may have left that hub for good. Those hubs come after the ones where
+  somebody is, also for files. With an old app closed on two hubs, that app may
+  show the message twice: better than another device missing it. [decided:
+  @coordinator-opus 2026-12-22 m911d5642affa, m1768d526ef38, mff7e01460a44]
 - **A hub that goes silent** (`legs::stand_in`). When one hub is enough but
   another could take over, a text goes as a copy whose plan has room for one
   more hub. If its hub gives no clear answer within 10 seconds, or is gone, the
