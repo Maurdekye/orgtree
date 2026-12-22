@@ -12,7 +12,9 @@
 //      with a small and one with a 9 MB file, and Lee's first message
 //   3  the desk is closed too: both get the message when they are opened
 //   4  one device on both hubs: a message still goes through one hub only
-// A push to the closed phone isn't covered.
+// The phone is registered for app push at an address that never answers: its hub must
+// queue a wake for each message. Whether a push service delivers it isn't covered.
+// --short: only the 30 seconds of part 1.
 //
 //   node tools/rig/rig.mjs run tools/rig/proofs/multihub-closed.mjs --no-ui //     --hub <orgtree-mailhub.exe> --device <e2e_device.exe> --hub-pg <template>
 
@@ -29,7 +31,7 @@ let world, A, B
 export async function setup(flags) {
   world = await new HubWorld(flags['hub-pg'], 'multihub').start()
   A = await world.hub(flags.hub, 'a', { multihub: true })
-  B = await world.hub(flags.hub, 'b', { multihub: true })
+  B = await world.hub(flags.hub, 'b', { multihub: true, env: { HUB_PUSH_ALLOW: '127.0.0.1' } })
   return { hub: flags.hub, reachHubs: [A.url, B.url],
     fixture: { org: { name: 'Two hubs' }, agents: [{ name: 'rhea', tier: 'haiku', grant: 4 }], scenario: { default: { turns: [{ steps: [{ text: 'OK.' }] }] } } } }
 }
@@ -63,6 +65,10 @@ async function proof(rig, p, flags) {
   const write = async (who, body) => { const r = await rig.tool('rhea', 'orgtree_message', { to: `@net:${who.address}`, body }); if (!r.ok) p.check(`rhea can send "${body}"`, false, r) }
   const say = (who, body) => k.ask('send', { id: crypto.randomUUID(), peer: who.address, body })
   const senders = [['Orgtree', org, write], ['Hubchat', kim.address, say]]
+  const ec = crypto.createECDH('prime256v1'); ec.generateKeys()
+  const reg = await B.call('POST', '/api/push', pat, { device_id: 'phone', endpoint: 'https://127.0.0.1:9/wake', p256dh: ec.getPublicKey().toString('base64url'), auth: crypto.randomBytes(16).toString('base64url') })
+  p.check('the phone is registered for push on hub B', reg.status === 200, reg.json)
+  const owedWakes = () => Number(world.sql(B, `SELECT pending FROM mailhub.device_push WHERE slug = '${pat.address}' AND device_id = 'phone'`) || -1)
   let n = 0
   // both senders know both of Pat's devices once a message goes through both hubs
   for (const [name, from, send] of senders) {
@@ -76,11 +82,18 @@ async function proof(rig, p, flags) {
     }
     p.check(`${name}: with both devices open, a message goes through both hubs`, ok)
   }
-  for (const s of [2, 30, 150]) {
+  for (const s of flags.short ? [30] : [2, 30, 150]) {
     phone.stop(); q1.stop()
     await sleep(s * 1000)
     const sent = []
-    for (const [name, from, send] of senders) for (const who of [pat, quinn]) { const body = `${name} to ${who.id}, ${s} s after closing`; await send(who, body); sent.push([name, from, who, body]) }
+    for (const [name, from, send] of senders) for (const who of [pat, quinn]) {
+      const body = `${name} to ${who.id}, ${s} s after closing`, before = owedWakes()
+      await send(who, body)
+      sent.push([name, from, who, body])
+      if (who !== pat) continue
+      const more = await wait('a wake for the phone', 15000, () => owedWakes() > before || null)
+      p.check(`${name}, ${s} s after phone was closed: hub B queues one wake for it`, !!more && owedWakes() === before + 1, { before, after: owedWakes() })
+    }
     await sleep(15000)
     const where = Object.fromEntries(sent.map(([, , , b]) => [b, on(b)]))
     phone = world.device(flags.device, pat, 'phone'); q1 = world.device(flags.device, quinn, 'quinn')
@@ -94,6 +107,8 @@ async function proof(rig, p, flags) {
     // both senders see both devices again before the next one
     await sleep(20000)
   }
+
+  if (flags.short) return p.summary()
 
   // ---- 2
   const scratch = path.join(rig.data, 'scratch', rig.org, 'rhea'), own = path.join(world.dir, 'files')
