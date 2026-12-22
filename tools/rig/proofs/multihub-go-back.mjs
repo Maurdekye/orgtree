@@ -4,7 +4,7 @@
 //   blocked  the newer Orgtree cannot save the hub's database (its
 //            mailhub-backups folder cannot be made): the newer hub is not
 //            started, the database is untouched and the error says why
-//   update   it can: a copy is saved, the hub upgrades, the switch turns
+//   update   it can: a copy is saved, the hub upgrades, the switch (on without a choice) turns
 //            multi-hub delivery on and off, mail flows
 //   back     the older engine starts on the upgraded data; its hub refuses the
 //            newer database; restore-mail-hub.ps1 puts the copy back; after a
@@ -99,15 +99,20 @@ export default async function (rig, { flags }) {
   fs.rmSync(backups)
   await rig.restart(NEW)
   const up = await healthy(); await joined()
-  p.check('the hub upgrades after one copy was saved, and multi-hub delivery is off', schema() > old && copies().length === 1 && up.multihub === false && !(await features()).includes(COPIES),
+  p.check('the hub upgrades after one copy was saved, and multi-hub delivery is on without a choice', schema() > old && copies().length === 1 && up.multihub === true && (await features()).includes(COPIES),
     { from: old, to: schema(), copies: copies() })
   const put = async multihub => {
     const { config_error, migrated, error, status, public_listener_port, translation_key_set, ...h } = await hosting()
     await rig.api('PUT', '/api/desktop/hub', { ...h, version: 2, multihub })
     return rig.waitFor(async () => { const n = await hosting(); return n.status?.healthy && n.multihub === multihub && (await features()).includes(COPIES) === multihub ? n : null }, { what: `the switch ${multihub}`, timeout: 60000 }).catch(e => ({ failed: e.message }))
   }
+  const off = await put(false)
+  p.check('the switch turns multi-hub delivery off in the hub', off.status?.multihub === false, off.failed)
+  await rig.restart(NEW)
+  const still = await healthy()
+  p.check('a saved off stays off after a restart', still.multihub === false && !(await features()).includes(COPIES))
   const on = await put(true)
-  p.check('the switch turns multi-hub delivery on in the hub', on.status?.multihub === true, on.failed)
+  p.check('the switch turns it on again', on.status?.multihub === true, on.failed)
   await joined()
   await mail('after the update, switch on')
 
