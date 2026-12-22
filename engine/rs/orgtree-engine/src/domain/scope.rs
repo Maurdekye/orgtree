@@ -449,6 +449,44 @@ pub fn raise(current: &Value, wanted: &Value) -> Value {
     out
 }
 
+/// The tools a user's save turns on, as the grant `raise` passes up: what `after` has and `before` did not, plus
+/// what the save names in `raise_tools` (a tool already stored on the agent that has no effect while a superior
+/// lacks it is not a change, so the window says that the user turned it on). Nothing else that is stored counts:
+/// an unrelated save never passes it up. Every switch is written out, because a missing one reads as on. None
+/// when nothing is granted.
+#[logged]
+pub fn tool_grant(before: Option<&Value>, after: &Value, named: &Value) -> Option<Value> {
+    let after = normalize_tools(after);
+    let before = before.map(normalize_tools);
+    let mut any = false;
+    let mut grant = json!({});
+    for k in ["bash", "web", "edit", "subagents", "orgtree_disabled"] {
+        let on = after[k] == true && (named[k] == true || before.as_ref().is_some_and(|b| b[k] != true));
+        any |= on;
+        grant[k] = json!(on);
+    }
+    let mut groups = json!({});
+    for g in super::tool_groups::GROUPS {
+        if after["orgtree"][*g] == true && (named["orgtree"][*g] == true || before.as_ref().is_some_and(|b| b["orgtree"][*g] != true)) {
+            groups[*g] = json!(true);
+            any = true;
+        }
+    }
+    grant["orgtree"] = groups;
+    let list = |v: &Value| -> Vec<Value> { v["mcp"].as_array().cloned().unwrap_or_default() };
+    let (have, all) = (list(&after), json!("*"));
+    let mut mcp: Vec<Value> = list(named).into_iter().filter(|s| s.is_string() && (have.contains(s) || have.contains(&all))).collect();
+    if let Some(b) = &before {
+        let had = list(b);
+        if !had.contains(&all) {
+            mcp.extend(have.into_iter().filter(|s| !had.contains(s)));
+        }
+    }
+    any |= !mcp.is_empty();
+    grant["mcp"] = json!(mcp);
+    any.then_some(grant)
+}
+
 /// Positive intent in a whole-list user edit. Unchanged dormant folders and
 /// removals/downgrades are not new authorization to expand the org ceiling.
 #[logged]
@@ -475,6 +513,46 @@ pub fn folder_additions(before: &Value, after: &Value) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tools(on: Value) -> Value {
+        let mut t = json!({ "bash": false, "web": false, "edit": false, "subagents": false, "orgtree_disabled": false, "mcp": [],
+            "orgtree": { "docket": false, "team": false } });
+        crate::settings::deep_merge(&mut t, &on);
+        t
+    }
+
+    /// USER 2026-12-22 medf4b2b4b619 "it should auto-bubble up tool grants like that".
+    #[test]
+    fn a_tool_grant_is_what_the_save_turns_on() {
+        let before = tools(json!({ "bash": true, "mcp": ["old"] }));
+        let after = tools(json!({ "bash": true, "web": true, "orgtree_disabled": true, "mcp": ["new", "old"], "orgtree": { "team": true } }));
+        let grant = tool_grant(Some(&before), &after, &Value::Null).unwrap();
+        assert_eq!((&grant["bash"], &grant["web"], &grant["edit"], &grant["orgtree_disabled"]), (&json!(false), &json!(true), &json!(false), &json!(true)));
+        assert_eq!((&grant["mcp"], &grant["orgtree"]), (&json!(["new"]), &json!({ "team": true })));
+        // the superior gets exactly that, and keeps what it has
+        let up = raise(&json!({ "tools": tools(json!({ "edit": true, "mcp": ["mine"] })) }), &json!({ "tools": grant }))["tools"].clone();
+        assert_eq!((&up["bash"], &up["web"], &up["edit"], &up["orgtree_disabled"]), (&json!(false), &json!(true), &json!(true), &json!(true)));
+        assert_eq!((&up["mcp"], &up["orgtree"]["team"], &up["orgtree"]["docket"]), (&json!(["mine", "new"]), &json!(true), &json!(false)));
+    }
+
+    #[test]
+    fn a_stored_tool_without_effect_is_passed_up_only_when_the_save_names_it() {
+        let stored = tools(json!({ "web": true, "mcp": ["voice"], "orgtree": { "docket": true } }));
+        // saving something else, or turning something off, grants nothing
+        assert_eq!(tool_grant(Some(&stored), &stored, &Value::Null), None);
+        assert_eq!(tool_grant(Some(&stored), &tools(json!({ "web": true })), &json!({})), None);
+        let named = tool_grant(Some(&stored), &stored, &json!({ "mcp": ["voice"], "orgtree": { "docket": true } })).unwrap();
+        assert_eq!((&named["web"], &named["mcp"], &named["orgtree"]), (&json!(false), &json!(["voice"]), &json!({ "docket": true })));
+        // only what the agent itself has after the save
+        assert_eq!(tool_grant(Some(&stored), &stored, &json!({ "bash": true, "mcp": ["other", 7], "orgtree": { "team": true } })), None);
+        // every server held: a named one is within it, and dropping the wildcard for a list grants nothing
+        let all = tools(json!({ "mcp": ["*"] }));
+        assert_eq!(tool_grant(Some(&all), &all, &json!({ "mcp": ["voice"] })).unwrap()["mcp"], json!(["voice"]));
+        assert_eq!(tool_grant(Some(&all), &tools(json!({ "mcp": ["voice"] })), &Value::Null), None);
+        // a hire has nothing before it: what it takes by default is no grant
+        assert_eq!(tool_grant(None, &stored, &Value::Null), None);
+        assert_eq!(tool_grant(None, &stored, &json!({ "web": true })).unwrap()["web"], json!(true));
+    }
 
     #[test]
     fn native_tools_default_off_parent_clamp_and_explicit_raise() {

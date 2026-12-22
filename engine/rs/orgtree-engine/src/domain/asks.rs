@@ -1290,6 +1290,9 @@ async fn apply_scope(
     let mut patch = json!({});
     let mut dirs = cur["add_dirs"].as_array().cloned().unwrap_or_default();
     let mut tools = cur["tools"].clone();
+    // what the user approved, passed up the chain also where it was stored already without effect
+    let mut raise = json!({ "bash": false, "web": false, "edit": false, "subagents": false, "orgtree_disabled": false, "mcp": [],
+        "orgtree": super::tool_groups::GROUPS.iter().map(|g| ((*g).to_owned(), json!(false))).collect::<serde_json::Map<_, _>>() });
     for it in items {
         match it["kind"].as_str() {
             Some("dir") => {
@@ -1302,6 +1305,7 @@ async fn apply_scope(
             Some("tool") => {
                 if let Some(t) = it["tool"].as_str() {
                     super::tool_groups::grant_requested(&mut tools, t);
+                    super::tool_groups::grant_requested(&mut raise, t);
                 }
             }
             Some("mcp") => {
@@ -1309,6 +1313,7 @@ async fn apply_scope(
                     if !list.iter().any(|x| x == s || x == "*") {
                         list.push(json!(s));
                     }
+                    raise["mcp"].as_array_mut().unwrap().push(json!(s));
                 }
             }
             Some("permission_mode") => patch["permission_mode"] = it["mode"].clone(),
@@ -1317,6 +1322,7 @@ async fn apply_scope(
     }
     patch["add_dirs"] = json!(dirs);
     patch["tools"] = tools;
+    patch["raise_tools"] = raise;
     let approved_dirs: Vec<Value> = items.iter().filter(|it| it["kind"] == "dir")
         .map(|it| json!({ "path": it["path"], "mode": it["mode"] })).collect();
     crate::http::nodes::apply_user_scope_in_tx(engine, org, tx, agent, &patch, Some(&approved_dirs)).await
