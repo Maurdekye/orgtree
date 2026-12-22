@@ -99,7 +99,7 @@ async function proof(rig, p, flags) {
   const scratch = path.join(rig.data, 'scratch', rig.org, 'rhea'), own = path.join(world.dir, 'files')
   fs.mkdirSync(scratch, { recursive: true }); fs.mkdirSync(own, { recursive: true })
   const make = (dir, name, bytes) => { const b = crypto.randomBytes(bytes), at = path.join(dir, name); fs.writeFileSync(at, b); return { name, path: at, sha: sha256(b) } }
-  const r = await rig.tool('rhea', 'orgtree_thread', { action: 'create', peer: `@net:${pat.address}`, thread: 'plans' })
+  const r = await rig.tool('rhea', 'orgtree_thread', { action: 'create', peer: `@net:${pat.address}`, thread: 'plans', agent: 'rhea' })
   p.check('2: rhea makes a thread', r.ok, r.ok ? undefined : r)
   await k.ask('create_thread', { peer: pat.address, thread: 'kims' })
   await wait('the phone to have both threads', 60000, async () => (await phone.ask('threads')).length >= 2 || null)
