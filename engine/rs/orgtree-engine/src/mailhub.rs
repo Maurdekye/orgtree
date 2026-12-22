@@ -375,14 +375,20 @@ fn exit_reason(log_path: &Path, start: u64) -> Option<String> {
     Some(crate::trace::cut(&why, 300).to_string())
 }
 
+/// The settings a saved file gives: the defaults when it does not pass.
+#[logged]
+fn config_from(saved: &Value) -> Value {
+    validate(saved).unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "mailhub-hosting.json is invalid; using the defaults until it is saved again");
+        default_config()
+    })
+}
+
 #[logged]
 fn load_config(engine: &Engine) -> Value {
     let path = config_path(engine);
     match std::fs::read_to_string(&path).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()) {
-        Some(v) => validate(&v).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "mailhub-hosting.json is invalid; using the defaults until it is saved again");
-            default_config()
-        }),
+        Some(v) => config_from(&v),
         None => {
             let d = default_config();
             let _ = save_config(engine, &d);
@@ -1328,12 +1334,16 @@ mod translation_tests {
         assert_eq!(default_config()["translation"], d["translation"]);
     }
 
-    /// Delivery through several hubs is off until the user turns it on (coordinator 2026-12-21 me938339677e8).
+    /// Delivery through several hubs is on unless the user turned it off (user 2026-12-22 m63f8e2d31af7).
     #[test]
-    fn hosting_keeps_delivery_through_several_hubs_and_starts_off() {
-        assert_eq!(default_config()["multihub"], json!(false));
-        assert_eq!(validate(&json!({ "version": 2 })).unwrap()["multihub"], json!(false), "settings saved before it existed");
+    fn delivery_through_several_hubs_is_on_until_the_user_turns_it_off() {
+        assert_eq!(default_config()["multihub"], json!(true));
+        assert_eq!(validate(&json!({ "version": 2 })).unwrap()["multihub"], json!(true), "settings saved before it existed");
         assert_eq!(validate(&json!({ "version": 2, "multihub": true })).unwrap()["multihub"], json!(true));
+        assert_eq!(validate(&json!({ "version": 2, "multihub": false })).unwrap()["multihub"], json!(false), "a saved off stays off");
+        // a file with another mistake in it: the defaults, but still off
+        assert_eq!(config_from(&json!({ "version": 2, "port": 0, "multihub": false }))["multihub"], json!(false));
+        assert_eq!(config_from(&json!({ "version": 2, "port": 0 })), default_config());
         assert!(validate(&json!({ "version": 2, "multihub": "yes" })).is_err());
     }
 
