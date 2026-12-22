@@ -1,7 +1,9 @@
 // Proof: a recording is given as sound to a Codex model that hears, at the start of a turn and in the middle of one
 // together with pictures; every other agent gets the file and a line about it; a recording the provider refuses costs
-// neither the message nor the conversation (docs/rust-engine/voice-attachments.md). Fake Codex, real engine.
+// neither the message nor the conversation. The same for what one agent attaches for another (docs/rust-engine/voice-attachments.md). Fake Codex, real engine.
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/heard-recordings.mjs
+import fs from 'node:fs'
+import path from 'node:path'
 import { Proof } from '../proof.mjs'
 
 const be = n => { const b = Buffer.alloc(4); b.writeUInt32BE(n); return b }
@@ -16,8 +18,10 @@ const REFUSED = { refuse_sound: true }, OK = { text: 'OK.' }, WAIT = { poll_mail
 export async function setup() {
   return { fixture: { org: { name: 'Heard recordings' }, agents: [
     { name: 'hears', tier: 'astra', grant: 4 }, { name: 'deaf', tier: 'luna', grant: 4 }, { name: 'opener', tier: 'astra', grant: 4 }, { name: 'midway', tier: 'astra', grant: 4 },
+    { name: 'reader', tier: 'astra', grant: 4 }, { name: 'peer', tier: 'luna', grant: 4 }, { name: 'report', tier: 'luna', grant: 0, parent: 'reader' },
   ], scenario: { agents: {
     hears: { turns: [{ match: 'STAY', steps: [{ text: 'Working.' }, WAIT, OK] }] },
+    reader: { turns: [{ match: 'STAY', steps: [{ text: 'Working.' }, WAIT, OK] }] },
     opener: { turns: [{ steps: [REFUSED, OK] }] },
     midway: { turns: [{ match: 'STAY', times: 1, steps: [{ text: 'Working.' }, WAIT, REFUSED, OK] }, { steps: [REFUSED, OK] }] },
   }, default: { turns: [{ steps: [OK] }] } } } }
@@ -102,6 +106,54 @@ export default async function (rig) {
   p.check('what the stopped turn had been given is repeated', recall.sounds.length === 0 && recall.text.includes('STAY for more') && recall.text.includes('REFUSED midway') && recall.text.includes('already delivered to you'), recall)
   p.check('only the refused turn failed', errors('midway').length === 1, errors('midway'))
 
-  p.keep(rig, { agents: ['hears', 'deaf', 'opener', 'midway'], grep: /refused recording|ERROR/ })
+  // one agent attaches files for another, with the real tool: the mail shares their paths and holds no copy
+  const put = (dir, name, bytes) => { const d = path.join(rig.data, 'scratch', rig.org, dir); fs.mkdirSync(d, { recursive: true }); fs.writeFileSync(path.join(d, name), bytes); return path.join(d, name) }
+  const share = async (from, text, files, more = {}) => {
+    const r = await rig.tool(from, 'orgtree_message', { metadata: { to: 'reader', attachments: files, ...more }, body: text })
+    if (!r.ok) throw new Error(`${from}: ${r.text}`)
+  }
+  const voice = put('_shared', 'shared voice.m4a', m4a(5)), photo = put('_shared', 'shared photo.png', PNG)
+  await share('peer', 'SHARED at rest', [voice, photo])
+  const rest = await given('reader', 'turn/start', 'SHARED at rest')
+  await idle('reader')
+  p.check("another agent's recording and picture start a turn as themselves, and their paths stay", rest.sounds.length === 1 && rest.kinds.includes('localImage')
+    && rest.text.includes(`- \`${voice}\``) && rest.text.includes('given to you as sound with this delivery (number 1)'), rest)
+  p.check('the mail itself holds no attachment', same(rig.one("SELECT attachments FROM ot.mail WHERE body LIKE 'SHARED at rest%'").attachments, []))
+
+  await rig.userMail('reader', 'STAY for more')
+  await given('reader', 'turn/start', 'STAY for more')
+  await rig.waitFor(() => rig.fakeLog('reader').some(l => l.kind === 'step' && l.step?.poll_mail), { what: 'the turn to wait', timeout: 60000 })
+  await share('peer', 'SHARED while working', [voice, photo])
+  const working = await given('reader', 'turn/steer', 'SHARED while working')
+  await idle('reader')
+  p.check('they join a running turn too', working.sounds.length === 1 && working.kinds.includes('localImage') && /an IMAGE, sent along/.test(working.text), working)
+
+  await share('report', 'FROM a report', [put('report', 'own.m4a', m4a(5))])
+  const below = await given('reader', 'turn/start', 'FROM a report')
+  await idle('reader')
+  p.check("a superior hears a recording in its report's folder", below.sounds.length === 1, below)
+
+  await share('peer', 'PRIVATE file', [put('peer', 'own.m4a', m4a(5))])
+  const closed = await given('reader', 'turn/start', 'PRIVATE file')
+  await idle('reader')
+  p.check('a file the recipient may not read stays a path', closed.sounds.length === 0 && closed.text.includes('own.m4a') && !closed.text.includes('RECORDING'), closed)
+
+  await share('peer', 'CHANGED since', [voice, photo], { notice: true })
+  put('_shared', 'shared voice.m4a', m4a(6)); fs.rmSync(photo)
+  await rig.userMail('reader', 'WAKE up')
+  const changed = await given('reader', 'turn/start', 'CHANGED since')
+  await idle('reader')
+  p.check('changed or gone since it was sent: its path only', changed.sounds.length === 0 && !changed.kinds.includes('localImage') && changed.text.includes(`- \`${photo}\``), changed)
+
+  const queue = await rig.tool('reader', 'orgtree_project', { action: 'create', name: 'voices', index: 0, settings: { mail_queue: 'round_robin' } })
+  const listens = await rig.tool('reader', 'orgtree_watchdog', { action: 'create', name: 'voices', kind: 'fair_queue', target: 'voices' })
+  const job = await rig.tool('reader', 'orgtree_message', { metadata: { to: 'voices', attachments: [put('_shared', 'job.m4a', m4a(5))] }, body: 'THROUGH a project' })
+  p.check('a project takes the recording', queue.ok && listens.ok && job.ok, [queue.text, listens.text, job.text])
+  const handed = await given('reader', 'turn/start', 'THROUGH a project')
+  await idle('reader')
+  p.check("mail handed on by a project's queue brings it along", handed.sounds.length === 1, handed)
+  p.check('no turn of the reader failed', errors('reader').length === 0, errors('reader'))
+
+  p.keep(rig, { agents: ['hears', 'deaf', 'opener', 'midway', 'reader'], grep: /refused recording|ERROR/ })
   return p.summary()
 }
