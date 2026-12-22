@@ -69,9 +69,9 @@ When a provider introduces a new model ID, adds a new version inside an existing
   "tiers": [
     {
       "tier": "opus",
-      "model": "claude-opus-5-6",
+      "model": "claude-opus-5-7",
       "versions": [
-        { "key": "5.6", "model": "claude-opus-5-6", "fast_mode": true }
+        { "key": "5.7", "model": "claude-opus-5-7", "fast_mode": true }
       ]
     },
     {

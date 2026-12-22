@@ -142,9 +142,9 @@ fn additive_overlay_adds_new_versions_and_tiers_while_preserving_existing_pins()
         "tiers": [
             {
                 "tier": "opus",
-                "model": "claude-opus-5-6",
+                "model": "claude-opus-5-7",
                 "versions": [
-                    { "key": "5.6", "model": "claude-opus-5-6", "fast_mode": true }
+                    { "key": "5.7", "model": "claude-opus-5-7", "fast_mode": true }
                 ]
             },
             {
@@ -215,13 +215,13 @@ fn additive_overlay_adds_new_versions_and_tiers_while_preserving_existing_pins()
     assert_eq!(cat.source, CatalogSource::Overlay);
     assert_eq!(cat.tiers().len(), 28);
 
-    // Opus latest moved to 5.6; existing 5.5, 5, 4.8 pins preserved intact.
-    assert_eq!(cat.resolve_launch_model("opus", None), Ok(Some("claude-opus-5-6".into())));
-    assert_eq!(cat.resolve_launch_model("opus", Some("5.6")), Ok(Some("claude-opus-5-6".into())));
+    // Opus latest moved to 5.7; existing 5.6, 5.5, 5, 4.8 pins preserved intact.
+    assert_eq!(cat.resolve_launch_model("opus", None), Ok(Some("claude-opus-5-7".into())));
+    assert_eq!(cat.resolve_launch_model("opus", Some("5.7")), Ok(Some("claude-opus-5-7".into())));
     assert_eq!(cat.resolve_launch_model("opus", Some("5.5")), Ok(Some("claude-opus-5-5".into())));
     assert_eq!(cat.resolve_launch_model("opus", Some("5")), Ok(Some("claude-opus-5".into())));
     assert_eq!(cat.resolve_launch_model("opus", Some("4.8")), Ok(Some("claude-opus-4-8".into())));
-    assert!(cat.claude_fast_mode("claude-opus-5-6"));
+    assert!(cat.claude_fast_mode("claude-opus-5-7"));
 
     // Sol kept latest 6.2 and appended side pin 5.5.
     assert_eq!(cat.resolve_launch_model("sol", None), Ok(Some("gpt-6.2-sol".into())));
@@ -321,10 +321,10 @@ fn disappeared_custom_tier_or_version_returns_clear_unavailable_error_never_fall
     let missing_tier = cat.resolve_launch_model("xenon", None).unwrap_err();
     assert!(missing_tier.contains("xenon") && missing_tier.contains("unavailable"), "{missing_tier}");
 
-    let missing_ver = cat.resolve_launch_model("opus", Some("5.6")).unwrap_err();
-    assert!(missing_ver.contains("5.6") && missing_ver.contains("opus") && missing_ver.contains("unavailable"), "{missing_ver}");
+    let missing_ver = cat.resolve_launch_model("opus", Some("5.7")).unwrap_err();
+    assert!(missing_ver.contains("5.7") && missing_ver.contains("opus") && missing_ver.contains("unavailable"), "{missing_ver}");
 
-    let vv = cat.version_view("opus", Some("5.6"));
+    let vv = cat.version_view("opus", Some("5.7"));
     assert_eq!(vv["unavailable"], true);
     assert!(vv["model_id"].is_null());
 
@@ -445,8 +445,8 @@ fn load_from_data_root_handles_absent_and_valid_overlay_files() {
         "tiers": [
             {
                 "tier": "opus",
-                "model": "claude-opus-5-6",
-                "versions": [{ "key": "5.6", "model": "claude-opus-5-6", "fast_mode": true }]
+                "model": "claude-opus-5-7",
+                "versions": [{ "key": "5.7", "model": "claude-opus-5-7", "fast_mode": true }]
             }
         ]
     });
@@ -454,7 +454,7 @@ fn load_from_data_root_handles_absent_and_valid_overlay_files() {
     let reloaded = load_from_data_root(&dir);
     assert_eq!(reloaded.source, CatalogSource::Overlay);
     assert!(reloaded.diagnostics.is_empty());
-    assert_eq!(reloaded.model_for("opus", None), "claude-opus-5-6");
+    assert_eq!(reloaded.model_for("opus", None), "claude-opus-5-7");
     assert_eq!(reloaded.model_for("opus", Some("5.5")), "claude-opus-5-5");
 }
 
@@ -467,8 +467,8 @@ fn engine_providers_payload_exposes_overlay_tiers_versions_and_live_conditional_
         "tiers": [
             {
                 "tier": "opus",
-                "model": "claude-opus-5-6",
-                "versions": [{ "key": "5.6", "model": "claude-opus-5-6", "fast_mode": true }]
+                "model": "claude-opus-5-7",
+                "versions": [{ "key": "5.7", "model": "claude-opus-5-7", "fast_mode": true }]
             },
             {
                 "tier": "xenon",
@@ -508,7 +508,7 @@ fn engine_providers_payload_exposes_overlay_tiers_versions_and_live_conditional_
         st
     });
     assert_eq!(engine.catalog.source, CatalogSource::Overlay);
-    assert!(crate::providers::fast_mode::supported(&engine.providers.state.load(), "opus", Some("5.6")));
+    assert!(crate::providers::fast_mode::supported(&engine.providers.state.load(), "opus", Some("5.7")));
     assert_eq!(
         crate::providers::effort_names(&engine.providers.state.load(), "xenon").as_deref(),
         Some(&["low".to_string(), "medium".to_string(), "high".to_string(), "xhigh".to_string()][..]),
@@ -525,9 +525,9 @@ fn engine_providers_payload_exposes_overlay_tiers_versions_and_live_conditional_
     let tiers_before = before["catalog"]["tiers"].as_array().unwrap();
     assert_eq!(tiers_before.len(), 25);
     let opus_before = tiers_before.iter().find(|t| t["tier"] == "opus").unwrap();
-    assert_eq!(opus_before["model"], "claude-opus-5-6");
+    assert_eq!(opus_before["model"], "claude-opus-5-7");
     assert_eq!(opus_before["allow_version_pin"], true);
-    assert_eq!(opus_before["versions"], json!(["5.6", "5.5", "5", "4.8"]));
+    assert_eq!(opus_before["versions"], json!(["5.7", "5.6", "5.5", "5", "4.8"]));
     assert_eq!(opus_before["color"], json!({ "hex": "#dcb0f5" }));
 
     let xenon_before = tiers_before.iter().find(|t| t["tier"] == "xenon").unwrap();
@@ -553,12 +553,12 @@ fn engine_providers_payload_exposes_overlay_tiers_versions_and_live_conditional_
     let providers_before = before["providers"].as_array().unwrap();
     let claude_before = providers_before.iter().find(|p| p["id"] == CLAUDE).unwrap();
     let opus_provider_row = claude_before["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "opus").unwrap();
-    assert_eq!(opus_provider_row["model"], "claude-opus-5-6");
-    assert_eq!(opus_provider_row["display_name"], "Claude Opus 5.6");
-    assert_eq!(opus_provider_row["display_versions"]["5.6"], "Claude Opus 5.6");
+    assert_eq!(opus_provider_row["model"], "claude-opus-5-7");
+    assert_eq!(opus_provider_row["display_name"], "Claude Opus 5.7");
+    assert_eq!(opus_provider_row["display_versions"]["5.7"], "Claude Opus 5.7");
     assert_eq!(opus_provider_row["display_versions"]["5.5"], "Claude Opus 5.5");
     assert_eq!(opus_provider_row["fast_mode"], true);
-    assert_eq!(opus_provider_row["fast_mode_versions"]["5.6"], true);
+    assert_eq!(opus_provider_row["fast_mode_versions"]["5.7"], true);
     assert_eq!(opus_provider_row["fast_mode_versions"]["5.5"], true);
 
     let google_before = providers_before.iter().find(|p| p["id"] == GOOGLE).unwrap();
@@ -618,6 +618,6 @@ fn engine_providers_payload_surfaces_bad_catalog_diagnostics_and_preserves_shipp
     assert_eq!(tiers.len(), 24);
     let opus = tiers.iter().find(|t| t["tier"] == "opus").unwrap();
     assert_eq!(opus["model"], "claude-opus-5-5");
-    assert_eq!(opus["versions"], json!(["5.5", "5", "4.8"]));
+    assert_eq!(opus["versions"], json!(["5.6", "5.5", "5", "4.8"]));
     assert_eq!(opus["color"], json!({ "hex": "#dcb0f5" }));
 }
