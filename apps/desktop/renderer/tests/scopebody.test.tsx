@@ -209,9 +209,11 @@ test('Org-modifying tools (with Logo) defaults on and an explicit off is saved i
   assert.equal(tools.orgtree?.orgmod, false)
 })
 
-test('Org-modifying tools cannot exceed the superior grant, an old Logo denial included', async (t: TestContext) => {
+// USER 2026-12-22 (canvas/toolswitches.ts): a tool the superior lacks shows off, and turning it on gives it to the superior too.
+test('Org-modifying tools the superior lacks, an old Logo denial included, show off and can be granted to both', async (t: TestContext) => {
   useFakeClock(); installFetch(new FakeServer())
   t.after(async () => { realClock() })
+  const sent = scopeBodies()
   const child = node(), parent = node()
   parent.id = 'manager'
   parent.scope!.tools.orgtree = { logo: false }
@@ -220,5 +222,10 @@ test('Org-modifying tools cannot exceed the superior grant, an old Logo denial i
   const el = await mount(child, [parent])
   const box = el.querySelector<HTMLInputElement>('input[aria-label="Org-modifying tools"]')
   assert.equal(box?.checked === false, true, 'Org-modifying tools must reflect the inherited (old Logo) denial')
-  assert.equal(box?.disabled === true, true, 'inherited denial must disable the switch')
+  assert.equal(box?.disabled === false, true, 'the user can still turn it on')
+  const { act } = await import('react')
+  await act(async () => { box!.click() })
+  assert.equal(box!.checked, true)
+  await save(el)
+  assert.deepEqual(sent.map(s => s.raise_tools), [{ orgtree: { orgmod: true } }], 'the superior gets the group itself, which outranks its old Logo denial')
 })
