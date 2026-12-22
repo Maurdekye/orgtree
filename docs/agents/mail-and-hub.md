@@ -45,9 +45,18 @@ reported third-party route alone never establishes local custody.
 
 ### Live receiver and sending through several hubs (2026-12-22, 4.15.0 alpha)
 
-Everything here depends on the hub: a Mail hub without `HUB_MULTIHUB=1`
-advertises none of it, and an organization on such a hub sends and receives
-exactly as before.
+Everything here depends on the hub: a Mail hub before 2.12.0, or with
+`HUB_MULTIHUB=0`, advertises none of it, and an organization on such a hub
+sends and receives exactly as before.
+
+- **On by default** (`mailhub.rs`). The switch in the hosting settings is on
+  when no choice was ever saved, on new installs and after an update. A saved
+  off stays off, even when the rest of `mailhub-hosting.json` is unusable. The
+  engine always passes `HUB_MULTIHUB`, 1 or 0. A hub built without the
+  `multihub` feature refuses 1, and the build recipes here are plain
+  `cargo build --release`, so the pinned hub has it as a default feature
+  (`tests/mailhub-multihub-feature.test.mjs`). [decided: user 2026-12-22
+  m63f8e2d31af7]
 
 - **The hub's key** (`net/payload/live.rs`, migration 0110). The first time an
   organization is connected to a hub instance that offers copies, the engine

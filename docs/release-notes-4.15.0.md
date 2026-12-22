@@ -2,23 +2,31 @@
 
 ## Messages can go through several mail hubs
 
-When an organization and its contact share more than one mail hub, a text message can now go through several of them,
-so it still arrives if one is down. The contact sees it once and the agent is woken once.
+When an organization and its contact share more than one mail hub, a message can now go through several of them, so
+it still arrives if one is down. The contact sees it once and the agent is woken once.
 
-- **Off by default.** Every hub involved needs it on. For this computer's hub: App settings > Mail hub > **Deliver
-  through several hubs**; saving restarts only that hub. For a hub elsewhere: Mail hub 2.12.0 with `HUB_MULTIHUB=1`.
+- **On by default,** also after an update. Every hub involved needs it on, and a hub elsewhere needs Mail hub 2.12.0.
+- **To turn it off:** clear App settings > Mail hub > **Deliver through several hubs** and save; only that hub restarts. A
+  hub elsewhere takes `HUB_MULTIHUB=0`.
+- **If you used 4.15.0-alpha.1 to alpha.3,** check the switch once. Those versions saved it as off together with any
+  other mail hub setting, and a saved off stays off.
+- **Who can see your messages:** if you and a contact share a private hub and a public one, new messages can go through
+  both, and whoever runs the public hub can see them. To keep an organization's mail on your own hub, remove its
+  connection to the public one.
 - Orgtree uses as few hubs as reach all of the contact's devices, so most messages still take one.
-- If a hub is down, the message goes through the others at once. A copy that was already on its way to the stopped hub
-  is sent when that hub is back, for up to seven days.
+- Files go the same way. If one hub can't deliver a file, it's fetched from another that has it.
+- If a hub is down, the message goes through the others at once. If a hub doesn't answer, a text goes through another one
+  after 10 seconds. A copy that was already on its way to the stopped hub is sent when that hub is back, for up to
+  seven days.
 - An organization remembers each hub's signing key when it first connects. A key that changes without the old key's
   signature is not accepted, and that hub is then used as a single hub. Removing the hub and adding it again forgets
   the key.
 
 ### Known limits
 
-- Messages with files go through one hub.
-- A new thread made in Orgtree goes on every shared hub with multi-hub delivery on. Older threads, and threads the
-  contact makes in Hubchat, stay on the hub they were made on.
+- New threads go on every shared hub that has this on; for threads a contact makes, that needs Hubchat 1.10.0. Threads
+  you already had stay on the hub they were made on.
+- A message with files waits for its hub if that hub is running but doesn't answer.
 - Reading a message on one device clears it on another only when the two share a hub.
 - A device whose only hub is down gets what was sent meanwhile when that hub is back, for up to seven days. If Orgtree
   itself restarts while the hub is down, it doesn't know that hub's devices until the hub is back.
@@ -33,7 +41,7 @@ changed, and the Mail hub settings say why.
 
 **Going back to an earlier Orgtree:** install it, start it, and run `restore-mail-hub.ps1` from `mailhub-backups`. Then
 restart Orgtree. Mail that arrived after the copy was made is not in it.
-If **Deliver through several hubs** was on, updating again later gives the hub a new signing key, and others then use it as a single hub until they remove its connection and add it again. Copies are never deleted for you.
+With **Deliver through several hubs** on, updating again later gives the hub a new signing key, and others then use it as a single hub until they remove its connection and add it again. Copies are never deleted for you.
 
 ## Add models and versions yourself
 
