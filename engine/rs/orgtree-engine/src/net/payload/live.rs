@@ -41,6 +41,9 @@ pub(in crate::net) async fn observe(
     if !offered {
         e.net.payload.sessions.pin().remove(&slot);
         e.net.payload.offers.pin().remove(&slot);
+        if let Err(error) = routes::forget(e, org, hub).await {
+            tracing::warn!(org_id = org, hub = %address, error = %format!("{error:#}"), "who had a device on this hub could not be forgotten");
+        }
         return;
     }
     e.net.payload.offers.pin().insert(slot, Arc::new(Offer { health: health.clone(), credential }));
@@ -50,9 +53,21 @@ pub(in crate::net) async fn observe(
     }
 }
 
+/// The hub's answer itself is not accepted: a wrong key, or no proper answer. Any other failure is a passing one.
+#[derive(Debug)]
+struct Refused;
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("refused")
+    }
+}
+
 /// Take up what the hub last offered, once the organization is registered on
 /// that very instance with the credential the offer was read with. The poller
-/// asks before each poll; an offer is taken up, or refused, once.
+/// asks before each poll; an offer is taken up, or refused, once. After a passing error (the database, a
+/// connection that changed) it is kept for the next poll, and an open session goes on: without one the hub
+/// would count as an ordinary one, and a device only it reaches would miss messages for good.
 #[nolog]
 pub(in crate::net) async fn open(e: &Engine, p: &Part, hub: &str, address: &str) {
     let slot = (p.org_id, hub.to_owned());
@@ -64,6 +79,11 @@ pub(in crate::net) async fn open(e: &Engine, p: &Part, hub: &str, address: &str)
     e.net.payload.offers.pin().remove(&slot);
     match bind(e, p, hub, address, &offer.health, offer.credential).await {
         Ok(()) => {}
+        Err(error) if error.downcast_ref::<Refused>().is_none() => {
+            // a newer offer that came meanwhile stands
+            e.net.payload.offers.pin().get_or_insert(slot, offer);
+            tracing::warn!(org = %p.slug, hub = %address, error = %format!("{error:#}"), "the session with this hub could not be opened yet; the next poll tries again");
+        }
         Err(error) => {
             e.net.payload.sessions.pin().remove(&slot);
             tracing::warn!(org = %p.slug, hub = %address, error = %format!("{error:#}"),
@@ -74,9 +94,11 @@ pub(in crate::net) async fn open(e: &Engine, p: &Part, hub: &str, address: &str)
 
 #[nolog]
 async fn bind(e: &Engine, p: &Part, hub: &str, address: &str, health: &Value, credential: Option<[u8; 32]>) -> Result<()> {
-    let id = text(health, "hub_id")?;
-    let instance = uuid::Uuid::parse_str(id)?;
-    ensure!(!instance.is_nil() && instance.to_string() == id, "bad hub id");
+    let id = text(health, "hub_id").context(Refused)?;
+    let instance = uuid::Uuid::parse_str(id).context(Refused)?;
+    if instance.is_nil() || instance.to_string() != id {
+        return Err(anyhow::anyhow!("bad hub id").context(Refused));
+    }
     ensure!(receiver::active(e, p, hub, address, instance), "not connected to this hub instance");
     let client = e.db.get().await?;
     let saved: Option<Value> = client
@@ -91,10 +113,10 @@ async fn bind(e: &Engine, p: &Part, hub: &str, address: &str, health: &Value, cr
         }
     }
     let known = match &saved {
-        Some(keys) => trust::Keys::restore(instance, keys)?,
-        None => trust::Keys::first(instance, &health["route_key"])?,
+        Some(keys) => trust::Keys::restore(instance, keys).context(Refused)?,
+        None => trust::Keys::first(instance, &health["route_key"]).context(Refused)?,
     };
-    let (keys, limit) = known.negotiated(health, credential, CEILING)?;
+    let (keys, limit) = known.negotiated(health, credential, CEILING).context(Refused)?;
     let now = keys.stored();
     if saved.as_ref() != Some(&now) {
         // Two reads may race: never drop or replace a key already saved.
@@ -174,5 +196,6 @@ pub(in crate::net) async fn forget_removed(c: &impl tokio_postgres::GenericClien
         &[&org],
     )
     .await?;
+    c.execute(&format!("DELETE FROM ot.net_contact_hubs n WHERE n.org_id=$1 AND NOT {}", listed("n")), &[&org]).await?;
     Ok(())
 }

@@ -792,3 +792,264 @@ async fn a_file_can_be_held_until_a_hub_is_asked_to_take_the_message() {
     let (sent, _, legs) = state(&w, row).await;
     assert_eq!((sent.as_str(), legs), ("sent", vec![leg("h1", "accepted"), leg("h2", "accepted")]));
 }
+
+// ---------------------------------------------------------------- one hub never holds up another
+
+/// `n` more sent messages like `row`, each with a copy that still waits for the second hub.
+#[nolog]
+async fn owed_like(w: &World, row: i64, n: i32) {
+    let at = w.c.query(
+        "INSERT INTO ot.org_inbox (uid,org_id,dir,peer,body,state,kind,hub)
+         SELECT 'waits-'||n, org_id, 'out', peer, body, 'sent', kind, 'h1' FROM ot.org_inbox, generate_series(1,$2) n WHERE id=$1 RETURNING id",
+        &[&row, &n],
+    )
+    .await
+    .unwrap();
+    for r in at {
+        w.c.execute(
+            "INSERT INTO ot.net_sent_legs (inbox_id,org_id,hub,instance,rank,payload,owed)
+             SELECT $2, org_id, hub, instance, rank, payload, owed FROM ot.net_sent_legs WHERE inbox_id=$1 AND hub='h2'",
+            &[&row, &r.get::<_, i64>(0)],
+        )
+        .await
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn copies_that_wait_for_a_hub_that_is_away_hide_no_other() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    goes_down(&w, 1);
+    let row = write(&w, "before").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "queued")]);
+    owed_like(&w, row, 120).await;
+    let row = write(&w, "after").await;
+    pass(&w).await;
+    assert_eq!(h[0].sends().len(), 2, "the hub that is there gets the next message at once");
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "queued")]));
+    // what the other hub is owed goes when it is back, also when it is much
+    comes_back(&w, 1).await;
+    pass(&w).await;
+    pass(&w).await;
+    assert_eq!(h[1].sends().len(), 122);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_silent_hub_is_asked_a_few_times_and_never_holds_up_the_others() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    goes_down(&w, 1);
+    let row = write(&w, "before").await;
+    pass(&w).await;
+    owed_like(&w, row, 20).await;
+    comes_back(&w, 1).await;
+    *h[1].codes.lock().unwrap() = vec![0; 60];
+    let row = write(&w, "after").await;
+    let at = std::time::Instant::now();
+    pass(&w).await;
+    assert!(at.elapsed().as_secs() < 15, "one short try, not one after the other: {:?}", at.elapsed());
+    assert!((1..=8).contains(&h[1].sends().len()), "{}", h[1].sends().len());
+    assert_eq!(state(&w, row).await.0, "sent", "the hub that answers has it");
+    // the others were not tried, so they lose no time of their own
+    let tried: i64 = w.c.query_one("SELECT count(*) FROM ot.net_sent_legs WHERE hub='h2' AND (tries>0 OR asked)", &[]).await.unwrap().get(0);
+    assert!(tried <= 8, "{tried}");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_message_a_hub_has_taken_is_sent_also_when_orgtree_stopped_before_saying_so() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    let row = write(&w, "taken").await;
+    pass(&w).await;
+    // stopped between the copy's "accepted" and the message's "sent"
+    w.c.execute("UPDATE ot.org_inbox SET state='queued', hub=NULL WHERE id=$1", &[&row]).await.unwrap();
+    let next = write(&w, "next").await;
+    pass(&w).await;
+    assert_eq!((state(&w, row).await.0, state(&w, row).await.1), ("sent".into(), Some("h1".into())));
+    pass(&w).await;
+    assert_eq!(state(&w, next).await.0, "sent", "and the conversation goes on");
+    assert_eq!((h[0].sends().len(), h[1].sends().len()), (2, 2), "no hub was asked twice");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_passing_error_while_a_session_is_opened_costs_no_device_its_copy() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    let health: Value = HTTP.get(format!("{}/healthz", h[1].addr)).send().await.unwrap().json().await.unwrap();
+    let broken = |on: bool| {
+        let (from, to) = if on { ("net_hub_keys", "net_hub_keys_away") } else { ("net_hub_keys_away", "net_hub_keys") };
+        format!("ALTER TABLE ot.{from} RENAME TO {to}")
+    };
+    // the second hub's features are read again while the database doesn't answer
+    w.c.batch_execute(&broken(true)).await.unwrap();
+    payload::live::observe(&w.engine, w.org, "h2", &h[1].addr, &health, None).await;
+    w.c.batch_execute(&broken(false)).await.unwrap();
+    let row = write(&w, "both").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")], "its device still gets the message");
+    // the first connection of all: the next poll tries again
+    w.engine.net.payload.close_for_test(w.org, "h2");
+    w.c.batch_execute(&broken(true)).await.unwrap();
+    payload::live::observe(&w.engine, w.org, "h2", &h[1].addr, &health, None).await;
+    w.c.batch_execute(&broken(false)).await.unwrap();
+    assert!(payload::capture(&w.engine, &w.part, "h2", &h[1].addr).is_none());
+    payload::live::open(&w.engine, &w.part, "h2", &h[1].addr).await;
+    assert!(payload::capture(&w.engine, &w.part, "h2", &h[1].addr).is_some());
+    // POSITIVE CONTROL: a key the remembered one doesn't vouch for ends the session, and is not tried again
+    let mut other = health.clone();
+    other["route_key"]["public_key"] = json!("AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI");
+    other["route_keys"] = json!([other["route_key"]]);
+    payload::live::observe(&w.engine, w.org, "h2", &h[1].addr, &other, None).await;
+    assert!(payload::capture(&w.engine, &w.part, "h2", &h[1].addr).is_none());
+    payload::live::open(&w.engine, &w.part, "h2", &h[1].addr).await;
+    assert!(payload::capture(&w.engine, &w.part, "h2", &h[1].addr).is_none());
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_hub_without_a_session_for_long_is_owed_the_copy_for_its_device() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    // connected, and it doesn't say which hub it is
+    w.engine.net.presence.forget(w.org, "h2");
+    assert!(payload::capture(&w.engine, &w.part, "h2", &h[1].addr).is_none());
+    payload::routes::long_unready(&w.engine, w.org, "h2");
+    let row = write(&w, "both").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "queued")]));
+    comes_back(&w, 1).await;
+    pass(&w).await;
+    assert_eq!((h[1].sends().len(), state(&w, row).await.2), (1, vec![leg("h1", "accepted"), leg("h2", "accepted")]));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_refusal_by_the_hub_that_is_there_keeps_what_the_other_is_owed() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    goes_down(&w, 1);
+    *h[0].codes.lock().unwrap() = vec![422];
+    let row = write(&w, "refused as a copy").await;
+    pass(&w).await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.0, "sent", "it doesn't wait for the hub that is down");
+    let there = h[0].sends();
+    assert!(there.len() == 2 && there[1].get("copy").is_none(), "{there:?}");
+    comes_back(&w, 1).await;
+    pass(&w).await;
+    let late = h[1].sends();
+    assert_eq!((late.len(), &late[0]["id"]), (1, &there[1]["id"]));
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "refused"), leg("h2", "accepted")]);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_next_message_of_a_conversation_starts_the_next_pass_at_once() {
+    let (w, _h) = two().await;
+    write(&w, "one").await;
+    write(&w, "two").await;
+    let started = || async { tokio::time::timeout(Duration::from_millis(50), w.engine.net.kick.notified()).await.is_ok() };
+    started().await;
+    pass(&w).await;
+    assert!(started().await, "one more is waiting");
+    pass(&w).await;
+    assert!(!started().await, "nothing more is waiting");
+}
+
+// ---------------------------------------------------------------- a restart while a hub is down
+
+/// The poller's step after each answer.
+#[nolog]
+async fn stored(w: &World) -> Vec<(String, String, bool)> {
+    let members: Vec<_> = w.part.hubs.iter().map(|(h, _)| (w.part.clone(), h.clone())).collect();
+    let sessions: Vec<_> = w.part.hubs.iter().map(|(h, a)| payload::capture(&w.engine, &w.part, h, a)).collect();
+    payload::routes::save(&w.engine, &members, &sessions).await.unwrap();
+    w.c.query("SELECT hub, owner, old_app FROM ot.net_contact_hubs ORDER BY hub, owner", &[]).await.unwrap().iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()
+}
+
+/// Orgtree starts again: nothing in memory, the first hub answers, the second is down.
+#[nolog]
+async fn restart(w: &World) {
+    payload::routes::restarted(&w.engine);
+    for (id, addr) in &w.part.hubs {
+        w.engine.net.payload.close_for_test(w.org, id);
+        w.engine.net.presence.forget(w.org, id);
+        w.engine.net.status.pin().remove(&(w.org, id.clone()));
+    }
+    w.engine.net.rosters.pin().remove(&w.part.hubs[1].1);
+    payload::routes::recall(&w.engine).await.unwrap();
+    comes_back(w, 0).await;
+    goes_down(w, 1);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn after_a_restart_a_hub_that_is_down_is_still_owed_the_copy_for_its_device() {
+    let (w, h) = two().await;
+    payload::routes::recall(&w.engine).await.unwrap();
+    reach(&w, [&[1], &[2]], [false, false]);
+    let me = receiver::owner(&w.part);
+    let rows = stored(&w).await;
+    assert!(rows.contains(&("h2".into(), OWNER.into(), false)) && rows.contains(&("h2".into(), me, false)), "{rows:?}");
+    restart(&w).await;
+    // sent before the first hub has said who is there
+    let first = write(&w, "queued at the restart").await;
+    pass(&w).await;
+    assert_eq!(state(&w, first).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "queued")]));
+    // the hub is back: its device gets the message, once
+    let roster = w.engine.net.rosters.pin().get(&h[0].addr).cloned().unwrap();
+    w.engine.net.rosters.pin().insert(h[1].addr.clone(), roster);
+    comes_back(&w, 1).await;
+    pass(&w).await;
+    assert_eq!((h[0].sends().len(), h[1].sends().len()), (1, 1));
+    assert_eq!(h[0].sends()[0]["id"], h[1].sends()[0]["id"]);
+    // POSITIVE CONTROL: with nothing stored, nobody is known there
+    w.c.execute("DELETE FROM ot.net_contact_hubs", &[]).await.unwrap();
+    restart(&w).await;
+    let row = write(&w, "nobody known").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![]));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn who_is_on_a_hub_is_stored_until_the_hub_says_otherwise_or_a_month_passes() {
+    let (w, _h) = two().await;
+    payload::routes::recall(&w.engine).await.unwrap();
+    reach(&w, [&[1], &[2]], [false, true]);
+    let of = |rows: Vec<(String, String, bool)>, hub: &str| rows.into_iter().filter(|(h, o, _)| h == hub && o == OWNER).map(|r| r.2).collect::<Vec<_>>();
+    assert_eq!(of(stored(&w).await, "h2"), [true], "with an old app among them");
+    // nothing new: nothing is written
+    w.c.execute("UPDATE ot.net_contact_hubs SET seen_at=now()-interval '20 days'", &[]).await.unwrap();
+    stored(&w).await;
+    let old: i64 = w.c.query_one("SELECT count(*) FROM ot.net_contact_hubs WHERE seen_at<now()-interval '19 days'", &[]).await.unwrap().get(0);
+    assert!(old > 0);
+    // a month without being seen
+    w.c.execute("UPDATE ot.net_contact_hubs SET seen_at=now()-interval '31 days' WHERE hub='h2'", &[]).await.unwrap();
+    payload::routes::restarted(&w.engine);
+    payload::routes::recall(&w.engine).await.unwrap();
+    let left: Vec<String> = w.c.query("SELECT DISTINCT hub FROM ot.net_contact_hubs", &[]).await.unwrap().iter().map(|r| r.get(0)).collect();
+    assert_eq!(left, ["h1"]);
+    // a hub that is removed from the organization, or no longer says who is there
+    reach(&w, [&[1], &[2]], [false, false]);
+    assert_eq!(of(stored(&w).await, "h2"), [false]);
+    configured(&w, &w.part.hubs[1..]).await;
+    forget_removed_hub_keys(&w.c, w.org).await.unwrap();
+    payload::live::observe(&w.engine, w.org, "h2", &w.part.hubs[1].1, &json!({"ok": true, "hub_id": UUIDS[1], "features": ["threads"]}), None).await;
+    assert_eq!(w.c.query_one("SELECT count(*) FROM ot.net_contact_hubs", &[]).await.unwrap().get::<_, i64>(0), 0);
+}

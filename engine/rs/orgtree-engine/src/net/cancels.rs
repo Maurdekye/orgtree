@@ -513,18 +513,19 @@ pub(crate) async fn has_local_cancel_news(engine: &Engine, org_id: i64, hub_id: 
 }
 
 /// Apply cancel tombstones from a poll answer and persist each org's updated
-/// cancel cursor. Returns true when any hub page signalled `more: true`.
+/// cancel cursor. Returns whether a hub has more to give at once, and whether a page could not
+/// be applied (the hub gives it again with the next poll, so that one waits a little).
 #[logged]
 pub(crate) async fn heard(
     engine: &Engine,
     _members: &[(Part, String)],
     data: &Value,
     sent: &[SentCancel],
-) -> bool {
+) -> (bool, bool) {
     let Some(cancels_obj) = data["cancels"].as_object() else {
-        return false;
+        return (false, false);
     };
-    let mut more = false;
+    let (mut more, mut held) = (false, false);
     for sc in sent {
         let Some(entry) = cancels_obj.get(&sc.net_slug) else {
             continue;
@@ -532,9 +533,6 @@ pub(crate) async fn heard(
         // A late page may not advance a replacement's cursor or write into
         // its legacy ring. A fresh poll on the original can fetch it again.
         if !sc.current(engine) { continue; }
-        if entry["more"].as_bool() == Some(true) {
-            more = true;
-        }
         let mut all_ok = true;
         for id in entry["ids"].as_array().into_iter().flatten().filter_map(Value::as_str) {
             if id.is_empty() {
@@ -548,6 +546,7 @@ pub(crate) async fn heard(
             }
         }
         if !all_ok {
+            held = true;
             continue;
         }
         let Some(next_cursor) = entry["cursor"].as_str().filter(|s| !s.is_empty() && valid_cursor(s)) else {
@@ -555,9 +554,12 @@ pub(crate) async fn heard(
         };
         if let Err(e) = save_cursor(engine, sc, next_cursor).await {
             tracing::warn!(org_id = sc.org_id, hub = %sc.hub_id, error = %format!("{e:#}"), "cancel cursor could not be saved");
+            held = true;
+            continue;
         }
+        more |= entry["more"].as_bool() == Some(true);
     }
-    more
+    (more, held)
 }
 
 #[nolog]

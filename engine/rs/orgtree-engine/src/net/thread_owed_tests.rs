@@ -425,3 +425,22 @@ async fn a_hub_that_cannot_have_an_older_thread_is_left_alone() {
     n.pass().await;
     assert!(n.state(1, "stranger").is_none());
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn threads_that_wait_for_a_hub_that_is_away_hide_no_other() {
+    let n = net(3).await;
+    n.up(1, false);
+    n.w.c.execute(
+        "INSERT INTO ot.hub_thread_owed (org_id, hub, peer, name, kind, thread_of, decided_at)
+         SELECT $1, 'h2', $2, 'waits-'||i, 'make', 'x', now() - interval '1 day' FROM generate_series(1,120) i",
+        &[&n.w.org, &AT],
+    )
+    .await
+    .unwrap();
+    n.thread("now").await;
+    n.pass().await;
+    assert_eq!(n.state(2, "now").as_deref(), Some("open"), "the hub that is there gets the thread at once");
+    assert!(n.state(1, "now").is_none());
+}

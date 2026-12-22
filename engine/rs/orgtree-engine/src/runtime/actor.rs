@@ -1567,6 +1567,9 @@ struct Actor {
     /// admissions refused in a row for a configuration change, and when the
     /// next try is due (decision 62)
     admit_refusals: u32,
+    /// Mail the last start held back: a sender took it back on one hub, and another hub's copy is not settled.
+    /// `net::receiver::held_back` wakes the agent when that hub can be asked.
+    held_mail: std::collections::HashSet<i64>,
     admit_retry: Option<Instant>,
     /// the message tool call being written, watched for its `metadata`
     /// (typing in Hubchat, `net::typing`)
@@ -1720,6 +1723,7 @@ impl Actor {
             late_told: Default::default(),
             keepalive: None,
             admit_refusals: 0,
+            held_mail: Default::default(),
             admit_retry: None,
             typing_probe: None,
             to_user: Default::default(),
@@ -5600,7 +5604,7 @@ impl Actor {
     /// `delivering`, and mark any deferred tail `input_budget_deferred`.
     #[nolog]
     async fn prepare_opening_batch(
-        &self,
+        &mut self,
         turn_id: i64,
         context: &str,
         handoff: Option<&str>,
@@ -5626,6 +5630,7 @@ impl Actor {
             peeked.into_iter().map(|r| r.get(1)).collect()
         };
         let mut claimed_ids: std::collections::HashSet<i64> = std::collections::HashSet::new();
+        self.held_mail.clear();
         while !raw.is_empty() {
             if !raw.iter().any(is_waking) {
                 return Ok(None);
@@ -5697,6 +5702,7 @@ impl Actor {
                     }
                 }
                 raw.retain(|m| m["id"].as_i64().is_none_or(|id| !cancelled.contains(&id)));
+                self.held_mail.extend(cancelled);
                 continue;
             }
 
@@ -5749,6 +5755,27 @@ impl Actor {
             return Ok(Some((claimed_raw, final_batch)));
         }
         Ok(None)
+    }
+
+    /// A start found nothing to give. Mail that came meanwhile starts the next one at once; what this one held
+    /// back doesn't, because asking again now would only hold it back again.
+    #[nolog]
+    async fn wake_for_the_rest(&self) {
+        let held: Vec<i64> = self.held_mail.iter().copied().collect();
+        if let Ok(c2) = self.engine.db.get().await {
+            if let Ok(r) = c2.query_one(
+                "SELECT EXISTS (SELECT 1 FROM ot.mail
+                  WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL)
+                         OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb))
+                    AND recipient_agent_id = $1 AND state = 'pending' AND id <> ALL($2)
+                    AND (NOT notice OR extra->>'input_budget_deferred'='true' OR extra->>'dnd_released'='true'))",
+                &[&self.id, &held],
+            ).await {
+                if r.get::<_, bool>(0) {
+                    let _ = self.tx.post(AgentMsg::Wake);
+                }
+            }
+        }
     }
 
     /// Mail that arrived during a Codex or Muse turn goes straight in
@@ -6371,20 +6398,7 @@ impl Actor {
             Ok(Some(b)) => b,
             Ok(None) => {
                 self.return_mail(turn_id, true).await;
-                if let Ok(c2) = self.engine.db.get().await {
-                    if let Ok(r) = c2.query_one(
-                        "SELECT EXISTS (SELECT 1 FROM ot.mail
-                          WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL)
-                                 OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb))
-                            AND recipient_agent_id = $1 AND state = 'pending'
-                            AND (NOT notice OR extra->>'input_budget_deferred'='true' OR extra->>'dnd_released'='true'))",
-                        &[&self.id],
-                    ).await {
-                        if r.get::<_, bool>(0) {
-                            let _ = self.tx.post(AgentMsg::Wake);
-                        }
-                    }
-                }
+                self.wake_for_the_rest().await;
                 return Ok(false);
             }
             Err(e) => { self.return_mail(turn_id, true).await; return Err(e); }

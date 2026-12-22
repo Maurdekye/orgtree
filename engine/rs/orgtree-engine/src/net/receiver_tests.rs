@@ -10,7 +10,7 @@ const UUIDS: [&str; 2] = [
     "2a7169e3-4577-4c22-b259-ce157f130718",
 ];
 #[nolog]
-async fn pair() -> (World, [FakeHub290; 2]) {
+pub(crate) async fn pair() -> (World, [FakeHub290; 2]) {
     let h = [
         spawn_hub_290(&["cancel_send"]).await,
         spawn_hub_290(&["cancel_send"]).await,
@@ -18,6 +18,8 @@ async fn pair() -> (World, [FakeHub290; 2]) {
     let mut w = setup_world(&h[0].addr).await;
     w.part.hubs.push(("h2".into(), h[1].addr.clone()));
     w.part.registered.insert("h2".into());
+    // both hubs are on the list the organization saved
+    configured(&w, &w.part.hubs).await;
     w.engine.net.parts.store(Arc::new(vec![w.part.clone()]));
     for (i, hub) in h.iter().enumerate() {
         hub.state.lock().unwrap().hub_id = Some(UUIDS[i].into());
@@ -33,12 +35,12 @@ async fn pair() -> (World, [FakeHub290; 2]) {
     (w, h)
 }
 #[nolog]
-fn message(mid: &str) -> Value {
+pub(crate) fn message(mid: &str) -> Value {
     let wire: Value = serde_json::from_str(include_str!("routing-wire-v1.json")).unwrap();
     json!({"id":mid,"from":SENDER_SLUG,"to":RECIPIENT_SLUG,"body":wire["body"],"kind":"message","sent_at":wire["input"][6],"meta":wire["input"][9],"reply_to":"m0"})
 }
 #[nolog]
-async fn inject(w: &World, i: usize, m: &Value) -> Result<Option<String>> {
+pub(crate) async fn inject(w: &World, i: usize, m: &Value) -> Result<Option<String>> {
     let (hid, addr) = &w.part.hubs[i];
     let wire: Value = serde_json::from_str(include_str!("routing-wire-v1.json")).unwrap();
     let sender = wire["viewer"].as_str().unwrap();
@@ -113,14 +115,14 @@ fn exact_frozen_fixture() {
     }
 }
 #[nolog]
-async fn publish(w: &World) {
+pub(crate) async fn publish(w: &World) {
     if let Some((job, p)) = incoming::claim(&w.engine, &HashSet::new()).await.unwrap() {
         let mid = incoming::run(&w.engine, &p, &job).await.unwrap();
         incoming::settle(&w.engine, &job, Ok(mid)).await.unwrap();
     }
 }
 #[nolog]
-async fn count(w: &World, mid: &str) -> (i64, i64) {
+pub(crate) async fn count(w: &World, mid: &str) -> (i64, i64) {
     let r=w.c.query_one("SELECT (SELECT count(*) FROM ot.org_inbox WHERE org_id=$1 AND net_id=$2 AND dir='in'), (SELECT count(*) FROM ot.mail WHERE org_id=$1 AND net_id=$2)", &[&w.org,&mid]).await.unwrap();
     (r.get(0), r.get(1))
 }
@@ -547,7 +549,7 @@ async fn same_id_in_two_orgs_keeps_custody_and_cancellation_separate() {
 // Capture exactly what the poller sent. The reply may arrive after the slot
 // has been rebound, so constructing a new identity at response time is unsafe.
 #[nolog]
-async fn cancel_request(w: &World) -> Vec<cancels::SentCancel> {
+pub(crate) async fn cancel_request(w: &World) -> Vec<cancels::SentCancel> {
     cancel_page(w).await.0
 }
 
@@ -570,10 +572,10 @@ async fn cancel_page(w: &World) -> (Vec<cancels::SentCancel>, String) {
 }
 
 #[nolog]
-async fn cancel_news(w: &World, sent: &[cancels::SentCancel], ids: &[&str]) {
+pub(crate) async fn cancel_news(w: &World, sent: &[cancels::SentCancel], ids: &[&str]) {
     let data = json!({"cancels":{RECIPIENT_SLUG:{"ids":ids,"cursor":"7","more":false}}});
     let members = [(w.part.clone(), "h1".to_owned())];
-    assert!(!cancels::heard(&w.engine, &members, &data, sent).await);
+    assert!(!cancels::heard(&w.engine, &members, &data, sent).await.0);
 }
 
 #[nolog]
@@ -1189,4 +1191,149 @@ async fn a_file_one_hub_cannot_give_comes_from_the_next_hub_that_has_it() {
     incoming::reroute(&w.engine).await.unwrap();
     assert_eq!(download(&w).await.as_deref(), Some("h2"));
     assert_eq!(count(&w, "away").await, (1, 1));
+}
+
+// ---------------------------------------------------------------- a sender who has left the hub
+
+/// The hub's list no longer holds the sender.
+#[nolog]
+fn sender_leaves(w: &World, poll: &Value) {
+    w.engine.net.rosters.pin().insert(w.part.hubs[0].1.clone(), Arc::new(vec![poll["roster"][1].clone()]));
+}
+
+/// The first hub's session ends and a new one begins, as after a restart: every unsend is told again.
+#[nolog]
+async fn new_session(w: &World) {
+    let key = HubKey::new(1, 1);
+    w.engine.net.payload.close_for_test(w.org, "h1");
+    payload::live::observe(&w.engine, w.org, "h1", &w.part.hubs[0].1, &health_of(UUIDS[0], &[key.wire()]), None).await;
+    assert_eq!(cancel_page(w).await.1, "0", "it reads the unsends from the start");
+}
+
+#[nolog]
+async fn arrives(w: &World, h: &FakeHub290, poll: &Value, mid: &str) {
+    h.state.lock().unwrap().attachments.insert(file_id(mid, 0), b"abc".to_vec());
+    receive_file(w, poll, 0, mid, b"abc").await;
+    download(w).await;
+    assert_eq!(count(w, mid).await, (1, 1));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_unsend_from_somebody_who_left_the_hub_ends_and_the_next_ones_are_reached() {
+    let (w, h, poll) = signed_pair().await;
+    for mid in ["earlier", "left", "later"] {
+        arrives(&w, &h[0], &poll, mid).await;
+    }
+    // taken back while the sender was there
+    cancel_news(&w, &cancel_request(&w).await, &["earlier"]).await;
+    assert_eq!((cancel_page(&w).await.1.as_str(), count(&w, "earlier").await), ("7", (0, 0)));
+    sender_leaves(&w, &poll);
+    new_session(&w).await;
+    cancel_news(&w, &cancel_request(&w).await, &["earlier"]).await;
+    assert_eq!(cancel_page(&w).await.1, "7", "nothing is left to do for it, so it is not asked for again");
+    // taken back, and the sender left before this was heard
+    new_session(&w).await;
+    cancel_news(&w, &cancel_request(&w).await, &["earlier", "left", "later"]).await;
+    assert_eq!((count(&w, "left").await, count(&w, "later").await), ((0, 0), (0, 0)));
+    assert_eq!(cancel_page(&w).await.1, "7");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_message_whose_sender_leaves_during_its_download_is_shown() {
+    let (w, h, poll) = signed_pair().await;
+    h[0].state.lock().unwrap().attachments.insert(file_id("leaves", 0), b"abc".to_vec());
+    assert_eq!(receive_file(&w, &poll, 0, "leaves", b"abc").await.as_deref(), Some("leaves"));
+    receive_file(&w, &poll, 0, "altered", b"abc").await;
+    h[0].state.lock().unwrap().attachments.insert(file_id("altered", 0), b"abc".to_vec());
+    sender_leaves(&w, &poll);
+    download(&w).await;
+    assert_eq!((count(&w, "leaves").await, job_state(&w, "leaves").await.1), ((1, 1), "complete".into()));
+    // POSITIVE CONTROL: a stored sender the hub did not sign is refused
+    w.c.execute("UPDATE ot.net_received SET from_owner=$1 WHERE net_id='altered'", &[&"0".repeat(64)]).await.unwrap();
+    download(&w).await;
+    assert_eq!(count(&w, "altered").await, (0, 0));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_connection_lost_while_a_message_is_claimed_still_delivers_it() {
+    let (w, h, poll) = signed_pair().await;
+    arrives(&w, &h[0], &poll, "lost").await;
+    let (paused, release) = {
+        let mut st = h[0].state.lock().unwrap();
+        st.pause_next_claim = true;
+        (st.claim_paused.clone(), st.release_claim.clone())
+    };
+    let (batch, ()) = tokio::join!(claim(&w, "lost"), async {
+        paused.notified().await;
+        w.engine.net.payload.close_for_test(w.org, "h1");
+        release.notify_one();
+    });
+    assert_eq!((batch.approved_ids.len(), batch.cancelled_ids.len()), (1, 0));
+    let unsent: bool = w.c.query_one("SELECT read_at IS NOT NULL AND NOT read_sent FROM ot.net_received_holders WHERE net_id='lost'", &[]).await.unwrap().get(0);
+    assert!(unsent, "the hub is told of the reading later");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn held_back_mail_wakes_its_agent_once_for_each_connection() {
+    let (mut w, h, poll) = signed_pair().await;
+    configured(&w, &w.part.hubs).await;
+    arrives(&w, &h[0], &poll, "held").await;
+    receive_file(&w, &poll, 1, "held", b"abc").await;
+    cancel_news(&w, &cancel_request(&w).await, &["held"]).await;
+    assert_eq!(count(&w, "held").await, (1, 1), "the other hub's copy still stands");
+    while w.front_rx.try_recv().is_ok() {}
+    w.engine.net.payload.close_for_test(w.org, "h2");
+    receiver::held_back(&w.engine).await.unwrap();
+    assert!(w.front_rx.try_recv().is_err(), "nobody to ask yet");
+    let key = HubKey::new(2, 1);
+    payload::live::observe(&w.engine, w.org, "h2", &h[1].addr, &health_of(UUIDS[1], &[key.wire()]), None).await;
+    for _ in 0..3 {
+        receiver::held_back(&w.engine).await.unwrap();
+    }
+    assert!(w.front_rx.try_recv().is_ok());
+    assert!(w.front_rx.try_recv().is_err(), "once");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_poller_pauses_while_an_answer_leaves_a_message_behind() {
+    let hub = spawn_hub_290(&["poll", "threads", "client_kinds", "cancel_send"]).await;
+    let w = setup_world(&hub.addr).await;
+    assert_eq!(sender_send(&hub.addr, json!({"id": "twice", "to": RECIPIENT_SLUG, "body": "later"})).await.0, 200);
+    {
+        // two messages under one ID: neither is taken, and the hub gives both with every answer
+        let mut st = hub.state.lock().unwrap();
+        let again = st.messages[0].clone();
+        st.messages.push(again);
+    }
+    let stop = CancellationToken::new();
+    let task = tokio::spawn(super::poller(w.engine.clone(), hub.addr.clone(), stop.clone()));
+    let polls = |secs| {
+        let hub = &hub;
+        async move {
+            let before = hub.state.lock().unwrap().http_polls;
+            tokio::time::sleep(Duration::from_secs(secs)).await;
+            hub.state.lock().unwrap().http_polls - before
+        }
+    };
+    // POSITIVE CONTROL: without the pause it asks again and again
+    super::WITHOUT_PAUSE.store(true, std::sync::atomic::Ordering::SeqCst);
+    let fast = polls(5).await;
+    super::WITHOUT_PAUSE.store(false, std::sync::atomic::Ordering::SeqCst);
+    let slow = polls(9).await;
+    assert!(fast > 20 && (1..=4).contains(&slow), "{fast} polls in five seconds without the pause, {slow} in nine with it");
+    // taken as soon as it can be
+    hub.state.lock().unwrap().messages.pop();
+    wait_for("the message is taken", Duration::from_secs(8), || async { hub.state.lock().unwrap().acked.iter().any(|x| x == "twice") }).await;
+    stop.cancel();
+    task.await.unwrap();
 }

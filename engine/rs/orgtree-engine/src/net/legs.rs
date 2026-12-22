@@ -250,11 +250,65 @@ enum Outcome {
     Later(String),
 }
 
+/// The hubs that can be asked now, as aligned columns: organization, hub, instance. The queries choose from
+/// these before their limit, so what waits for a hub that is away never hides what another one can take.
+#[nolog]
+fn ready(engine: &Engine, parts: &[Part]) -> (Vec<i64>, Vec<String>, Vec<uuid::Uuid>) {
+    let (mut orgs, mut hubs, mut instances) = (Vec::new(), Vec::new(), Vec::new());
+    for p in parts {
+        for (hub, address) in &p.hubs {
+            let Some(instance) = engine.net.presence.hub_id_read(p.org_id, hub).and_then(|s| s.parse::<uuid::Uuid>().ok()) else { continue };
+            if receiver::active(engine, p, hub, address, instance) && !backed_off(engine, address) && engine.net.tokens.hold_for(address).is_none() {
+                orgs.push(p.org_id);
+                hubs.push(hub.clone());
+                instances.push(instance);
+            }
+        }
+    }
+    (orgs, hubs, instances)
+}
+
+/// A message a hub has taken is sent, also when Orgtree stopped before it could say so.
+#[nolog]
+async fn finish_accepted(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
+    let orgs: Vec<i64> = parts.iter().map(|p| p.org_id).collect();
+    let rows = engine
+        .db
+        .get()
+        .await?
+        .query(
+            "SELECT DISTINCT ON (i.id) i.id, i.org_id, i.peer, i.hub_thread, l.hub FROM ot.org_inbox i JOIN ot.net_sent_legs l ON l.inbox_id=i.id
+              WHERE i.dir='out' AND i.state='queued' AND i.org_id=ANY($1) AND l.state='accepted' ORDER BY i.id, l.rank LIMIT 100",
+            &[&orgs],
+        )
+        .await?;
+    for r in rows {
+        let (row, org, hub): (i64, i64, String) = (r.get(0), r.get(1), r.get(4));
+        let Some(address) = parts.iter().find(|p| p.org_id == org).and_then(|p| p.hubs.iter().find(|(h, _)| *h == hub)).map(|(_, a)| a) else {
+            // that hub is switched off meanwhile: only the message moves on
+            engine
+                .db
+                .get()
+                .await?
+                .execute("UPDATE ot.org_inbox SET state='sent', state_at=now(), hub=$2, last_err=NULL, tries=0 WHERE id=$1 AND state='queued'", &[&row, &hub])
+                .await?;
+            changes::notify_id(engine, org, vec![Change::OrgInbox]);
+            kick(engine);
+            continue;
+        };
+        let peer = r.get::<_, String>(2).trim_start_matches("@net:").to_string();
+        accepted(engine, org, row, &hub, address, &peer, r.get::<_, Option<String>>(3).as_deref(), &Value::Null).await?;
+        kick(engine);
+    }
+    Ok(())
+}
+
 /// Send every leg that is due, a few at a time, then tell the hubs of finished messages where they went.
 #[logged]
 pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
-    use futures::StreamExt;
+    use futures::FutureExt;
     let orgs: Vec<i64> = parts.iter().map(|p| p.org_id).collect();
+    finish_accepted(engine, parts).await?;
     let due: Vec<Due> = {
         let c = engine.db.get().await?;
         c.execute(
@@ -280,18 +334,22 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         .await?;
         drop(c);
         sweep(engine, &orgs).await?;
+        let (ready_orgs, ready_hubs, ready_instances) = ready(engine, parts);
         let c = engine.db.get().await?;
         c.query(
-            "SELECT l.inbox_id, l.org_id, l.hub, l.instance, l.payload, l.tries, i.peer, i.hub_thread,
+            "SELECT * FROM (SELECT l.inbox_id, l.org_id, l.hub, l.instance, l.payload, l.tries, i.peer, i.hub_thread,
                     greatest(0, extract(epoch FROM now() - i.at) * 1000)::bigint,
                     ARRAY(SELECT o.hub FROM ot.net_sent_legs o WHERE o.inbox_id=l.inbox_id AND o.rank<l.rank AND o.state<>'refused' ORDER BY o.rank),
                     COALESCE((SELECT jsonb_agg(f.result_id ORDER BY f.file_no) FROM ot.net_leg_files f WHERE f.inbox_id=l.inbox_id AND f.hub=l.hub), '[]'),
                     CASE WHEN i.hub_thread IS NOT NULL THEN COALESCE(l.payload->>'thread_ref', (SELECT t.hub_ref FROM ot.hub_threads t
-                      WHERE t.org_id=i.org_id AND t.peer=i.peer AND t.name=i.hub_thread AND t.hub=l.hub AND t.hub_ref<>'' AND (i.thread_of IS NULL OR t.thread_of=i.thread_of))) END
+                      WHERE t.org_id=i.org_id AND t.peer=i.peer AND t.name=i.hub_thread AND t.hub=l.hub AND t.hub_ref<>'' AND (i.thread_of IS NULL OR t.thread_of=i.thread_of))) END AS thread_ref,
+                    l.rank
                FROM ot.net_sent_legs l JOIN ot.org_inbox i ON i.id=l.inbox_id
-              WHERE l.state='queued' AND l.next_at<=now() AND l.org_id=ANY($1)
-                AND NOT EXISTS (SELECT 1 FROM ot.net_leg_files f WHERE f.inbox_id=l.inbox_id AND f.hub=l.hub AND f.state<>'complete') ORDER BY l.inbox_id, l.rank LIMIT 100",
-            &[&orgs],
+               JOIN unnest($1::bigint[],$2::text[],$3::uuid[]) AS ready(org,hub,instance) ON ready.org=l.org_id AND ready.hub=l.hub AND ready.instance=l.instance
+              WHERE l.state='queued' AND l.next_at<=now()
+                AND NOT EXISTS (SELECT 1 FROM ot.net_leg_files f WHERE f.inbox_id=l.inbox_id AND f.hub=l.hub AND f.state<>'complete')) due
+              WHERE hub_thread IS NULL OR thread_ref IS NOT NULL ORDER BY inbox_id, rank LIMIT 100",
+            &[&ready_orgs, &ready_hubs, &ready_instances],
         )
         .await?
         .iter()
@@ -300,17 +358,31 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             let part = parts.iter().find(|p| p.org_id == org)?.clone();
             let address = part.hubs.iter().find(|(h, _)| *h == hub).map(|(_, a)| a.clone())?;
             let (thread, thread_ref): (Option<String>, Option<String>) = (r.get(7), r.get(11));
-            let ready = (thread.is_none() || thread_ref.is_some())
-                && receiver::active(engine, &part, &hub, &address, instance)
-                && !backed_off(engine, &address)
-                && engine.net.tokens.hold_for(&address).is_none();
+            let ready = receiver::active(engine, &part, &hub, &address, instance);
             let peer = r.get::<_, String>(6).trim_start_matches("@net:").to_string();
             ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread, age_ms: r.get(8), before: r.get(9), files: r.get(10), thread_ref })
         })
         .collect()
     };
+    let mut hubs = Vec::new();
+    for due in by_hub(due.into_iter().map(|d| (d.address.clone(), d))) {
+        hubs.push(to_one_hub(engine, due).boxed());
+    }
+    futures::future::join_all(hubs).await;
+    stand_in(engine, parts).await?;
+    settle(engine, parts).await
+}
+
+/// What one hub is due, a few at a time.
+#[nolog]
+async fn to_one_hub(engine: &Arc<Engine>, due: Vec<Due>) {
+    use futures::StreamExt;
     futures::stream::iter(due)
         .for_each_concurrent(8, |d| async move {
+            // another copy found this hub away: no try of this one
+            if backed_off(engine, &d.address) || engine.net.tokens.hold_for(&d.address).is_some() {
+                return;
+            }
             match asked(engine, &d).await {
                 Ok(true) => {}
                 // withdrawn meanwhile, or asked again at the next pass
@@ -323,8 +395,6 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             }
         })
         .await;
-    stand_in(engine, parts).await?;
-    settle(engine, parts).await
 }
 
 /// A text message no hub has taken, whose hubs gave no clear answer, also goes through
@@ -430,8 +500,10 @@ async fn send(engine: &Arc<Engine>, d: &Due) -> Outcome {
     }
     let url = if d.thread.is_some() { "threads/send" } else { "send" };
     // a hub that says nothing holds up a text for 10 seconds, then others are asked as well (`stand_in`).
-    // Later tries have the time a slow connection may need
-    let patience = if d.tries == 0 && d.files.as_array().is_none_or(Vec::is_empty) { 10 } else { 30 };
+    // Later tries of a long text have the time a slow connection may need; a short one that got no answer is
+    // asked again under the same ID, so no try of it holds up the pass for longer
+    let small = body["body"].as_str().is_none_or(|b| b.len() <= 64 * 1024);
+    let patience = if small || (d.tries == 0 && d.files.as_array().is_none_or(Vec::is_empty)) { 10 } else { 30 };
     let res = request(
         engine,
         &[d.part.org_id],
@@ -539,14 +611,25 @@ pub(super) async fn refused(engine: &Engine, row: i64, hub: &str, why: &str) -> 
     let c = engine.db.get().await?;
     c.execute("UPDATE ot.net_sent_legs SET state='refused', last_err=$3 WHERE inbox_id=$1 AND hub=$2 AND state='queued'", &[&row, &hub, &crate::util::gist(why, 200)])
         .await?;
-    // no hub that is there took it: it goes as an ordinary message, and doesn't wait for one that is down
+    // no hub that is there took it: it goes as an ordinary message, and doesn't wait for one that is down.
+    // That one gets its copy afterwards (`went_ordinary`)
     c.execute(
-        "UPDATE ot.net_sent_legs l SET state='refused', last_err='the message went as an ordinary one' WHERE l.inbox_id=$1 AND l.state='queued' AND l.owed AND l.tries=0
+        "UPDATE ot.net_sent_legs l SET state='refused', last_err=$2 WHERE l.inbox_id=$1 AND l.state='queued' AND l.owed AND l.tries=0
             AND NOT EXISTS (SELECT 1 FROM ot.net_sent_legs o WHERE o.inbox_id=l.inbox_id AND (o.state='accepted' OR (o.state='queued' AND NOT (o.owed AND o.tries=0))))",
-        &[&row],
+        &[&row, &ASIDE],
     )
         .await?;
     Ok(c.query_one("SELECT count(*) FROM ot.net_sent_legs WHERE inbox_id=$1 AND state<>'refused'", &[&row]).await?.get(0))
+}
+
+/// A copy set aside until its message has gone as an ordinary one.
+const ASIDE: &str = "the message went as an ordinary one";
+
+/// The message was taken as an ordinary one: the hubs that were down are still owed their copies.
+#[nolog]
+pub(super) async fn went_ordinary(c: &impl tokio_postgres::GenericClient, row: i64) -> Result<()> {
+    c.execute("UPDATE ot.net_sent_legs SET state='queued', last_err=NULL, next_at=now() WHERE inbox_id=$1 AND state='refused' AND owed AND last_err=$2", &[&row, &ASIDE]).await?;
+    Ok(())
 }
 
 #[nolog]
@@ -568,7 +651,7 @@ async fn stamp_waiting(engine: &Engine, org: i64, row: i64, why: &str) -> Result
 /// list, so any device can show where it went. Nothing is sent for it again.
 #[nolog]
 async fn settle(engine: &Engine, parts: &[Part]) -> Result<()> {
-    let orgs: Vec<i64> = parts.iter().map(|p| p.org_id).collect();
+    let (orgs, hubs, instances) = ready(engine, parts);
     let rows = engine
         .db
         .get()
@@ -577,10 +660,11 @@ async fn settle(engine: &Engine, parts: &[Part]) -> Result<()> {
             "SELECT l.inbox_id, l.org_id, l.hub, l.instance, l.payload->>'id', l.tries,
                     (SELECT jsonb_agg(a.fact ORDER BY a.rank) FROM ot.net_sent_legs a WHERE a.inbox_id=l.inbox_id AND a.fact IS NOT NULL)
                FROM ot.net_sent_legs l
-              WHERE l.state='accepted' AND NOT l.settled AND l.next_at<=now() AND l.org_id=ANY($1)
+               JOIN unnest($1::bigint[],$2::text[],$3::uuid[]) AS ready(org,hub,instance) ON ready.org=l.org_id AND ready.hub=l.hub AND ready.instance=l.instance
+              WHERE l.state='accepted' AND NOT l.settled AND l.next_at<=now()
                 AND NOT EXISTS (SELECT 1 FROM ot.net_sent_legs q WHERE q.inbox_id=l.inbox_id AND q.state='queued')
               ORDER BY l.inbox_id LIMIT 100",
-            &[&orgs],
+            &[&orgs, &hubs, &instances],
         )
         .await?;
     for r in rows {
@@ -602,6 +686,10 @@ async fn settle(engine: &Engine, parts: &[Part]) -> Result<()> {
         .await
         .map(|a| a.status().as_u16())
         .unwrap_or(0);
+        if code == 0 {
+            // the others for this hub wait too
+            failed(engine, address);
+        }
         // a hub that no longer has the message, or keeps another list, is not asked again
         let done = (200..300).contains(&code) || matches!(code, 404 | 409 | 422);
         engine

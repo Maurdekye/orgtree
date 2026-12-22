@@ -1094,3 +1094,59 @@ async fn red_take_once_binds_commit_to_approved_source_ids_across_queue_changes(
     let (cfbr2, bfbr2) = hub_fx::sender_cancel(&hub.addr, "m-fbrace-2").await;
     assert_eq!((cfbr2, bfbr2["cancelled"].clone()), (200, json!(true)), "unapproved m-fbrace-2 must stay unsendable: {cfbr2} {bfbr2}");
 }
+
+/// A sender takes a message back while one of its two hubs is off: the agent asks once, and is not started
+/// again and again for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn mail_taken_back_on_one_hub_while_the_other_is_off_starts_no_loop() {
+    use crate::net::receiver_tests as rx;
+    let (mut w, h) = rx::pair().await;
+    hub_fx::lists_hubs(&w, 2).await;
+    for mid in ["taken", "removed"] {
+        let m = rx::message(mid);
+        for i in 0..2 {
+            assert_eq!(hub_fx::sender_send(&h[i].addr, m.clone()).await.0, 200);
+            rx::inject(&w, i, &m).await.unwrap();
+        }
+        rx::publish(&w).await;
+        // only the first hub hears it
+        assert_eq!(hub_fx::sender_cancel(&h[0].addr, mid).await.0, 200);
+        rx::cancel_news(&w, &rx::cancel_request(&w).await, &[mid]).await;
+        assert_eq!(rx::count(&w, mid).await, (1, 1));
+        h[1].state.lock().unwrap().hang_receipts = Some(Duration::from_secs(5));
+        while w.front_rx.try_recv().is_ok() {}
+
+        let mut actor = build_actor(&w).await;
+        let turn = insert_turn(&w).await;
+        let opened = actor.prepare_opening_batch(turn, "", None, &[], crate::runtime::prompt::OTHER_INPUT_BYTES).await.unwrap();
+        assert!(opened.is_none(), "the text is not given");
+        actor.return_mail(turn, true).await;
+        actor.wake_for_the_rest().await;
+        assert!(w.front_rx.try_recv().is_err(), "it does not start itself again for what it held back");
+        crate::net::held_back_for_test(&w.engine).await;
+        assert!(w.front_rx.try_recv().is_err());
+        assert_eq!(rx::count(&w, mid).await, (1, 1));
+
+        // POSITIVE CONTROL: other mail that came meanwhile does start it
+        w.c.execute("INSERT INTO ot.mail (uid,org_id,recipient_kind,recipient_agent_id,recipient_name,sender,kind,body,state) VALUES ('other',$1,'agent',$2,'front','boss','message','hello','pending')", &[&w.org, &w.front]).await.unwrap();
+        actor.wake_for_the_rest().await;
+        assert!(w.front_rx.try_recv().is_ok());
+        w.c.execute("DELETE FROM ot.mail WHERE uid='other'", &[]).await.unwrap();
+
+        h[1].state.lock().unwrap().hang_receipts = None;
+        if mid == "taken" {
+            // the other hub is back and says the same
+            assert_eq!(hub_fx::sender_cancel(&h[1].addr, mid).await.0, 200);
+            let turn = insert_turn(&w).await;
+            assert!(actor.prepare_opening_batch(turn, "", None, &[], crate::runtime::prompt::OTHER_INPUT_BYTES).await.unwrap().is_none());
+            actor.return_mail(turn, true).await;
+        } else {
+            // the other hub is removed from the organization
+            hub_fx::lists_hubs(&w, 1).await;
+            crate::net::held_back_for_test(&w.engine).await;
+        }
+        assert_eq!(rx::count(&w, mid).await, (0, 0), "{mid}");
+    }
+}

@@ -1454,7 +1454,25 @@ pub(crate) async fn cancel_inbound_from(engine: &Engine, org_id: i64, hub: &str,
         }
         return Ok(false);
     };
-    let hub = anchor.as_str();
+    withdraw(engine, &org, tx, &anchor, net_id, staged_ids, binding_ok).await
+}
+
+/// An unread message no hub of the organization stands for any more (`receiver::abandoned`).
+#[nolog]
+pub(crate) async fn withdraw_abandoned(engine: &Engine, org_id: i64, net_id: &str) -> Result<bool> {
+    let Some(org) = engine.orgs.by_id(org_id) else { return Ok(false) };
+    let mut client = engine.db.get().await?;
+    let tx = client.transaction().await?;
+    admit(&tx, &[org_id]).await?;
+    let Some(anchor) = crate::net::receiver::abandoned(&tx, org_id, net_id).await? else { return Ok(false) };
+    withdraw(engine, &org, tx, &anchor, net_id, Vec::new(), || true).await
+}
+
+/// Take an inbound message off every list it is on, unless somebody read it, and commit.
+#[nolog]
+async fn withdraw(engine: &Engine, org: &Arc<crate::orgs::OrgHandle>, tx: deadpool_postgres::Transaction<'_>, hub: &str, net_id: &str, mut staged_ids: Vec<String>,
+                  binding_ok: impl Fn() -> bool) -> Result<bool> {
+    let org_id = org.id;
     let staged = tx
         .query(
             "DELETE FROM ot.net_incoming
@@ -1513,7 +1531,6 @@ pub(crate) async fn cancel_inbound_from(engine: &Engine, org_id: i64, hub: &str,
 
     anyhow::ensure!(binding_ok(), "cancellation binding changed before withdrawal");
     tx.commit().await?;
-    drop(client);
 
     clean_cancelled_stages(engine, &org.slug, &staged_ids).await;
 

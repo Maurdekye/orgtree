@@ -153,7 +153,7 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) {
 
 #[nolog]
 async fn pass(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
-    use futures::StreamExt;
+    use futures::FutureExt;
     let orgs: Vec<i64> = parts.iter().map(|p| p.org_id).collect();
     let c = engine.db.get().await?;
     // a hub removed from the organization is owed nothing; one that is only switched off still is
@@ -162,28 +162,55 @@ async fn pass(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         &[&orgs],
     )
     .await?;
+    // chosen before the limit: what a hub that is away is owed never hides what another one can be told
+    let (mut ready_orgs, mut ready_hubs): (Vec<i64>, Vec<String>) = (Vec::new(), Vec::new());
+    for p in parts {
+        for (hub, address) in &p.hubs {
+            if p.registered.contains(hub) && connected(engine, p.org_id, hub) && !backed_off(engine, address) && engine.net.tokens.hold_for(address).is_none() {
+                ready_orgs.push(p.org_id);
+                ready_hubs.push(hub.clone());
+            }
+        }
+    }
     let rows = c
         .query(
-            "SELECT org_id, hub, peer, name, thread_of, op, open, decided_at, last_err FROM ot.hub_thread_owed
-              WHERE next_at <= now() AND org_id = ANY($1) ORDER BY decided_at LIMIT 100",
-            &[&orgs],
+            "SELECT w.org_id, w.hub, w.peer, w.name, w.thread_of, w.op, w.open, w.decided_at, w.last_err FROM ot.hub_thread_owed w
+               JOIN unnest($1::bigint[],$2::text[]) AS ready(org,hub) ON ready.org=w.org_id AND ready.hub=w.hub
+              WHERE w.next_at <= now() ORDER BY w.decided_at LIMIT 100",
+            &[&ready_orgs, &ready_hubs],
         )
         .await?;
-    let due = rows.iter().filter_map(|r| {
+    let due: Vec<Owed> = rows.iter().filter_map(|r| {
         let (org, hub): (i64, String) = (r.get(0), r.get(1));
         let part = parts.iter().find(|p| p.org_id == org)?.clone();
         let address = part.hubs.iter().find(|(h, _)| *h == hub)?.1.clone();
-        let up = part.registered.contains(&hub) && connected(engine, org, &hub) && !backed_off(engine, &address) && engine.net.tokens.hold_for(&address).is_none();
-        up.then(|| Owed { hub, address, peer: r.get(2), name: r.get(3), thread_of: r.get(4), op: r.get(5), open: r.get(6), decided_at: r.get(7), last_err: r.get(8), part })
-    });
+        Some(Owed { hub, address, peer: r.get(2), name: r.get(3), thread_of: r.get(4), op: r.get(5), open: r.get(6), decided_at: r.get(7), last_err: r.get(8), part })
+    })
+    .collect();
+    drop(c);
+    let mut hubs = Vec::new();
+    for due in by_hub(due.into_iter().map(|o| (o.address.clone(), o))) {
+        hubs.push(to_one_hub(engine, due).boxed());
+    }
+    futures::future::join_all(hubs).await;
+    Ok(())
+}
+
+/// What one hub is owed, a few at a time.
+#[nolog]
+async fn to_one_hub(engine: &Arc<Engine>, due: Vec<Owed>) {
+    use futures::StreamExt;
     futures::stream::iter(due)
         .for_each_concurrent(8, |o| async move {
+            // what was asked before found this hub away: no try of this one
+            if backed_off(engine, &o.address) || engine.net.tokens.hold_for(&o.address).is_some() {
+                return;
+            }
             if let Err(e) = one(engine, &o).await {
                 tracing::warn!(org_id = o.part.org_id, hub = %o.hub, error = %format!("{e:#}"), "a mail hub is still owed a thread change");
             }
         })
         .await;
-    Ok(())
 }
 
 #[nolog]

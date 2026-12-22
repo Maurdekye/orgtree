@@ -2,7 +2,9 @@
 //! (multi-hub-v1 sections 2 and 3). The rules are the shared crate's
 //! (`orgtree_mailhub_routing::sender`), the same as Hubchat's; this file gives it
 //! the engine's hubs, sessions and clocks. Kept in memory per organization and
-//! never logged or stored: it shows which devices a contact has.
+//! never logged: it shows which devices a contact has. Only which contacts have a
+//! device on which hub is stored (`ot.net_contact_hubs`), so a restart while a hub
+//! is down loses nobody.
 use super::*;
 use orgtree_mailhub_routing::observations::Selectors;
 use orgtree_mailhub_routing::sender;
@@ -17,7 +19,8 @@ fn now_ms() -> u64 {
 }
 
 /// A hub that is back is known again (its features, its session) within this time. Until
-/// then a message that could need several hubs waits.
+/// then a message that could need several hubs waits. After it the hub counts as one that is
+/// down: what only it reached is owed a copy there, and the message goes through the others.
 const READY: Duration = Duration::from_secs(30);
 
 /// Per organization; a hub goes by its id in the organization's list.
@@ -26,7 +29,23 @@ pub(super) struct Book {
     orgs: HashMap<i64, sender::Book>,
     /// connected, but its session is not ready yet, since
     unready: HashMap<(i64, String), Instant>,
+    /// what `ot.net_contact_hubs` holds; None until it has been read
+    saved: Option<HashMap<(i64, String), Saved>>,
 }
+
+/// Who had a device on one hub, as stored.
+#[derive(Clone, PartialEq)]
+struct Saved {
+    instance: uuid::Uuid,
+    /// owner: whether one of the devices is an old app
+    owners: std::collections::BTreeMap<String, bool>,
+    /// when the rows were last written
+    at: Option<Instant>,
+}
+
+/// How long a contact counts without being seen, and how often a row says it still is.
+const KEEP_DAYS: &str = "30 days";
+const REFRESH: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[nolog]
 fn book(e: &Engine) -> std::sync::MutexGuard<'_, Book> {
@@ -94,12 +113,117 @@ pub(in crate::net) fn heard(e: &Engine, data: &Value, asked: &[Asked]) -> bool {
     more
 }
 
+/// Read once, before the first message goes: who had a device on a hub before the restart.
+#[nolog]
+pub(in crate::net) async fn recall(e: &Engine) -> Result<()> {
+    if book(e).saved.is_some() {
+        return Ok(());
+    }
+    let c = e.db.get().await?;
+    c.execute(&format!("DELETE FROM ot.net_contact_hubs WHERE seen_at < now() - interval '{KEEP_DAYS}'"), &[]).await?;
+    let rows = c.query("SELECT org_id, hub, instance, owner, old_app FROM ot.net_contact_hubs", &[]).await?;
+    drop(c);
+    let mut book = book(e);
+    if book.saved.is_some() {
+        return Ok(());
+    }
+    let mut saved: HashMap<(i64, String), Saved> = HashMap::new();
+    for r in rows {
+        let (org, hub, owner): (i64, String, String) = (r.get(0), r.get(1), r.get(3));
+        book.orgs.entry(org).or_default().restore(&hub, &owner, r.get(4), now_ms());
+        saved
+            .entry((org, hub))
+            .or_insert_with(|| Saved { instance: r.get(2), owners: Default::default(), at: None })
+            .owners
+            .insert(owner, r.get(4));
+    }
+    book.saved = Some(saved);
+    Ok(())
+}
+
+/// Store who has a device on each hub that just answered, when that changed, and once a day.
+#[nolog]
+pub(in crate::net) async fn save(e: &Engine, members: &[(Part, String)], sessions: &[Option<Arc<Session>>]) -> Result<()> {
+    for ((p, hub), session) in members.iter().zip(sessions) {
+        let Some(session) = session.as_ref().filter(|s| s.route.is_some()) else { continue };
+        let now = {
+            let book = book(e);
+            let (Some(saved), Some(seen)) = (&book.saved, book.orgs.get(&p.org_id)) else { continue };
+            let now = Saved { instance: session.keys.instance, owners: seen.people(hub, day_of(e, p), now_ms()).into_iter().collect(), at: Some(Instant::now()) };
+            let same = saved
+                .get(&(p.org_id, hub.clone()))
+                .map_or(now.owners.is_empty(), |s| s.instance == now.instance && s.owners == now.owners && s.at.is_some_and(|at| at.elapsed() < REFRESH));
+            if same {
+                continue;
+            }
+            now
+        };
+        let (owners, old): (Vec<&String>, Vec<bool>) = now.owners.iter().map(|(o, old)| (o, *old)).unzip();
+        let mut c = e.db.get().await?;
+        let tx = c.transaction().await?;
+        tx.execute("DELETE FROM ot.net_contact_hubs WHERE org_id=$1 AND hub=$2 AND NOT (owner=ANY($3) AND instance=$4)", &[&p.org_id, &hub, &owners, &now.instance]).await?;
+        tx.execute(
+            "INSERT INTO ot.net_contact_hubs (org_id,hub,instance,owner,old_app) SELECT $1,$2,$3,o,x FROM unnest($4::text[],$5::boolean[]) AS t(o,x)
+             ON CONFLICT (org_id,hub,owner) DO UPDATE SET old_app=EXCLUDED.old_app, seen_at=now()",
+            &[&p.org_id, &hub, &now.instance, &owners, &old],
+        )
+        .await?;
+        tx.commit().await?;
+        if let Some(saved) = &mut book(e).saved {
+            saved.insert((p.org_id, hub.clone()), now);
+        }
+    }
+    Ok(())
+}
+
+/// The hub no longer says who is there, or was removed: nothing is owed to it any more.
+#[nolog]
+pub(super) async fn forget(e: &Engine, org: i64, hub: &str) -> Result<()> {
+    let stored = {
+        let mut book = book(e);
+        if let Some(b) = book.orgs.get_mut(&org) {
+            b.forget(hub);
+        }
+        book.saved.as_mut().is_some_and(|s| s.remove(&(org, hub.to_owned())).is_some())
+    };
+    if !stored {
+        return Ok(());
+    }
+    e.db.get().await?.execute("DELETE FROM ot.net_contact_hubs WHERE org_id=$1 AND hub=$2", &[&org, &hub]).await?;
+    Ok(())
+}
+
+/// Fixtures: the engine starts again. Only what is stored is left, and nobody is connected.
+#[cfg(test)]
+#[nolog]
+pub(in crate::net) fn restarted(e: &Engine) {
+    *book(e) = Book::default();
+}
+
+/// Did this contact have a device on this hub before the restart? Asked while the hub hasn't said
+/// anything yet, so its own list of addresses is unknown: the other hubs say who the contact is.
+#[nolog]
+pub(in crate::net) fn was_there(e: &Engine, p: &Part, hub: &str, address: &str, peer: &str) -> bool {
+    if e.net.rosters.pin().contains_key(address) {
+        return false;
+    }
+    let owner = p.hubs.iter().find_map(|(_, a)| owner_at(e, a, peer));
+    owner.is_some_and(|o| book(e).saved.as_ref().and_then(|s| s.get(&(p.org_id, hub.to_owned()))).is_some_and(|s| s.owners.contains_key(&o)))
+}
+
 /// The connection to this hub was lost. Who was there still counts for a while.
 #[nolog]
 pub(in crate::net) fn lost(e: &Engine, org: i64, hub: &str) {
     if let Some(book) = book(e).orgs.get_mut(&org) {
         book.lost(hub, now_ms());
     }
+}
+
+/// Fixtures: this hub has been connected without a session for longer than `READY`.
+#[cfg(test)]
+#[nolog]
+pub(in crate::net) fn long_unready(e: &Engine, org: i64, hub: &str) {
+    book(e).unready.insert((org, hub.to_owned()), Instant::now() - READY - Duration::from_secs(1));
 }
 
 /// The last session with a hub, also while it is down. Never for receiving or for
@@ -154,6 +278,8 @@ pub(in crate::net) struct Leg {
 struct Hub<'a> {
     way: &'a Way,
     session: Option<Arc<Session>>,
+    /// which hub it is: its session's, else the one stored before a restart
+    instance: Option<uuid::Uuid>,
     usable: bool,
     /// the contact's owner there
     owner: Option<String>,
@@ -180,39 +306,46 @@ fn hubs<'a>(e: &Engine, book: &mut Book, p: &Part, peer: &str, ways: &'a [Way]) 
     let mut wait = false;
     let mut taken = HashSet::new();
     let mut hubs: Vec<Hub<'_>> = Vec::new();
+    // who the contact is, for a hub that hasn't been heard since a restart
+    let contact = ways.iter().find_map(|w| owner_at(e, &w.address, peer));
     for up in [true, false] {
         for w in ways.iter().filter(|w| w.up == up) {
             let live = capture(e, p, &w.hub, &w.address).filter(|s| w.up && s.route.is_some());
-            let mut session = live.clone().or_else(|| remembered(e, p, &w.hub, &w.address));
+            let session = live.clone().or_else(|| remembered(e, p, &w.hub, &w.address));
             let key = (p.org_id, w.hub.clone());
-            if live.is_some() || !w.up || session.is_none() {
-                wait |= w.away && session.is_some();
+            let saved = match (&session, &contact) {
+                (None, Some(o)) => book.saved.as_ref().and_then(|s| s.get(&key)).filter(|s| s.owners.contains_key(o)).map(|s| s.instance),
+                _ => None,
+            };
+            let known = session.is_some() || saved.is_some();
+            if live.is_some() || !w.up || !known {
+                wait |= w.away && known;
                 book.unready.remove(&key);
             } else if book.unready.entry(key).or_insert_with(Instant::now).elapsed() < READY {
                 wait = true;
-            } else {
-                session = None;
             }
-            if session.is_none() && !w.up {
+            if !known && !w.up {
                 continue;
             }
             // two addresses of one hub are one way
             let instance = session
                 .as_ref()
-                .map(|s| s.keys.instance.to_string())
+                .map(|s| s.keys.instance)
+                .or(saved)
+                .map(|i| i.to_string())
                 .or_else(|| e.net.presence.hub_id_read(p.org_id, &w.hub))
                 .unwrap_or_else(|| w.hub.clone());
             if !taken.insert(instance) {
                 continue;
             }
-            let owner = match &session {
-                None => None,
-                Some(_) => match owner_at(e, &w.address, peer) {
+            let owner = match known {
+                false => None,
+                true => match owner_at(e, &w.address, peer).or_else(|| saved.and(contact.clone())) {
                     Some(owner) => Some(owner),
                     None => continue,
                 },
             };
-            hubs.push(Hub { way: w, usable: live.is_some() || session.is_none(), session, owner });
+            hubs.push(Hub { way: w, usable: live.is_some() || !known, instance: session.as_ref().map(|s| s.keys.instance).or(saved), session, owner });
         }
     }
     (hubs, wait)
@@ -220,7 +353,7 @@ fn hubs<'a>(e: &Engine, book: &mut Book, p: &Part, peer: &str, ways: &'a [Way]) 
 
 #[nolog]
 fn leg(hubs: &[Hub<'_>], l: sender::Leg) -> Option<Leg> {
-    let instance = hubs.iter().find(|h| h.way.hub == l.hub)?.session.as_ref()?.keys.instance;
+    let instance = hubs.iter().find(|h| h.way.hub == l.hub)?.instance?;
     Some(Leg { hub: l.hub, address: l.endpoint, instance, push: l.push, from_owner: l.from_owner, to_owner: l.to_owner, owed: l.owed, reaches: l.reaches })
 }
 

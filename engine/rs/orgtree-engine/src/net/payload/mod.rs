@@ -23,6 +23,8 @@ pub(super) struct State {
     offers: papaya::HashMap<(i64, String), Arc<live::Offer>>,
     /// messages whose files are being read for their hashes; false: one could not be read
     pub(super) hashing: std::sync::Mutex<HashMap<i64, bool>>,
+    /// mail whose agent was woken to ask a hub again (`receiver::held_back`): mail, session, when
+    pub(super) held: std::sync::Mutex<HashMap<(i64, uuid::Uuid), std::time::Instant>>,
     #[cfg(test)]
     history: std::sync::Mutex<HashMap<(i64, String), Arc<Session>>>,
 }
@@ -240,8 +242,10 @@ impl Prepared<'_> {
     }
 }
 
+/// Is this stored copy the one its hub signed? `sender`: the owner stored with it. The hub's list of today says
+/// nothing here: the sender may have left it since.
 #[nolog]
-pub(super) fn retained(e: &Engine, p: &Part, hub: &str, address: &str, mid: &str, files: Option<&Value>) -> bool {
+pub(super) fn retained(e: &Engine, p: &Part, hub: &str, address: &str, mid: &str, sender: &str, files: Option<&Value>) -> bool {
     let Some(record) = files.filter(|v| !v.is_null() && !v.is_array()) else {
         return cfg!(test);
     };
@@ -255,7 +259,7 @@ pub(super) fn retained(e: &Engine, p: &Part, hub: &str, address: &str, mid: &str
         && m["to"] == p.net_slug
         && fact["to_owner"] == session.recipient
         && fact["accepted_at"] == m["received_at"]
-        && session.owners(e, m, fact)
+        && fact["from_owner"] == sender
         && session.keys.direct(fact).is_ok()
         && record["body_sha256"].as_str().is_some_and(|hash| {
             (m.get("body_bytes").is_some() || m["body"].as_str().is_some_and(|s| sha256(s.as_bytes()) == hash))

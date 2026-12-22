@@ -289,8 +289,26 @@ pub(crate) fn fixture_hubs(engine: &Engine, org_id: i64, net_slug: &str, hubs: &
     }]));
 }
 
+/// How long a poller waits after an answer with something Orgtree could not take yet: the hub gives it again at once.
+const UNTAKEN_PAUSE: Duration = Duration::from_secs(3);
+#[cfg(test)]
+pub(crate) static WITHOUT_PAUSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[nolog]
+fn untaken_pause() -> Duration {
+    #[cfg(test)]
+    if WITHOUT_PAUSE.load(std::sync::atomic::Ordering::SeqCst) {
+        return Duration::ZERO;
+    }
+    UNTAKEN_PAUSE
+}
 /// How long a poller leaves feed news out after its hub refused it (HTTP 422).
 const FEEDS_REFUSED_FOR: Duration = Duration::from_secs(300);
+
+#[cfg(test)]
+#[nolog]
+pub(crate) async fn held_back_for_test(engine: &Arc<Engine>) {
+    receiver::held_back(engine).await.unwrap();
+}
 
 /// Wake the sender now (a send queued a row, settings changed, the hub came up).
 #[logged]
@@ -554,6 +572,17 @@ fn failed(engine: &Engine, addr: &str) {
 #[logged]
 fn succeeded(engine: &Engine, addr: &str) {
     engine.net.backoff.pin().remove(addr);
+}
+
+/// Work sorted by the hub it is for, each hub's in its order. Hubs are asked side by side, so one that says
+/// nothing takes no place from the others.
+#[nolog]
+fn by_hub<T>(work: impl IntoIterator<Item = (String, T)>) -> Vec<Vec<T>> {
+    let mut hubs: std::collections::BTreeMap<String, Vec<T>> = std::collections::BTreeMap::new();
+    for (address, w) in work {
+        hubs.entry(address).or_default().push(w);
+    }
+    hubs.into_values().collect()
 }
 
 /// Record a connection status; the org's network panel updates on a change.
@@ -905,6 +934,8 @@ async fn pass(engine: &Arc<Engine>) -> Result<()> {
         tracing::warn!(error = %format!("{e:#}"), "org mailbox failover check failed");
     }
     recheck_held_hubs(engine).await;
+    // before the first poll and the first message of this run
+    payload::routes::recall(engine).await?;
     let parts = participants(engine).await?;
     engine.net.parts.store(Arc::new(parts.clone()));
     register_pending(engine, &parts).await;
@@ -923,6 +954,9 @@ async fn pass(engine: &Arc<Engine>) -> Result<()> {
     // hub feeds: the org's subscriptions settled, the feeds feed news made due drained
     crate::domain::hub_feed_intake::pass(engine, &parts.iter().map(|p| p.org_id).collect::<Vec<_>>()).await;
     flush_receipts(engine, &parts).await;
+    if let Err(e) = receiver::held_back(engine).await {
+        tracing::warn!(error = %format!("{e:#}"), "mail whose sender took it back on one hub could not be looked at");
+    }
     blocks::reconcile(engine, &parts).await;
     lockdown::reconcile(engine, &parts).await;
     pictures::dispatch(engine, &parts);
@@ -1259,6 +1293,11 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         }
         // who can be reached on this hub, for choosing hubs when sending
         more |= payload::routes::heard(&engine, &data, &sent_routes);
+        if let Err(e) = payload::routes::save(&engine, &members, &sessions).await {
+            tracing::warn!(hub = %addr, error = %format!("{e:#}"), "who has a device on this hub could not be stored; the next answer tries again");
+        }
+        // something of this answer stays at the hub, which gives it again with the next one
+        let mut untaken = false;
         // inbound: deliver first, then acknowledge custody
         for ((p, hid), session) in members.iter().zip(&sessions) {
             let mine: Vec<&Value> =
@@ -1274,6 +1313,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
                 .collect();
             let mut ack = Vec::new();
             let ambiguous = payload::ambiguous(&mine);
+            untaken |= !ambiguous.is_empty();
             let mut routed = Vec::new();
             for m in mine {
                 if m["id"].as_str().is_some_and(|id| cancelled_here.contains(id) || ambiguous.contains(id)) {
@@ -1284,25 +1324,32 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
                 // it again with the next answer, after the news (review 2026-12-04, OT-6; second batch, finding
                 // 4). Mail of the main conversation is not held up by it. A hub without threads labels nothing.
                 if m["thread"].is_string() && !whole.contains(&p.org_id) {
+                    untaken = true;
                     continue;
                 }
                 if let Some(scope) = session.as_ref().filter(|s| payload::live::verifiable(s, p, &data, m)) {
-                    if members.iter().filter(|(peer, _)| peer.net_slug == p.net_slug).count() != 1 { continue; }
+                    if members.iter().filter(|(peer, _)| peer.net_slug == p.net_slug).count() != 1 { untaken = true; continue; }
                     let result = tokio::select! {
                         _ = stop.cancelled() => return,
                         result = payload::receive(&engine, p, scope, &data, m) => result,
                     };
                     match result {
                         Ok(Some(id)) => routed.push(id),
-                        Ok(None) => {}
-                        Err(_) => tracing::warn!(org = %p.slug, "copy verification or storage deferred"),
+                        Ok(None) => untaken = true,
+                        Err(_) => {
+                            untaken = true;
+                            tracing::warn!(org = %p.slug, "copy verification or storage deferred");
+                        }
                     }
                     continue;
                 }
                 match deliver_inbound(&engine, p, hid, &addr, m).await {
                     Ok(Some(id)) => ack.push(id),
-                    Ok(None) => {}
-                    Err(e) => tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "inbound network mail could not be stored"),
+                    Ok(None) => untaken = true,
+                    Err(e) => {
+                        untaken = true;
+                        tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "inbound network mail could not be stored");
+                    }
                 }
             }
             if !stop.is_cancelled() && session.as_ref().is_some_and(|s| s.current(&engine, p)) {
@@ -1319,7 +1366,7 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
                 } else {
                     ack_post.json(&json!({ "ids": ack }))
                 };
-                let _ = request(&engine, &[p.org_id], ack_post).await;
+                untaken |= !request(&engine, &[p.org_id], ack_post).await.is_ok_and(|r| r.status().is_success());
             }
         }
         // receipts belong to whichever member sent the message
@@ -1335,7 +1382,16 @@ async fn poller(engine: Arc<Engine>, addr: String, stop: CancellationToken) {
         }
         // cancels (Mail hub 2.9.0) remove unread local copies & staged downloads for messages unsent before agent read
         if !sent_cancels.is_empty() && !unlabelled {
-            more |= cancels::heard(&engine, &members, &data, &sent_cancels).await;
+            let (next, held) = cancels::heard(&engine, &members, &data, &sent_cancels).await;
+            more |= next;
+            untaken |= held;
+        }
+        // news still to come may be what it waits for: then the next poll goes at once
+        if untaken && !more && wait > 0 {
+            tokio::select! {
+                _ = tokio::time::sleep(untaken_pause()) => {}
+                _ = stop.cancelled() => break,
+            }
         }
     }
 }
@@ -1755,14 +1811,15 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
 }
 
 /// The hubs a message to `peer` could take now, or could be owed to. `refs`: only those that hold its thread,
-/// and as if they were down those that are still to get it (`coming`).
+/// and as if they were down those that are still to get it (`coming`). A hub that has said nothing since a
+/// restart counts when the contact had a device there before.
 #[nolog]
 fn ways(engine: &Engine, p: &Part, peer: &str, refs: Option<&serde_json::Map<String, Value>>, coming: &[String], quoted: Option<&str>, recent: Option<&str>) -> Vec<payload::routes::Way> {
     let holds = |id: &str| refs.is_none_or(|r| r.contains_key(id));
     p.hubs
         .iter()
         // a hub that is down is owed a copy when only it reached one of the contact's devices
-        .filter(|(id, addr)| (holds(id) || coming.contains(id)) && threads::lists(engine, addr, peer))
+        .filter(|(id, addr)| (holds(id) || coming.contains(id)) && (threads::lists(engine, addr, peer) || payload::routes::was_there(engine, p, id, addr, peer)))
         .map(|(id, addr)| payload::routes::Way {
             hub: id.clone(),
             address: addr.clone(),
@@ -1816,8 +1873,14 @@ async fn accepted(engine: &Arc<Engine>, org_id: i64, row_id: i64, hid: &str, add
             }
         }
     }
+    legs::went_ordinary(&**client, row_id).await?;
+    // one message of a conversation goes in each pass: the next one follows at once
+    let more: bool = client
+        .query_one("SELECT EXISTS (SELECT 1 FROM ot.org_inbox WHERE org_id=$1 AND dir='out' AND state='queued' AND peer=$2)", &[&org_id, &format!("@net:{peer}")])
+        .await?
+        .get(0);
     drop(client);
-    if weak_bumped || thread_bumped { kick(engine); }
+    if weak_bumped || thread_bumped || more { kick(engine); }
     set_status(engine, org_id, hid, true, None);
     succeeded(engine, addr);
     if let Some(o) = engine.orgs.by_id(org_id) {
@@ -3047,7 +3110,7 @@ mod thread_owed_tests;
 mod legs_tests;
 #[cfg(test)]
 #[path = "net/receiver_tests.rs"]
-mod receiver_tests;
+pub(crate) mod receiver_tests;
 
 #[cfg(test)]
 #[path = "net/receiver_fixture/mod.rs"]

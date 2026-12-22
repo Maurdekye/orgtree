@@ -75,7 +75,8 @@ sends and receives exactly as before.
   organization shows a random routing number (`ot.net_route_ids`, never
   exported or logged, renewed when its hub identity changes) and asks which
   devices of its contacts the hub reaches. The answers live in memory only and
-  go with the session.
+  go with the session. Which contacts have a device on which hub is stored
+  (below).
 - **Sending** (`net/legs.rs`, migration 0111). The shared planner picks the
   fewest hubs that reach every known device. One hub: an ordinary message
   through that hub. Several: one row per hub in `ot.net_sent_legs`, each with
@@ -93,9 +94,23 @@ sends and receives exactly as before.
   away, a message waits, and then up to 30 seconds more until the first one that
   is back is known again: sent sooner, it could go through that hub alone. The
   rules are in the shared crate (`orgtree_mailhub_routing::sender`), the same as
-  Hubchat's. In memory only: after a restart of the app, a hub that is down has no
-  known devices until it is back. [decided: @coordinator-opus 2026-12-22
-  mf71c73b42e98, mfcdee94036de]
+  Hubchat's. [decided: @coordinator-opus 2026-12-22 mf71c73b42e98, mfcdee94036de]
+- **A restart while a hub is down** (`ot.net_contact_hubs`, migration 0116). Per
+  organization, hub and contact owner the engine stores that there was a device,
+  and whether one was an old app; never a device's name or how many there are.
+  Read before the first message of a run, it counts like what a hub said before
+  its connection was lost. A row goes when the hub no longer names the contact,
+  when the hub leaves the organization's list, and after 30 days without being
+  seen. It replaces the earlier rule that this stays in memory only: 32 of 120
+  messages missed a device that way. [decided: @coordinator-opus 2026-12-22
+  m4b7290eb4130, md80cba4b906f]
+- **A hub that is connected without a valid session** for more than 30 seconds
+  counts as one that is down: it is owed a copy.
+- **One hub never holds up another.** What is due is chosen from the hubs that can
+  be asked now, each hub is asked side by side with the others, and a hub that
+  gave no answer is not asked for the rest of that pass (`legs::drain`,
+  `thread_owed::drain`). If the hub that is there refuses the copy, the message
+  goes as an ordinary one, and hubs that are down get their copies afterwards.
 - **A closed device.** A hub names the devices of the last 30 days that aren't
   shown as open in a list of their own (`closed`, and `closed_legacy` when it
   can't name one: an old app, or a device not seen since the hub was updated).
