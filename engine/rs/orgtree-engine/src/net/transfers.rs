@@ -430,7 +430,7 @@ async fn body(e: &Arc<Engine>, job: &Job, offset: u64, length: u64) -> Result<re
     file.seek(std::io::SeekFrom::Start(offset)).await?;
     let leg = job.leg;
     let context = (file.take(length), e.clone(), job.id.clone(), job.hub.clone(), job.address.clone(), offset, offset, Instant::now());
-    let stream = futures::stream::try_unfold(context, |(mut file, e, id, hub, address, mut at, confirmed, mut last)| async move {
+    let stream = futures::stream::try_unfold(context, move |(mut file, e, id, hub, address, mut at, confirmed, mut last)| async move {
         let mut bytes = vec![0u8; 64 * 1024];
         let n = file.read(&mut bytes).await?;
         if n == 0 {
