@@ -47,3 +47,9 @@ When a provider releases a new model or version, you can add it without waiting 
 - If you remove a version that an agent is set to, the agent runs the latest one and says so. Its choice applies again
   when the version is back.
 - If you remove a model you added, agents on it can't start until you put it back or move them to another model.
+
+## Voice notes and other files received through a mail hub
+
+- Voice notes, other audio and video received through a mail hub play in Orgtree. They showed "Preview unavailable".
+  Files you already received play too.
+- SVG pictures received this way show, and every received file downloads under its own name.
