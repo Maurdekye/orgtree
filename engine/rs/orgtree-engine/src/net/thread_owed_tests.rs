@@ -116,7 +116,7 @@ impl Net {
     }
     /// Make the thread on the first hub, as the thread tool does.
     async fn thread(&self, name: &str) {
-        let made = threads::create(&self.w.engine, self.w.org, AT, name, "h1", "first", false).await.unwrap();
+        let made = threads::create(&self.w.engine, self.w.org, AT, name, "h1", "first", false, None).await.unwrap();
         assert!(matches!(made, threads::Created::Made(_)));
         thread_owed::made(&self.w.engine, self.w.org, AT, name, "h1").await;
     }

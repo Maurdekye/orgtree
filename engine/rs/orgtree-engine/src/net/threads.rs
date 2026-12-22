@@ -634,9 +634,11 @@ pub async fn create_hub_for(engine: &Arc<Engine>, org_id: i64, peer: &str, need_
 /// (`Created::Made`), and a thread of that name made by anything else as `Exists`: that is how `again`, the
 /// settling of a create whose answer was unclear, learns what became of it (review 2026-12-04, second batch,
 /// finding 3). With `again` everything that may pass (hub not connected, 401, 429) is `Unknown`, never a
-/// refusal.
+/// refusal. `since`: this is a copy of a thread another hub has, whose state is that old (Mail hub 2.12.0 dates
+/// the copy by it, an older hub ignores it); None: a new thread.
 #[logged]
-pub async fn create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, hid: &str, op: &str, again: bool) -> Result<Created> {
+#[allow(clippy::too_many_arguments)]
+pub async fn create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, hid: &str, op: &str, again: bool, since: Option<DateTime<Utc>>) -> Result<Created> {
     let peer = hub_threads::peer_of(peer)?;
     let address = peer.trim_start_matches("@net:").to_string();
     if !hub_threads::valid_name(name) {
@@ -675,7 +677,10 @@ pub async fn create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, h
         return Ok(Created::Unknown("the mail hub is not connected right now".to_string()));
     }
     let hid = hid.to_string();
-    let body = json!({ "with": address, "thread": name, "op": op, "slug": p.net_slug });
+    let mut body = json!({ "with": address, "thread": name, "op": op, "slug": p.net_slug });
+    if let Some(t) = since {
+        body["age_ms"] = json!((Utc::now() - t).num_milliseconds().max(0));
+    }
     let res = request(
         engine,
         &[org_id],

@@ -223,8 +223,8 @@ async fn tell(engine: &Arc<Engine>, o: &Owed, open: bool, held: &[Held]) -> Resu
     }
     Ok(match threads::say_state(engine, &o.part, &o.hub, &o.address, &o.peer, &o.name, &mine.hub_ref, mine.rev, open, o.decided_at).await? {
         Said::Done | Said::Gone | Said::Refused(_) => After::Forget,
-        // its state is in the catalog now, and the next pass judges by it. A second time, the hub itself found
-        // something newer than this decision
+        // its state is in the catalog now, and the next pass judges by it. An older hub says this of a revision
+        // that is only stale here; a second time, something newer than this decision happened there
         Said::Changed(_) if o.last_err.as_deref() == Some(CHANGED) => After::Forget,
         Said::Changed(_) => After::Later(CHANGED.into()),
         Said::Later(why) => After::Later(why),
@@ -252,7 +252,8 @@ async fn make(engine: &Arc<Engine>, o: &Owed, held: &[Held]) -> Result<After> {
         Need::Wait => return Ok(After::Later("the hub or the thread isn't ready".into())),
         Need::Make => {}
     }
-    match threads::create(engine, org, &o.peer, &o.name, &o.hub, &o.op, true).await {
+    let since = held.iter().filter_map(|h| h.state_at).max();
+    match threads::create(engine, org, &o.peer, &o.name, &o.hub, &o.op, true, since).await {
         Ok(threads::Created::Made(_) | threads::Created::Exists(_)) => {}
         Ok(threads::Created::Unknown(why)) => return Ok(After::Later(why)),
         // the hub's own no: a block, or as many threads as it keeps for two addresses
@@ -267,8 +268,9 @@ async fn make(engine: &Arc<Engine>, o: &Owed, held: &[Held]) -> Result<After> {
     // closed while the copy was made: a new copy is open, so it is closed too
     let last = others().filter_map(|h| h.state_at).max();
     if others().next().is_some() && !others().any(|h| h.open && h.state_at == last) {
+        // dated by the close itself; a hub that dated the copy by its making gets a close as new as that
         let own = now.iter().find(|h| h.hub == o.hub).and_then(|h| h.state_at);
-        close_copy(engine, o, own).await?;
+        close_copy(engine, o, last.max(own)).await?;
     }
     if others().any(|h| h.pictured) {
         if let Err(e) = threads::copy_picture(engine, &o.part, &o.hub, &o.address, &o.peer, &o.name).await {
@@ -278,18 +280,16 @@ async fn make(engine: &Arc<Engine>, o: &Owed, held: &[Held]) -> Result<After> {
     Ok(After::Forget)
 }
 
-/// `made_at`: when the hub made the copy. The close is dated a second later, so it is newer there even when
-/// the two clocks are compared a little wrong.
 #[nolog]
-async fn close_copy(engine: &Engine, o: &Owed, made_at: Option<chrono::DateTime<chrono::Utc>>) -> Result<()> {
+async fn close_copy(engine: &Engine, o: &Owed, decided: Option<chrono::DateTime<chrono::Utc>>) -> Result<()> {
     engine
         .db
         .get()
         .await?
         .execute(
-            "INSERT INTO ot.hub_thread_owed (org_id, hub, peer, name, kind, thread_of, open, decided_at) VALUES ($1, $2, $3, $4, 'state', $5, false, greatest(now(), $6) + interval '1 second')
+            "INSERT INTO ot.hub_thread_owed (org_id, hub, peer, name, kind, thread_of, open, decided_at) VALUES ($1, $2, $3, $4, 'state', $5, false, coalesce($6, now()))
              ON CONFLICT (org_id, peer, name, hub, kind) DO NOTHING",
-            &[&o.part.org_id, &o.hub, &o.peer, &o.name, &o.thread_of, &made_at],
+            &[&o.part.org_id, &o.hub, &o.peer, &o.name, &o.thread_of, &decided],
         )
         .await?;
     Ok(())

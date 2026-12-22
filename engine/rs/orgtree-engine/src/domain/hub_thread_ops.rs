@@ -757,7 +757,7 @@ async fn hub_create(engine: &Arc<Engine>, org_id: i64, peer: &str, name: &str, o
             };
         }
     }
-    Ok(match crate::net::threads::create(engine, org_id, peer, name, on, op, again).await? {
+    Ok(match crate::net::threads::create(engine, org_id, peer, name, on, op, again, None).await? {
         crate::net::threads::Created::Made(_) => {
             crate::net::thread_owed::made(engine, org_id, peer, name, on).await;
             (Made::New, String::new())
