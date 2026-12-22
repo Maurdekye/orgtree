@@ -13,6 +13,6 @@ createRoot(document.getElementById('root')!).render(<main className="settings-bo
     <NativeReplacementToggle checked harness="muse" onChange={() => {}} />
   </SetGroup>
   <SetGroup title="Codex · superior permission off">
-    <NativeReplacementToggle checked={false} disabled harness="codex-cli" onChange={() => {}} />
+    <NativeReplacementToggle checked={false} missing harness="codex-cli" onChange={() => {}} />
   </SetGroup>
 </main>)

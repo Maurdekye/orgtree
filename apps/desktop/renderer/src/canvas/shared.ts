@@ -35,6 +35,7 @@ import { settleRingSprings, type SpringRing } from './ringsprings'
 import { onLiveBump } from '../livebus'
 import { CATALOG_TIER_RE, catalogTables, isCatalogTier, restyledTiers, SHIPPED_CATALOG, SHIPPED_TABLES } from './modelcatalog'
 import { fmtFull, fmtWhen, localizeStamps } from '../timefmt'
+import type { ToolKey } from './toolswitches'
 import type { DependencyList } from 'react'
 import type {
   AccountRegistryRow, ActivityInfo, AskInfo, CacheForecast, CatalogPayload, CatalogTierEntry, CodexRouteInfo, DirGrant, MailEntry, NodeState,
@@ -1755,6 +1756,8 @@ export interface DraftScope {
 
   add_dirs: DirGrant[]
   tools: Partial<ToolGrant>
+  /** switches turned on although the superior lacks them (toolswitches.ts) */
+  raise?: ToolKey[]
   org_visibility: string
   effort?: string
   /** item 12: a luna draft's pool order; undefined = the app-wide default */

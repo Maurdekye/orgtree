@@ -111,6 +111,7 @@ import type { AgentPanelKind, AgentSurfaceRoutes } from './panelcorner'
 import { liveTeamCount, TeamListNavigation, TeamListOrder, TeamModal } from './team'
 import { NodeConfig, PilePicker, WatchdogPanel } from './modals'
 import { draftHarness } from './agentharness'
+import { raiseTools } from './toolswitches'
 import { chooseAccountText, hireAccount, hireAwaitsAccount, hireNeedsChoice } from './hireaccount'
 import { DraftNode, NodeSquare, UserNode } from './cards'
 import { RetiredBadge } from './retiredbadge'
@@ -4821,6 +4822,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
          // old post-hire /scope call's failure was swallowed silently)
          ...(scope ? {
            ...(!draft!.above ? { add_dirs: scope.add_dirs, tools: scope.tools,
+             raise_tools: raiseTools(scope.raise ?? [], scope.tools),
              org_visibility: scope.org_visibility, permission_mode: scope.permission_mode } : {}),
            effort: scope.effort || undefined, team_charter: scope.team_charter,
            model_version: scope.model_version, session: scope.session, peer_mail: scope.peer_mail,

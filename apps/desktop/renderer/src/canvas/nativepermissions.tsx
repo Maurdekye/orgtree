@@ -1,4 +1,5 @@
 import { SetToggle } from './settingskit'
+import { NOT_HELD_PERMISSION } from './toolswitches'
 
 export function nativeToolCoverage(harness?: string | null): string {
   switch (harness) {
@@ -18,10 +19,10 @@ export function nativeToolCoverage(harness?: string | null): string {
 }
 
 /** Shared by staged hires and saved agent permissions, never hire defaults. */
-export function NativeReplacementToggle({ checked, disabled, harness, onChange }: {
-  checked: boolean; disabled?: boolean; harness?: string | null; onChange: (next: boolean) => void
+export function NativeReplacementToggle({ checked, missing, harness, onChange }: {
+  checked: boolean; /** the superior lacks it */ missing?: boolean; harness?: string | null; onChange: (next: boolean) => void
 }) {
-  return <SetToggle label="Disabled by Orgtree" checked={checked} disabled={disabled}
-    hint={`Off by default. ${nativeToolCoverage(harness)}${disabled ? ' The superior does not have this permission.' : ''}`}
+  return <SetToggle label="Disabled by Orgtree" checked={checked}
+    hint={`Off by default. ${nativeToolCoverage(harness)}${missing ? ` ${NOT_HELD_PERMISSION}` : ''}`}
     onChange={onChange} />
 }

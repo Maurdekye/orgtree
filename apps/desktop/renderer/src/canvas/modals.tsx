@@ -29,10 +29,12 @@ import { FAST_MODE_HELP, useFastMode } from './fastmode'
 import { blankVersionLabel, versionScopePayload } from './modelversion'
 import { FastHireDefaults } from './fastdefaults'
 import { NativeReplacementToggle } from './nativepermissions'
+import { hasTool, NOT_HELD_PERMISSION, NOT_HELD_TOOL, raiseTools, toolSwitch } from './toolswitches'
+import type { ToolKey, ToolSwitch, ToolSwitches } from './toolswitches'
 import { ORGTREE_GROUPS, PERMISSION_OPTIONS, SESSION_OPTIONS, TOOL_LABELS, VIS_OPTIONS } from './settinglabels'
 import type { ReactNode } from 'react'
 import type {
-  ChatInit, DirGrant, McpServerInfo, ProviderInfo, ToastFn, ToolGrant, TreePayload, Watchdog,
+  ChatInit, DirGrant, McpServerInfo, ProviderInfo, RaiseTools, ToastFn, ToolGrant, TreePayload, Watchdog,
 } from '../types'
 import {
   assignAccount, dissolveAll, getChat, getCompleteTree, getMcpServers, refreshMcpServers, refreshSkills, refreshGlobalInstructions, getOrgAccounts,
@@ -752,6 +754,8 @@ export function DraftScopeModal({ draft, map, tree, scope, onSave, close, accoun
       ?? tree.default_visibility ?? 'full',
   })
   const base = useRef(scope ?? inherited()).current
+  // a draft stores nothing of its own yet: only what it started from
+  const inheritedTools = useRef(inherited().tools).current
   // ⚠ These four ARE useState-from-a-prop and are deliberately left that way.
   // This modal stages permissions for an agent that DOES NOT EXIST YET: `base`
   // is a one-time proposal (what the hire would inherit), not a live server
@@ -761,6 +765,7 @@ export function DraftScopeModal({ draft, map, tree, scope, onSave, close, accoun
   const [dirs, setDirs] = useState<DirGrant[]>(base.add_dirs.map((d) => ({ ...d })))
   const [tools, setTools] = useState<Partial<ToolGrant> & { mcp: string[] }>(
     { ...base.tools, mcp: [...(base.tools.mcp ?? [])] })
+  const [raise, setRaise] = useState<ToolKey[]>(base.raise ?? [])
   const [vis, setVis] = useState(base.org_visibility)
   const [effort, setEffort] = useState(base.effort ?? '')
   const [modelVersion, setModelVersion] = useState(base.model_version ?? '')
@@ -856,7 +861,6 @@ export function DraftScopeModal({ draft, map, tree, scope, onSave, close, accoun
       setMcpDetails(r.details ?? [])
     }).catch(() => {})
   }, [])
-  const allMcp = tools.mcp.includes('*')
   const hostOs = useHostOs()
   const showDesktopSession = hostOs === 'windows' || hostOs === null
   const sessionHint = hostOs === 'windows' ? SESSION_HINT : SESSION_HINT_UNKNOWN_HOST
@@ -881,7 +885,7 @@ export function DraftScopeModal({ draft, map, tree, scope, onSave, close, accoun
   const saveDraft = useRef(onSave)
   saveDraft.current = onSave
   const proposal = useMemo((): DraftScope => ({
-    ...base, add_dirs: dirs, tools, org_visibility: vis, effort,
+    ...base, add_dirs: dirs, tools, raise, org_visibility: vis, effort,
     model_version: modelVersion, team_charter: teamCharter, peer_mail: peerMail,
     permission_mode: pm, session: sess.includes(',') ? sess.split(',') : sess,
     account_fallback: accountFallback === '' ? undefined : accountFallback === 'on',
@@ -889,9 +893,13 @@ export function DraftScopeModal({ draft, map, tree, scope, onSave, close, accoun
     auto_cheap_compact: accMode === '' ? {} : { enabled: accMode === 'on', occ: Math.max(5, Math.min(95, +accOcc || 25)) / 100 },
     ...(acctTouched || selectedAccount ? { account: selectedAccount } : {}),
     harness: harness || undefined, harness_tier: harness ? draft.tier : undefined,
-  }), [base, dirs, tools, vis, effort, modelVersion, teamCharter, peerMail, pm, sess,
+  }), [base, dirs, tools, raise, vis, effort, modelVersion, teamCharter, peerMail, pm, sess,
     accountFallback, supportsFastMode, fastOverride, accMode, accOcc, acctTouched, selectedAccount, harness, draft.tier])
   useEffect(() => { saveDraft.current(proposal) }, [proposal])
+  const parentTools = parent ? parent.scope?.tools : null   // null = the user: everything
+  const switches: ToolSwitches<typeof tools> = { tools, setTools, stored: inheritedTools, parent: parentTools, raise, setRaise, servers }
+  // the superiors the hire raises: to the folders it names and the tools turned on here
+  const cascade = superior ? [] : raisedSuperiors(map, parent, { dirs, tools: raiseTools(raise, tools) })
   return <ModalOverPins><PinFrame kind="draft-scope" title="Draft settings" panel="settings cfg draft-scope" close={close} pinnable={false} closeInModal>
     <h3><SettingsIcon fontSize="inherit" /> Draft settings</h3>
     <p className="set-hint">Changes are saved to this draft immediately and applied with the hire.</p>
@@ -982,23 +990,19 @@ export function DraftScopeModal({ draft, map, tree, scope, onSave, close, accoun
     </SettingsTabPanel>
     <SettingsTabPanel id="tools" idBase={tabId} active={tab === 'tools'}>
       {superior ? <p className="set-hint">Tools are inherited from <span className="mono">{superior}</span> when hired.</p> : <>
-      <AgentNativeTools tools={tools} setTools={setTools} parentTools={parent?.scope?.tools} harness={targetProvider} />
+      <AgentNativeTools switches={switches} harness={targetProvider} />
         <SetGroup title="MCP servers">
         <McpRefresh onRead={(names, details) => { setServers(names); setMcpDetails(details) }} />
         <p className="set-hint">{MCP_SERVERS_HINT}</p>
-        <SetToggle label="All registered MCP servers" labelContent="All registered servers (current and future)" checked={allMcp}
-          onChange={next => setTools({ ...tools, mcp: next ? ['*'] : [...servers] })} />
-        {!allMcp && <McpChecklist servers={servers} details={mcpDetails}
-          checked={(s) => tools.mcp.includes(s)}
-          onToggle={(s, on) => setTools({
-            ...tools,
-            mcp: on ? [...tools.mcp, s] : tools.mcp.filter((x) => x !== s),
-          })} />}
+        {(() => { const all = toolSwitch(switches, 'mcp:*'); return <>
+          <SetToggle label="All registered MCP servers" labelContent="All registered servers (current and future)" checked={all.checked}
+            hint={all.missing ? NOT_HELD_TOOL : undefined} onChange={all.onChange} />
+          {!all.checked && <McpSwitches switches={switches} servers={servers} details={mcpDetails} />}
+        </> })()}
         </SetGroup>
-
-      <div className="hint">Grants clamp to what the parent holds (№30) — anything beyond its capability is trimmed at hire with a warning.</div>
       </>}
     </SettingsTabPanel>
+    {(tab === 'scope' || tab === 'tools') && <CascadeWarning cascade={cascade} target={name?.trim() || 'the new agent'} />}
   </PinFrame></ModalOverPins>
 }
 // ------------------------------------------------------------ node ⚙ config
@@ -1108,14 +1112,19 @@ export function folderWithin(child: string, parent: string): boolean {
   return c === p || (c.startsWith(p) && (p.endsWith(BS) || c[p.length] === BS))
 }
 
-export function cascadePreview(
-  map: Map<string, CanvasNode>, nodeId: string, want: {
-    dirs?: DirGrant[]; tools?: ToolGrant; vis?: string; pm?: string
-  },
-): { id: string; gains: string[] }[] {
-  const out: { id: string; gains: string[] }[] = []
-  let n = map.has(nodeId) ? agentSuperior(map.get(nodeId)!, map) : undefined
-  const seen = new Set([nodeId])
+/** `tools` is the grant itself: what is turned on, never the agent's whole list (scope::tool_grant). */
+interface WantedGrant { dirs?: DirGrant[]; tools?: RaiseTools; vis?: string; pm?: string }
+export type Cascade = { id: string; gains: string[] }[]
+export function cascadePreview(map: Map<string, CanvasNode>, nodeId: string, want: WantedGrant): Cascade {
+  return raisedSuperiors(map, map.has(nodeId) ? agentSuperior(map.get(nodeId)!, map) : undefined, want, nodeId)
+}
+/** …and from the superior itself, for a hire that is not on the map yet. */
+export function raisedSuperiors(
+  map: Map<string, CanvasNode>, superior: CanvasNode | null | undefined, want: WantedGrant, below?: string,
+): Cascade {
+  const out: Cascade = []
+  let n = superior ?? undefined
+  const seen = new Set(below === undefined ? [] : [below])
   while (n && !seen.has(n.id)) {
     seen.add(n.id)
     const cur = n.id
@@ -1136,7 +1145,7 @@ export function cascadePreview(
         if (want.tools[k] && !(n.scope.tools as Record<string, unknown>)?.[k]) gains.push(k === 'orgtree_disabled' ? 'Disabled by Orgtree' : k)
       }
       for (const [group, label] of ORGTREE_GROUPS) {
-        if (want.tools.orgtree?.[group] !== false && n.scope.tools?.orgtree?.[group] === false) gains.push(label)
+        if (want.tools.orgtree?.[group] === true && !hasTool(n.scope.tools, `orgtree:${group}`)) gains.push(label)
       }
       const have = (n.scope.tools?.mcp ?? []) as string[]
       const wm = want.tools.mcp ?? []
@@ -1159,19 +1168,49 @@ export function cascadePreview(
   return out
 }
 
+const NO_RAISE: ToolKey[] = []
 const NATIVE_TOOLS_HINT = "Tools built into the agent's native harness, such as Claude Code, Codex or Antigravity."
 
 
-function OrgtreeGroupToggles({ value, ceiling, onChange }: {
-  value: ToolGrant['orgtree']; ceiling?: ToolGrant['orgtree']; onChange: (value: ToolGrant['orgtree']) => void
+function OrgtreeGroupToggles({ value, onChange, switches }: {
+  value?: ToolGrant['orgtree']; onChange?: (value: ToolGrant['orgtree']) => void
+  /** an agent's own switches, under its superior; the organization's defaults have none */
+  switches?: (key: ToolKey) => ToolSwitch
 }) {
   return <>
     <p className="set-hint">Disabled groups remove their tools and instructions from the agent. Status reporting stays available.</p>
-    {ORGTREE_GROUPS.map(([key, label, description]) => <SetToggle key={key} label={label}
-      checked={(key === 'orgmod' ? value?.orgmod ?? value?.logo : value?.[key]) !== false && (key === 'orgmod' ? ceiling?.orgmod ?? ceiling?.logo : ceiling?.[key]) !== false} disabled={(key === 'orgmod' ? ceiling?.orgmod ?? ceiling?.logo : ceiling?.[key]) === false}
-      hint={(key === 'orgmod' ? ceiling?.orgmod ?? ceiling?.logo : ceiling?.[key]) === false ? 'The superior does not have this permission.' : description}
-      onChange={checked => onChange({ ...value, [key]: checked })} />)}
+    {ORGTREE_GROUPS.map(([key, label, description]) => {
+      const sw = switches?.(`orgtree:${key}`)
+      return <SetToggle key={key} label={label} checked={sw ? sw.checked : hasTool({ orgtree: value }, `orgtree:${key}`)}
+        hint={sw?.missing ? `${description} ${NOT_HELD_PERMISSION}` : description}
+        onChange={sw?.onChange ?? (checked => onChange?.({ ...value, [key]: checked }))} />
+    })}
   </>
+}
+/** One row for each registered MCP server, under the superior's own. */
+function McpSwitches<T extends Partial<ToolGrant> & { mcp: string[] }>({ switches, servers, details }: {
+  switches: ToolSwitches<T>; servers: string[]; details: McpServerInfo[]
+}) {
+  return <>
+    {servers.length === 0 && <div className="hint dim">No MCP servers registered.</div>}
+    {servers.map(s => {
+      const sw = toolSwitch(switches, `mcp:${s}`)
+      return <SetToggle key={s} label={s} labelContent={<McpServerLabel name={s} details={details} />}
+        checked={sw.checked} hint={sw.missing ? NOT_HELD_TOOL : undefined} onChange={sw.onChange} />
+    })}
+  </>
+}
+/** D-106: which superiors a save or a hire raises, BEFORE it (user ruling). The grant is legal either way, so this
+ *  warns, never blocks. */
+function CascadeWarning({ cascade, target }: { cascade: Cascade; target: string }) {
+  return cascade.length === 0 ? null : (
+    <div className="cascade-warn" title={cascade.map((c) => `${c.id} gains ${c.gains.join(', ')}`).join('\n')}>
+      ⚠ this also raises {cascade.length === 1 ? 'the agent' : 'the agents'}
+      {' '}between you and {target}:{' '}
+      <b>{cascade.map((c) => c.id).join(', ')}</b>
+      {' — hover for exactly what each one gains. Each also restarts.'}
+    </div>
+  )
 }
 /** The lines an agent-settings save is allowed to POP at the user.
  *
@@ -1543,6 +1582,8 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
   const setDirs = set<DirGrant[]>('dirs', dirs)
   const tools = val<ToolGrant>('tools', srvTools)
   const setTools = set<ToolGrant>('tools', tools)
+  const raise = val<ToolKey[]>('raise', NO_RAISE)
+  const setRaise = set<ToolKey[]>('raise', raise)
   const vis = val('vis', scope.org_visibility ?? 'full')
   const setVis = set<string>('vis', vis)
   const sess = val('sess', Array.isArray(scope.session) ? scope.session.join(',') : scope.session ?? 'signed-in')
@@ -1590,9 +1631,9 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
   // agents-b: the banner used to show for an agent's saved scope itself).
   const cascade = useMemo(
     () => cascadePreview(map, node.id, {
-      ...('dirs' in edit ? { dirs } : {}), ...('tools' in edit ? { tools } : {}),
+      ...('dirs' in edit ? { dirs } : {}), tools: raiseTools(raise, tools),
       ...('vis' in edit ? { vis } : {}), ...('pm' in edit ? { pm } : {}),
-    }), [map, node.id, edit, dirs, tools, vis, pm])
+    }), [map, node.id, edit, dirs, tools, raise, vis, pm])
   // a model VERSION is a subcategory of the TIER, so it lives here in the gear
   // and never on a chip (user ruling 2026-08-04). It resets when the tier
   // changes: a version belongs to one tier, and the ledger re-validates it
@@ -1694,6 +1735,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
     ...('peerMail' in edit ? {peer_mail:peerMail} : {}),
     ...('dirs' in edit ? { add_dirs: dirs } : {}),
     ...('tools' in edit ? { tools } : {}),
+    ...(raiseTools(raise, tools) ? { raise_tools: raiseTools(raise, tools) } : {}),
     ...('vis' in edit ? { org_visibility: vis } : {}),
     ...('pm' in edit ? { permission_mode: pm } : {}),
     ...('sess' in edit ? { session: sess.includes(',') ? sess.split(',') : sess } : {}),
@@ -1848,10 +1890,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
     ? (parentNode.scope?.add_dirs ?? [])
     : (tree.dirs ?? []).map((d) => ({ ...d }))   // org holdings carry modes now
   const addable = parentDirs.filter((pd) => !dirs.some((d) => d.path === pd.path))
-  // "*" = every registered server, present and future
-  const parentHoldsMcp = (s: string) => parentTools == null
-    || (parentTools.mcp ?? []).includes('*') || (parentTools.mcp ?? []).includes(s)
-  const holdsAllMcp = tools.mcp.includes('*')
+  const switches: ToolSwitches<ToolGrant> = { tools, setTools, stored: srvTools, parent: parentTools, raise, setRaise, servers }
   // The ledger owns the actual seat table (including customized org values),
   // while the frontend constants are only a startup fallback. Provider is an
   // axis over that one flat tier vocabulary, never a second price table.
@@ -2189,20 +2228,13 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
         </SetBlock>
         </SettingsTabPanel>
         <SettingsTabPanel id="tools" idBase={tabId} active={tab === 'tools'}>
-        <AgentNativeTools tools={tools} setTools={setTools} parentTools={parentTools}
+        <AgentNativeTools switches={switches}
           harness={node.native_tool_harness ?? providerOf(model)} />
 
         <SetGroup title="MCP servers">
         <McpRefresh onRead={(names, details) => { setServers(names); setMcpDetails(details) }} />
         <p className="set-hint">{MCP_SERVERS_HINT} Changes restart this agent.</p>
-        {servers.length === 0 && <div className="hint">No MCP servers registered.</div>}
-        {servers.map((s) => <SetToggle key={s} label={s} labelContent={<McpServerLabel name={s} details={mcpDetails} />}
-          checked={(holdsAllMcp || tools.mcp.includes(s)) && parentHoldsMcp(s)}
-          disabled={!parentHoldsMcp(s)} hint={!parentHoldsMcp(s) ? "The superior does not have this tool." : undefined}
-          onChange={checked => setTools({ ...tools,
-            mcp: checked ? (holdsAllMcp ? tools.mcp : [...tools.mcp, s])
-              : (holdsAllMcp ? servers.filter(x => x !== s) : tools.mcp.filter(x => x !== s)),
-          })} />)}
+        <McpSwitches switches={switches} servers={servers} details={mcpDetails} />
         </SetGroup>
 
         </SettingsTabPanel>
@@ -2228,17 +2260,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
           className="app-settings-panel agent-history-tab">
           {tab === 'states' && <AgentStatesView slug={slug} nid={node.id} provider={providerOf(node.tier ?? '')} liveState={liveRecordedState(node)} created={node.created} />}
         </SettingsTabPanel>
-        {/* D-106: the cascade preview, BEFORE the save (user ruling) — the
-            grant is legal either way, so this warns, never blocks */}
-        {cascade.length > 0 && (tab === 'scope' || tab === 'tools') && (
-          <div className="cascade-warn" title={cascade.map((c) =>
-            `${c.id} gains ${c.gains.join(', ')}`).join('\n')}>
-            ⚠ this also raises {cascade.length === 1 ? 'the agent' : 'the agents'}
-            {' '}between you and {node.id}:{' '}
-            <b>{cascade.map((c) => c.id).join(', ')}</b>
-            {' — hover for exactly what each one gains. Each also restarts.'}
-          </div>
-        )}
+        {(tab === 'scope' || tab === 'tools') && <CascadeWarning cascade={cascade} target={node.id} />}
         {/* the other tabs: no banner, but Save must still say it */}
         {cascade.length > 0 && tab !== 'scope' && tab !== 'tools' && (
           <div className="cascade-note" title={cascade.map((c) =>
@@ -2571,29 +2593,25 @@ function FreshConversationFields({ mode, setMode, occ, setOcc }: {
 
 </> }
 
-function AgentNativeTools<T extends Partial<ToolGrant> & { mcp: string[] }>({ tools, setTools, parentTools, harness }: {
-  tools: T; setTools: (value: T) => void
-  parentTools?: Partial<ToolGrant> | null; harness: string
+function AgentNativeTools<T extends Partial<ToolGrant> & { mcp: string[] }>({ switches, harness }: {
+  switches: ToolSwitches<T>; harness: string
 }) {
-  const parentHolds = (k: 'bash' | 'web' | 'edit' | 'subagents') => parentTools == null || parentTools[k] !== false
+  const row = (key: ToolKey) => toolSwitch(switches, key)
+  const replaced = row('orgtree_disabled')
   return <>
         <SetGroup title="Native tools">
         <p className="set-hint">{NATIVE_TOOLS_HINT}</p>
-        {TOOL_LABELS.map(([k, label, hint]) => (
-          <SetToggle key={k} label={label} checked={Boolean(tools[k] && parentHolds(k))}
-            disabled={!parentHolds(k)} hint={!parentHolds(k) ? `${hint} The superior does not have this permission.` : hint}
-            onChange={checked => setTools({ ...tools, [k]: checked })} />
-        ))}
-        <NativeReplacementToggle checked={tools.orgtree_disabled === true && (parentTools == null || parentTools.orgtree_disabled === true)}
-          disabled={parentTools != null && parentTools.orgtree_disabled !== true}
-          harness={harness}
-          onChange={orgtree_disabled => setTools({ ...tools, orgtree_disabled })} />
+        {TOOL_LABELS.map(([k, label, hint]) => {
+          const sw = row(k)
+          return <SetToggle key={k} label={label} checked={sw.checked}
+            hint={sw.missing ? `${hint} ${NOT_HELD_PERMISSION}` : hint} onChange={sw.onChange} />
+        })}
+        <NativeReplacementToggle checked={replaced.checked} missing={replaced.missing} harness={harness} onChange={replaced.onChange} />
         </SetGroup>
 
         <SetGroup title="Orgtree tools">
           <p className="set-hint">{ORGTREE_TOOLS_HINT}</p>
-          <OrgtreeGroupToggles value={tools.orgtree} ceiling={parentTools?.orgtree}
-            onChange={orgtree => setTools({ ...tools, orgtree })} />
+          <OrgtreeGroupToggles switches={row} />
         </SetGroup>
 
 </> }
