@@ -1,4 +1,5 @@
-// "Deliver through several hubs": this computer's mail hub, on by default, saved with the hosting form
+// "Deliver through several hubs": this computer's mail hub, on by default, saved by itself as soon as it is
+// flipped (user 2026-12-22 mb6f20378a410)
 // (user 2026-12-22 m63f8e2d31af7; @ticket:orgtree/multi-hub-delivery-is-on-by-default-in-orgtree-s).
 import { flush, inAct, mountView } from './harness'
 import test from 'node:test'
@@ -12,35 +13,79 @@ const HUB = {
 }
 const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json' } })
 
-test('the switch shows what the engine says, tells what on means, and an off is saved as an off', async () => {
-  // an engine that does not send it yet reads as off
-  assert.equal(readHosting(HUB).multihub, false)
-  assert.equal(readHosting({ ...HUB, multihub: true }).multihub, true)
-  const puts: Record<string, unknown>[] = []
-  let on = true
+/** The settings page on a hub whose switch is `on`; `refuse` makes the next save of the switch fail. */
+async function page(on: boolean) {
+  const hub = { on, refuse: '', puts: [] as Record<string, unknown>[], hold: null as Promise<void> | null }
   ;(globalThis as unknown as Record<string, unknown>).fetch = async (input: unknown, init?: RequestInit) => {
     const url = String(input)
     if (url === '/api/desktop/hub' && init?.method === 'PUT') {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>
-      puts.push(body)
-      on = body.multihub === true
+      hub.puts.push(body)
+      if (hub.hold) await hub.hold
+      if (hub.refuse) return new Response(JSON.stringify({ error: hub.refuse }), { status: 400, headers: { 'Content-Type': 'application/json' } })
+      if (typeof body.multihub === 'boolean') hub.on = body.multihub
     }
-    if (url === '/api/desktop/hub') return json({ ...HUB, multihub: on })
+    if (url === '/api/desktop/hub') return json({ ...HUB, multihub: hub.on })
     if (url === '/api/desktop/hub/access') return json({ tokens: [], invites: [] })
     return json({ rows: [], recent: {} })
   }
   const view = await mountView(<HostHub active />, el => el)
   await flush()
-  const box = () => view.el.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Deliver through several hubs"]')
-  const shown = () => { const b = box(); assert.ok(b, 'the switch is shown'); return b.checked }
-  assert.equal(shown(), true)
-  assert.match(view.el.textContent ?? '', /On by default\..*whoever runs it can see them/)
-  await inAct(() => { box()!.click() })
-  assert.equal(shown(), false)
-  assert.equal(puts.length, 0, 'nothing is sent before Save')
-  await inAct(() => { [...view.el.querySelectorAll('button')].find(b => b.textContent === 'Save hosting settings')!.click() })
+  const box = () => {
+    const b = view.el.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Deliver through several hubs"]')
+    assert.ok(b, 'the switch is shown')
+    return b
+  }
+  const name = () => view.el.querySelector<HTMLInputElement>('input[aria-label="Mail hub name"]')!
+  const rename = (v: string) => inAct(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name(), v)
+    name().dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const save = () => inAct(() => { [...view.el.querySelectorAll('button')].find(b => b.textContent === 'Save hosting settings')!.click() })
+  return { hub, view, box, name, rename, save, text: () => view.el.textContent ?? '' }
+}
+
+test('flipping the switch saves it alone, at once, and keeps unsaved edits elsewhere', async () => {
+  // an engine that does not send it yet reads as off
+  assert.equal(readHosting(HUB).multihub, false)
+  assert.equal(readHosting({ ...HUB, multihub: true }).multihub, true)
+  const { hub, box, name, rename, save, text } = await page(true)
+  assert.equal(box().checked, true)
+  assert.match(text(), /On by default\..*whoever runs it can see them.*restarts this computer's hub/)
+  await rename('half typed')
+  let go = () => {}
+  hub.hold = new Promise(r => { go = r })
+  await inAct(() => { box().click() })
+  assert.deepEqual(hub.puts, [{ multihub: false }], 'only the switch, without Save')
+  assert.match(text(), /Restarting this computer's hub/)
+  assert.ok(box().matches(':disabled'), 'not flipped twice')
+  hub.hold = null
+  await inAct(() => { go() })
   await flush()
-  assert.equal(puts.length, 1)
-  assert.equal(puts[0].multihub, false, 'said, never left out')
-  assert.equal(shown(), false)
+  assert.equal(box().checked, false)
+  assert.ok(!box().matches(':disabled'))
+  assert.match(text(), /Saved\. The hub now takes part in delivery through one hub only\./)
+  assert.equal(name().value, 'half typed', 'not lost')
+  // Save then sends the edit, and leaves the switch alone
+  await save()
+  await flush()
+  assert.equal(hub.puts.length, 2)
+  assert.equal(hub.puts[1].name, 'half typed')
+  assert.ok(!('multihub' in hub.puts[1]))
+})
+
+test('a refused flip shows the real state and why, and keeps unsaved edits', async () => {
+  const { hub, box, name, rename, text } = await page(false)
+  await rename('half typed')
+  hub.refuse = 'the hub process exited (code 1): no'
+  await inAct(() => { box().click() })
+  await flush()
+  assert.equal(box().checked, false)
+  assert.match(text(), /the hub process exited \(code 1\): no/)
+  assert.equal(name().value, 'half typed')
+  hub.refuse = ''
+  await inAct(() => { box().click() })
+  await flush()
+  assert.equal(box().checked, true)
+  assert.ok(!/exited/.test(text()), 'the old error is gone')
 })
