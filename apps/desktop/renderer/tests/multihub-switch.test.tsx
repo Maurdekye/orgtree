@@ -1,5 +1,5 @@
-// "Deliver through several hubs": this computer's mail hub, off by default, saved with the hosting form
-// (coordinator 2026-12-21 me938339677e8; @ticket:orgtree/integrate-multi-hub-deliveries-into-orgtree-engi).
+// "Deliver through several hubs": this computer's mail hub, on by default, saved with the hosting form
+// (user 2026-12-22 m63f8e2d31af7; @ticket:orgtree/multi-hub-delivery-is-on-by-default-in-orgtree-s).
 import { flush, inAct, mountView } from './harness'
 import test from 'node:test'
 import assert from 'node:assert/strict'
@@ -12,12 +12,12 @@ const HUB = {
 }
 const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json' } })
 
-test('the switch is off by default, sits with the hosting settings and is saved with them', async () => {
+test('the switch shows what the engine says, tells what on means, and an off is saved as an off', async () => {
   // an engine that does not send it yet reads as off
   assert.equal(readHosting(HUB).multihub, false)
   assert.equal(readHosting({ ...HUB, multihub: true }).multihub, true)
   const puts: Record<string, unknown>[] = []
-  let on = false
+  let on = true
   ;(globalThis as unknown as Record<string, unknown>).fetch = async (input: unknown, init?: RequestInit) => {
     const url = String(input)
     if (url === '/api/desktop/hub' && init?.method === 'PUT') {
@@ -33,13 +33,14 @@ test('the switch is off by default, sits with the hosting settings and is saved 
   await flush()
   const box = () => view.el.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label="Deliver through several hubs"]')
   const shown = () => { const b = box(); assert.ok(b, 'the switch is shown'); return b.checked }
-  assert.equal(shown(), false)
-  await inAct(() => { box()!.click() })
   assert.equal(shown(), true)
+  assert.match(view.el.textContent ?? '', /On by default\..*whoever runs it can see them/)
+  await inAct(() => { box()!.click() })
+  assert.equal(shown(), false)
   assert.equal(puts.length, 0, 'nothing is sent before Save')
   await inAct(() => { [...view.el.querySelectorAll('button')].find(b => b.textContent === 'Save hosting settings')!.click() })
   await flush()
   assert.equal(puts.length, 1)
-  assert.equal(puts[0].multihub, true)
-  assert.equal(shown(), true)
+  assert.equal(puts[0].multihub, false, 'said, never left out')
+  assert.equal(shown(), false)
 })

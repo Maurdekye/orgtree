@@ -78,7 +78,7 @@ export interface HubHosting {
   max_attachment_bytes?: number
   /** Mail hub 2.10.0: require access tokens to connect, register and send (off by default). */
   secure?: boolean
-  /** Mail hub 2.12.0: messages may go through several hubs (off by default). */
+  /** Mail hub 2.12.0: messages may go through several hubs (on by default; an engine without it sends nothing). */
   multihub?: boolean
   translation?: HubTranslation
   /** whether an Anthropic API key is stored (the key itself never comes back) */
@@ -261,7 +261,7 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
           </SetRow>
           <SetToggle label="Deliver through several hubs" checked={config.multihub === true}
             onChange={next => setConfig({ ...config, multihub: next })}
-            hint="Messages can go through more than one hub, so they still arrive if one is down. Every hub involved needs this on. Saving restarts this computer's hub." />
+            hint="On by default. Messages can go through more than one hub, so they still arrive if one is down. New messages can then also go through a public hub you share with a contact, and whoever runs it can see them. Every hub involved needs this on. Saving a change restarts this computer's hub." />
           {exposed && <SetBlock><p className="ask-warn">{config.secure
             ? 'Access tokens gate API connections and the operator view on this hub, so unauthorized machines cannot connect. The hub still uses plain HTTP without TLS; put Tailscale or an HTTPS reverse proxy in front on untrusted networks.'
             : 'Anyone who can reach the hub can read all mail on its page — that page is the operator view and has no login. Share it only on a network where every machine is trusted. The hub does not provide TLS; put a reverse proxy in front if you need encryption.'}</p></SetBlock>}
