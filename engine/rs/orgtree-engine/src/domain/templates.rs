@@ -1759,45 +1759,50 @@ mod tests {
         assert_eq!(tiers, [("coordinator", "wonder"), ("implementer", "wonder-full"), ("redteam", "wonder"), ("curator", "spark")]);
         assert!(m.agents.iter().all(|s| catalog::is_muse(&s.tier) && s.fallback.is_empty()));
         // user 2026-11-13 mb720ed1d4d06 (replaces 2026-10-14 "Argon ... curator Flash"): "change the implementer
-        // in the antigravity devteam to carbon, and make every other seat hydrogen". Hydrogen is always offered
-        // (m6258781910ea), so no seat names a fallback. USER 2026-12-18 m4d51625d1e65 made Carbon permanently
+        // in the antigravity devteam to carbon, and make every other seat hydrogen". USER 2026-12-18 m4d51625d1e65 made Carbon permanently
         // legacy ("like argon"), so the implementer moved to Neon, the current Gemini tier that follows it.
+        // USER 2026-12-22 m6d3676ab0671 made Hydrogen legacy too: Helium, its successor at the same seat, took its seats.
         let g = bundled("devteam-antigravity");
         assert_eq!(g.name, "devteam (antigravity)");
         let tiers: Vec<_> = g.agents.iter().map(|s| (s.name.as_str(), s.tier.as_str())).collect();
-        assert_eq!(tiers, [("coordinator", "hydrogen"), ("implementer", "neon"), ("redteam", "hydrogen"), ("curator", "hydrogen")]);
+        assert_eq!(tiers, [("coordinator", "helium"), ("implementer", "neon"), ("redteam", "helium"), ("curator", "helium")]);
         assert!(validate(&g).is_empty(), "{:?}", validate(&g));
         assert!(g.agents.iter()
             .all(|s| catalog::tier(&s.tier).is_some_and(|t| t.provider == catalog::GOOGLE) && s.fallback.is_empty()));
     }
 
-    /// A machine whose Antigravity lists Neon. Hydrogen is offered on every Antigravity machine; Flash, Argon and
-    /// Carbon are legacy and no offer names them.
+    /// A machine whose Antigravity lists Neon and Helium. Hydrogen, Flash, Argon and Carbon are legacy and no offer
+    /// names them.
     fn agy_only() -> Avail {
         let mut tiers = HashMap::new();
-        tiers.insert("hydrogen".into(), offer(1.0, "google"));
+        tiers.insert("helium".into(), offer(1.0, "google"));
         tiers.insert("neon".into(), offer(3.0, "google"));
         Avail { tiers, ..Avail::default() }
     }
 
     #[test]
-    fn the_antigravity_built_in_is_planned_on_hydrogen_and_neon() {
+    fn the_antigravity_built_in_is_planned_on_helium_and_neon() {
         let (p, blocked) = plan(&bundled("devteam-antigravity"), &Choices::default(), &agy_only(), &[]).unwrap();
         assert!(blocked.is_empty());
         let got: Vec<_> = p.iter().map(|x| (x.name.as_str(), x.tier.as_deref(), x.seat)).collect();
-        assert_eq!(got, [("coordinator", Some("hydrogen"), 1.0), ("implementer", Some("neon"), 3.0),
-                         ("redteam", Some("hydrogen"), 1.0), ("curator", Some("hydrogen"), 1.0)]);
+        assert_eq!(got, [("coordinator", Some("helium"), 1.0), ("implementer", Some("neon"), 3.0),
+                         ("redteam", Some("helium"), 1.0), ("curator", Some("helium"), 1.0)]);
         assert_eq!(p[0].grant, 10.0 + 3.0 + 1.0 + 1.0);
         assert!(p[1..].iter().all(|x| x.grant == 0.0 && x.parent.as_deref() == Some("coordinator") && x.note.is_none()));
-        assert_eq!(quick_chat_for(&bundled("devteam-antigravity"), &p), Some(json!({ "superior": "coordinator", "tier": "hydrogen" })));
+        assert_eq!(quick_chat_for(&bundled("devteam-antigravity"), &p), Some(json!({ "superior": "coordinator", "tier": "helium" })));
         // Neon is conditional on Antigravity listing it: unlisted, the implementer blocks until another model
-        // is picked, and the Hydrogen seats are unaffected
+        // is picked, and the Helium seats are unaffected
         let mut av = agy_only();
         av.tiers.remove("neon");
         let (p, blocked) = plan(&bundled("devteam-antigravity"), &Choices::default(), &av, &[]).unwrap();
         assert_eq!(blocked, vec!["implementer".to_string()]);
-        assert_eq!((p[0].tier.as_deref(), p[1].tier.as_deref(), p[3].tier.as_deref()), (Some("hydrogen"), None, Some("hydrogen")));
+        assert_eq!((p[0].tier.as_deref(), p[1].tier.as_deref(), p[3].tier.as_deref()), (Some("helium"), None, Some("helium")));
         assert!(!unusable_here(&p, false));
+        // Helium is conditional too: an account without it blocks its three seats
+        let mut av = agy_only();
+        av.tiers.remove("helium");
+        let (_, blocked) = plan(&bundled("devteam-antigravity"), &Choices::default(), &av, &[]).unwrap();
+        assert_eq!(blocked, ["coordinator", "redteam", "curator"].map(String::from));
     }
 
     /// Flash is legacy (user 2026-11-13): a saved template that names it, like one that names Gemini Pro, has
@@ -1810,6 +1815,16 @@ mod tests {
         let (p, blocked) = plan(&t, &Choices::default(), &agy_only(), &[]).unwrap();
         assert_eq!(blocked, vec!["coordinator".to_string(), "curator".to_string()]);
         assert_eq!((p[0].tier.as_deref(), p[3].tier.as_deref()), (None, None));
+    }
+
+    /// USER 2026-12-22 m6d3676ab0671: a saved team on Hydrogen (an edited copy of the built-in) says why it waits.
+    #[test]
+    fn a_saved_hydrogen_seat_blocks_with_the_legacy_reason() {
+        let mut t = bundled("devteam-antigravity");
+        t.agents[0].tier = "hydrogen".into();
+        let (p, blocked) = plan(&t, &Choices::default(), &agy_only(), &[]).unwrap();
+        assert_eq!(blocked, vec!["coordinator".to_string()]);
+        assert_eq!(p[0].note.as_deref(), Some("hydrogen is a legacy model and is no longer offered"));
     }
 
     /// USER 2026-12-18 m4d51625d1e65: Carbon is legacy like Argon. A saved template (the 4.13 devteam (antigravity)
@@ -1868,6 +1883,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    fn bundled_text(file: &str) -> &'static str {
+        BUNDLED.iter().find(|(f, _)| *f == file).unwrap().1
+    }
+
     /// Whoever changes a built-in template must move its previous digest into `SHIPPED_EARLIER`, or installs that
     /// have the previous text keep it forever. This pins the current texts so that the change cannot be missed.
     #[test]
@@ -1876,7 +1895,7 @@ mod tests {
             ("devteam-claude.json", "0652804769bb831d1fb1fd61aebc88d5be6892fd5a9ecaee18322598058f5a6c"),
             ("devteam-codex.json", "ce1ef5b21152cd6f582ec4051d1749ce0e930b102899efc6a39de2efa3ee4908"),
             ("devteam-muse.json", "993cec32790eee02e632500e89c9c3c701a80013d666570eb0a925315f99fba9"),
-            ("devteam-antigravity.json", "7489c36e1ca6a1e19e1ce2fcb465f3de9ef7fb525ab1c5500677f5ca71c40138"),
+            ("devteam-antigravity.json", "3aee94647ed42679e2589d4bd731346fe602dda561f9356e15173aad78318b9e"),
             ("heavy-dev-shop.json", "13525a24c67adbaae414341a54114fabfe5095a84292fa3b3eb59811fc73e70f"),
         ];
         assert_eq!(CURRENT.len(), BUNDLED.len());
@@ -1887,6 +1906,9 @@ mod tests {
             assert!(!shipped_earlier(f, body.as_bytes()), "{f}: the current text must not be listed as an earlier one");
         }
         assert!(shipped_earlier("devteam-antigravity.json", ANTIGRAVITY_430.as_bytes()));
+        // the 4.14 team on Hydrogen: an unedited copy follows to Helium
+        let earlier = bundled_text("devteam-antigravity.json").replace("Helium", "Hydrogen").replace("\"helium\"", "\"hydrogen\"");
+        assert!(shipped_earlier("devteam-antigravity.json", earlier.as_bytes()));
         assert_eq!(text_digest(ANTIGRAVITY_430.as_bytes()), "92e68a608d7e7879b94a52ece90e6d8d37f75cf0c00b11455b831150ac04fdc8");
         assert!(!shipped_earlier("devteam-claude.json", ANTIGRAVITY_430.as_bytes()), "a digest belongs to its own file name");
         assert!(!shipped_earlier("my-team.json", ANTIGRAVITY_430.as_bytes()));

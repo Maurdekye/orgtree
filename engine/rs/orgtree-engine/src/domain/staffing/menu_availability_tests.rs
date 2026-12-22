@@ -2,7 +2,7 @@ use super::*;
 use crate::accounts::{AccountInfo, Accounts};
 use crate::providers::{CliStatus, State, MuseDiscovery, muse_models::{MuseProbe, MuseCatalog, MuseModel}};
 
-const SAMPLES: [(&str, &str); 6] = [("claude", "opus"), ("openai", "sol"), ("google", "hydrogen"),
+const SAMPLES: [(&str, &str); 6] = [("claude", "opus"), ("openai", "sol"), ("google", "helium"),
     ("muse", "wonder"), ("openrouter", "or-fixture"), ("langserver", "ls-fixture-model")];
 
 fn account(provider: &str, id: &str) -> AccountInfo {
@@ -25,7 +25,7 @@ fn fixture() -> (Arc<Engine>, String) {
     // The test binary is merely an existing file for installed(); it is never launched.
     let cli = CliStatus { installed: true, connected: false, path: Some(std::env::current_exe().unwrap()), ..Default::default() };
     let mut st = State { claude: cli.clone(), codex: cli.clone(), agy: cli.clone(), muse: cli.clone(),
-        opencode: cli, probed: true, ..Default::default() };
+        opencode: cli, probed: true, agy_models: vec!["gemini-helium-low".into()], ..Default::default() };
     st.openrouter.push(("or-fixture".into(), 1.0, "fixture/model".into(), "fixture".into(), "".into(), "F".into(), "fixture".into()));
     st.muse_probe = Some(MuseDiscovery { at: Utc::now(), probe: MuseProbe {
         catalog: Some(MuseCatalog { source: "providerCatalog".into(), models: vec![MuseModel {
@@ -53,7 +53,7 @@ macro_rules! off_case { ($name:ident, $provider:literal, $tier:literal) => {
 }; }
 off_case!(claude_org_off, "claude", "opus");
 off_case!(codex_org_off, "openai", "sol");
-off_case!(agy_org_off, "google", "hydrogen");
+off_case!(agy_org_off, "google", "helium");
 off_case!(muse_org_off, "muse", "wonder");
 off_case!(openrouter_org_off, "openrouter", "or-fixture");
 off_case!(langserver_org_off, "langserver", "ls-fixture-model");
@@ -72,18 +72,23 @@ off_case!(langserver_org_off, "langserver", "ls-fixture-model");
     }
 }
 
-/// Flash is legacy (user 2026-11-13 "Now"): no staffing surface offers it or Gemini Pro. Hydrogen takes its
-/// place with nothing listed by agy (the fixture's list is empty), where Carbon stays hidden.
-#[test] fn legacy_flash_left_the_staffing_options_and_hydrogen_is_there_unlisted() {
+/// Flash (user 2026-11-13 "Now") and Hydrogen (USER 2026-12-22 m6d3676ab0671) are legacy: no staffing surface offers them or
+/// Gemini Pro, also when agy lists them. Helium takes Hydrogen's place where agy lists it.
+#[test] fn legacy_flash_and_hydrogen_left_the_staffing_options_and_helium_is_there_when_listed() {
     let (e, org) = fixture();
-    assert!(e.providers.state.load().agy_models.is_empty(), "control: agy lists nothing here");
+    let mut st = (*e.providers.state.load_full()).clone();
+    st.agy_models = ["gemini-helium-low", "gemini-4-hydrogen-low", "gemini-3.8-flash"].map(String::from).to_vec();
+    e.providers.state.store(Arc::new(st));
     let tiers: Vec<String> = options(&e, &org)["tiers"].as_array().unwrap().iter().map(|t| t["tier"].as_str().unwrap().to_string()).collect();
-    assert!(tiers.iter().any(|t| t == "hydrogen"), "{tiers:?}");
-    for hidden in ["flash", "pro", "carbon", "argon", "krypton", "neon", "titanium", "helium"] { assert!(!tiers.iter().any(|t| t == hidden), "{hidden}: {tiers:?}"); }
-    let row = options(&e, &org)["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "hydrogen").cloned().unwrap();
+    assert!(tiers.iter().any(|t| t == "helium"), "{tiers:?}");
+    for hidden in ["hydrogen", "flash", "pro", "carbon", "argon", "krypton", "neon", "titanium"] { assert!(!tiers.iter().any(|t| t == hidden), "{hidden}: {tiers:?}"); }
+    let row = options(&e, &org)["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "helium").cloned().unwrap();
     assert_eq!((row["seat"].as_f64(), row["provider"].as_str()), (Some(1.0), Some("google")));
     // user 2026-11-13 m39ddd2612ce5: xhigh is selectable wherever the hire menu's efforts are read
     assert_eq!(row["efforts"], json!(["low", "medium", "high", "xhigh"]));
+    let mut st = (*e.providers.state.load_full()).clone(); st.agy_models.clear();
+    e.providers.state.store(Arc::new(st));
+    assert!(!offers(&e, &org, "helium") && !offers(&e, &org, "hydrogen"), "where agy does not list Helium, nothing stands in for it");
 }
 
 #[test] fn absent_native_harnesses_are_not_offered() {

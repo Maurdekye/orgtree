@@ -1013,20 +1013,23 @@ mod hire_at_limit_tests {
         assert!(opts["tiers"].as_array().unwrap().iter().all(|t| t["tier"] != "sol"), "no signed-in Codex account omits sol");
         assert_eq!(crate::org_accounts::best_allowed(&e, &org, "sol"), None);
 
-        // Antigravity native exhausted with no profile: hydrogen stays offered with native_limit_warning.
+        // Antigravity native exhausted with no profile: helium stays offered with native_limit_warning.
         let reset = crate::util::iso(Utc::now() + chrono::Duration::hours(12));
         let (e_agy, org_agy) = codex_engine(true, vec![]);
+        let mut st = (*e_agy.providers.state.load_full()).clone();
+        st.agy_models = vec!["gemini-helium-low".into()];
+        e_agy.providers.state.store(Arc::new(st));
         e_agy.usage.put_for_tests("agy", &json!({
             "available": true,
             "limits": [{ "group": "gemini-5h", "label": "Gemini Models · Five Hour", "percent": 100.0, "resets_at": reset }]
         }), std::time::Duration::ZERO);
         let opts_agy = options(&e_agy, &org_agy);
-        let hyd = opts_agy["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "hydrogen")
+        let hel = opts_agy["tiers"].as_array().unwrap().iter().find(|t| t["tier"] == "helium")
             .expect("exhausted native Antigravity must remain offered for hire");
-        assert_eq!(hyd["default_ok"], json!(true));
-        assert_eq!(hyd["native_ok"], json!(false));
-        assert_eq!(hyd["by_room"], json!(["google/primary"]));
-        assert_eq!(hyd["native_limit_warning"]["account"], json!("google/primary"));
+        assert_eq!(hel["default_ok"], json!(true));
+        assert_eq!(hel["native_ok"], json!(false));
+        assert_eq!(hel["by_room"], json!(["google/primary"]));
+        assert_eq!(hel["native_limit_warning"]["account"], json!("google/primary"));
     }
 }
 

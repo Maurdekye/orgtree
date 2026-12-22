@@ -2396,19 +2396,23 @@ mod conditional_tests {
 mod hydrogen_tests {
     use super::*;
 
-    /// USER 2026-11-13 m6258781910ea: Hydrogen is offered on every Antigravity account whatever `agy models`
-    /// says; the list is only evidence for explaining a failed turn (`agy_lists`).
+    /// USER 2026-11-13 m6258781910ea: Hydrogen may be placed on every Antigravity account whatever `agy models`
+    /// says; the list is only evidence for explaining a failed turn (`agy_lists`). Legacy since
+    /// USER 2026-12-22 m6d3676ab0671: like Flash, a row only with legacy asked for.
     #[test]
-    fn hydrogen_is_offered_whatever_agy_lists_and_flash_leaves_the_payload_rows() {
+    fn hydrogen_waits_on_no_list_and_leaves_the_payload_rows_like_flash() {
         let other: Vec<String> = ["gemini-3.8-flash", "gemini-4-argon", "gemini-4-carbon-high"].map(String::from).to_vec();
         assert!(agy_offers("hydrogen", &other) && agy_offers("hydrogen", &[]) && agy_offers("hydrogen", &["gemini-4-hydrogen".to_string()]));
         assert!(!agy_offers("carbon", &[]), "control: the conditional tiers still follow the list");
-        // the rows the desktop lists: Hydrogen is a current row, Flash only with legacy asked for
+        // the rows the desktop lists: Hydrogen and Flash only with legacy asked for
         let current = tier_rows(catalog::GOOGLE, false);
-        assert!(current.iter().any(|r| r["tier"] == "hydrogen" && r["seat"] == 1.0 && r["letter"] == "H"
+        let all = tier_rows(catalog::GOOGLE, true);
+        assert!(all.iter().any(|r| r["tier"] == "hydrogen" && r["seat"] == 1.0 && r["letter"] == "H"
             && r["model"] == "gemini-4-hydrogen" && r["display_name"] == "Gemini Hydrogen 4"));
-        assert!(!current.iter().any(|r| r["tier"] == "flash"), "Flash is behind Show legacy models");
-        assert!(tier_rows(catalog::GOOGLE, true).iter().any(|r| r["tier"] == "flash"));
+        for gone in ["hydrogen", "flash"] {
+            assert!(!current.iter().any(|r| r["tier"] == gone), "{gone} is behind Show legacy models");
+            assert!(all.iter().any(|r| r["tier"] == gone), "{gone}");
+        }
     }
 
     #[tokio::test]
@@ -2543,7 +2547,7 @@ mod hire_by_account_tests {
 /// Gemini Helium (USER 2026-12-18 m9f848c4ef116, m95b52e782358 "light hydrogen tier model. it likely replaces
 /// hydrogen, but dont replace it yet. only wben listed"): a light conditional tier, offered only while the account's
 /// `agy models` lists its exact id `gemini-helium` (measured on google-1, agy 1.5.32, 2026-12-18: no version part),
-/// Hydrogen's levels, seat and published price; Hydrogen stays always offered and current.
+/// Hydrogen's levels, seat and published price. It replaced Hydrogen on 2026-12-22 (m6d3676ab0671).
 #[cfg(test)]
 mod helium_tests {
     use super::*;
@@ -2569,9 +2573,9 @@ mod helium_tests {
         assert_eq!(catalog::model_for("helium", None), "gemini-helium");
         assert_eq!(catalog::antigravity_pool("helium"), "gemini");
         assert!(!catalog::cost_is_estimate("helium"), "Google publishes its price");
-        // Hydrogen is not replaced: still always offered and current
+        // USER 2026-12-22 m6d3676ab0671: it replaces Hydrogen, which is legacy and still waits on no list
         let hy = catalog::tier("hydrogen").unwrap();
-        assert!(!hy.conditional && !hy.legacy);
+        assert!(!hy.conditional && hy.legacy);
     }
 
     #[test]
@@ -2583,7 +2587,7 @@ mod helium_tests {
         for id in ["gemini-helium", "gemini-helium-low", "gemini-helium-xhigh"] {
             assert!(agy_offers("helium", &ids(&[id])), "{id}");
         }
-        assert!(agy_offers("hydrogen", &[]), "Hydrogen stays offered regardless");
+        assert!(agy_offers("hydrogen", &[]), "Hydrogen, placed by name, waits on no list");
     }
 
     #[test]

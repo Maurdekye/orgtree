@@ -2643,9 +2643,9 @@ mod effort_tests {
     }
 
     #[test]
-    fn hydrogen_is_an_always_offered_gemini_tier_and_flash_is_legacy() {
+    fn hydrogen_and_flash_are_legacy_and_keep_their_identity() {
         let h = tier("hydrogen").expect("hydrogen");
-        assert_eq!((h.provider, h.model.as_str(), h.letter.as_str(), h.seat, h.conditional, h.legacy), (GOOGLE, "gemini-4-hydrogen", "H", 1.0, false, false));
+        assert_eq!((h.provider, h.model.as_str(), h.letter.as_str(), h.seat, h.conditional, h.legacy), (GOOGLE, "gemini-4-hydrogen", "H", 1.0, false, true), "USER 2026-12-22 m6d3676ab0671");
         assert_eq!(h.seat, crate::openrouter::seat_for(1.5), "the standing input-price seat rule");
         assert_eq!(display_name(h, None).as_deref(), Some("Gemini Hydrogen 4"));
         assert_eq!((antigravity_pool("hydrogen"), antigravity_own_bucket("hydrogen")), ("gemini", None));
@@ -2733,7 +2733,8 @@ mod effort_tests {
             listed().iter().filter(|t| t.provider == p && !t.legacy && (!t.conditional || conditional.contains(&t.tier.as_str())))
                 .map(|t| t.tier.as_str()).collect()
         };
-        assert_eq!(seen(GOOGLE, &["agy-sonnet", "agy-opus"]), ["agy-opus", "agy-sonnet", "hydrogen"]);
+        assert_eq!(seen(GOOGLE, &["agy-sonnet", "agy-opus"]), ["agy-opus", "agy-sonnet"]);
+        assert_eq!(seen(GOOGLE, &["helium"]), ["helium"]);
         assert_eq!(seen(OPENAI, &[]), ["astra", "sol", "terra", "luna"]);
         assert_eq!(seen(CLAUDE, &[]), ["fable", "opus", "sonnet", "haiku"]);
         assert_eq!(seen(CLAUDE, &["mythos"]), ["fable", "mythos", "opus", "sonnet", "haiku"]);

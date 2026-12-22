@@ -68,11 +68,11 @@ fn shipped_catalog_preserves_full_24_tier_metadata_and_parity() {
 
     let reserve = cat.tier("gpt-reserve").unwrap();
     assert_eq!(cat.effective_legacy(reserve, &RuntimeFacts::default()), LegacyKind::Hard);
-    for opt_in in ["flash", "pro", "argon", "carbon"] {
+    for opt_in in ["flash", "pro", "argon", "carbon", "hydrogen"] {
         let t = cat.tier(opt_in).unwrap();
         assert_eq!(cat.effective_legacy(t, &RuntimeFacts::default()), LegacyKind::OptIn, "{opt_in}");
     }
-    for current in ["fable", "mythos", "opus", "sonnet", "haiku", "astra", "sol", "terra", "luna", "hydrogen", "helium", "krypton", "neon", "titanium", "agy-sonnet", "agy-opus", "wonder", "wonder-full", "spark"] {
+    for current in ["fable", "mythos", "opus", "sonnet", "haiku", "astra", "sol", "terra", "luna", "helium", "krypton", "neon", "titanium", "agy-sonnet", "agy-opus", "wonder", "wonder-full", "spark"] {
         let t = cat.tier(current).unwrap();
         assert_eq!(cat.effective_legacy(t, &RuntimeFacts::default()), LegacyKind::None, "{current}");
     }
@@ -313,6 +313,20 @@ fn conditional_legacy_rules_evaluate_from_trusted_runtime_facts() {
     assert_eq!(cat.effective_legacy(krypton, &facts), LegacyKind::None);
     facts.antigravity_claude_enabled = true;
     assert_eq!(cat.effective_legacy(krypton, &facts), LegacyKind::OptIn);
+}
+
+/// USER 2026-12-22 m6d3676ab0671: Hydrogen ships as legacy, and a user's own file has the last word on it.
+#[test]
+fn a_users_file_may_make_hydrogen_current_again() {
+    let set = |fields: serde_json::Value| {
+        let mut row = serde_json::json!({ "tier": "hydrogen" });
+        row.as_object_mut().unwrap().extend(fields.as_object().unwrap().clone());
+        let cat = Catalog::from_overlay_json(&serde_json::json!({ "schema_version": 1, "tiers": [row] }).to_string(), None).expect("valid file");
+        let kind = cat.effective_legacy(cat.tier("hydrogen").unwrap(), &RuntimeFacts::default());
+        kind
+    };
+    assert_eq!(set(serde_json::json!({ "legacy": "none" })), LegacyKind::None);
+    assert_eq!(set(serde_json::json!({ "color": "#112233" })), LegacyKind::OptIn, "a file silent on it keeps the shipped value");
 }
 
 fn with_opus_57_and_nova() -> String {
