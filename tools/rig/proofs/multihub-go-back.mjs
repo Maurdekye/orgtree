@@ -152,7 +152,7 @@ export default async function (rig, { flags }) {
   await rig.restart(OLD)
   await failed()
   const kept = schema()
-  hubSql(`UPDATE mailhub.hub_meta SET v = to_jsonb('${crypto.randomUUID()}'::text) WHERE k = 'hub_id'`)
+  rig.exec(`UPDATE mailhub.hub_meta SET v = to_jsonb('${crypto.randomUUID()}'::text) WHERE k = 'hub_id'`, { db: 'orgtree_mailhub' })
   const other = spawnSync('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(backups, 'restore-mail-hub.ps1'), '-Yes'],
     { encoding: 'utf8', windowsHide: true, timeout: 300000, env: cleanEnv() })
   p.check('a key of another hub identity is not taken: the mail is put back and the script says the key is not kept',
