@@ -2,7 +2,7 @@
 // flipped (user 2026-12-22 mb6f20378a410)
 // (user 2026-12-22 m63f8e2d31af7; @ticket:orgtree/multi-hub-delivery-is-on-by-default-in-orgtree-s).
 import { flush, inAct, mountView } from './harness'
-import test from 'node:test'
+import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { HostHub, readHosting } from '../src/canvas/hosthub'
 
@@ -12,6 +12,9 @@ const HUB = {
   status: { running: true, healthy: true, address: 'http://127.0.0.1:7370', exposed: false },
 }
 const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { 'Content-Type': 'application/json' } })
+
+let mounted: { unmount: () => Promise<void> | void } | null = null
+afterEach(async () => { await mounted?.unmount(); mounted = null })
 
 /** The settings page on a hub whose switch is `on`; `refuse` makes the next save of the switch fail. */
 async function page(on: boolean) {
@@ -32,6 +35,7 @@ async function page(on: boolean) {
     return json({ rows: [], recent: {} })
   }
   const view = await mountView(<HostHub active />, el => el)
+  mounted = view
   await flush()
   const box = (label = 'Deliver through several hubs') => {
     const b = view.el.querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="${label}"]`)
@@ -40,8 +44,8 @@ async function page(on: boolean) {
   }
   const name = () => view.el.querySelector<HTMLInputElement>('input[aria-label="Mail hub name"]')!
   const rename = (v: string) => inAct(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(name(), v)
-    name().dispatchEvent(new Event('input', { bubbles: true }))
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(name(), v)
+    name().dispatchEvent(new window.Event('input', { bubbles: true }))
   })
   const save = () => inAct(() => { [...view.el.querySelectorAll('button')].find(b => b.textContent === 'Save hosting settings')!.click() })
   return { hub, view, box, name, rename, save, text: () => view.el.textContent ?? '' }
@@ -117,8 +121,8 @@ test('a translation switch saves with the saved language, model and limit, not t
   const saved = { enabled: false, default_language: 'en', model: 'claude-haiku-5-5', monthly_limit_usd: 5, translate_agents: false }
   const limit = () => view.el.querySelector<HTMLInputElement>('input[aria-label="Monthly translation limit (USD)"]')!
   await inAct(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(limit(), '40')
-    limit().dispatchEvent(new Event('input', { bubbles: true }))
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(limit(), '40')
+    limit().dispatchEvent(new window.Event('input', { bubbles: true }))
   })
   await inAct(() => { box('Translate messages between people').click() })
   await flush()
