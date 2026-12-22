@@ -131,6 +131,8 @@ test('§2 canvas hire chips: no Argon chip until the payload offers it', async (
   await off.unmount()
   const on = await card(agent(), google(true))
   t.after(() => on.unmount())
+  // the strip folds when it is long: open it
+  await inAct(() => { for (const b of on.el.querySelectorAll<HTMLButtonElement>('.hire-expand[aria-expanded="false"]')) b.click() })
   const argon = chip(on.el, 'argon')
   assert.ok(argon, 'no Argon chip once the payload offers it')
   assert.equal(argon!.disabled, false)

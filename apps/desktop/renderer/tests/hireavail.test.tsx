@@ -327,10 +327,12 @@ surfaceTest('while the payload is UNKNOWN the strip behaves as it always did',
                              codexHire: null as unknown as HireState,
                              antigravityHire: null as unknown as HireState })
     const got = tokens(el, '.hsof')
-    // pro is an opt-in legacy tier, hidden by default (legacypro.test)
-    for (const t of [...CLAUDE, ...CODEX, ...ANTIGRAVITY.filter((x) => x !== 'pro')]) {
+    for (const t of [...CLAUDE, ...CODEX]) {
       assert.equal(got[t], false, `${t} must stay hireable while unknown`)
     }
+    // every current Gemini model waits for the account's own list (USER 2026-12-22 m6d3676ab0671 made Hydrogen,
+    // the last one that did not, legacy)
+    assert.equal(got.helium, undefined, 'helium waits for its list')
     assert.equal(got.pro, undefined, 'pro is legacy: hidden by default')
     assert.equal(el.querySelector('.hsof button.hs-none'), null,
       'unknown is not the no-harness state')

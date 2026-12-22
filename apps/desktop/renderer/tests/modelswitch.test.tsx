@@ -219,7 +219,7 @@ test('the header summary counts every provider family', async (t: TestContext) =
       // every family dearest seat first (user 2026-10-13): Sol 2, Terra 1
       ['t-opus', 'O1'], ['t-sol', 'S1'], ['t-terra', 'T1'],
       ['t-gpt-reserve', 'R1'], ['t-luna', 'L1'],
-      ['t-pro', 'P1'], ['t-helium', 'H1'],
+      ['t-pro', 'P1'], ['t-helium', 'E1'],
     ],
   )
 })
@@ -290,7 +290,8 @@ configTest('…but a node ALREADY on gpt-reserve still sees its own tier',
 
 configTest('the switch lists every provider family with its ledger seats',
   async (mount) => {
-    const { el } = await mount()
+    const { el } = await mount({ antigravity: provider({ id: 'google', label: 'Antigravity', cli: 'Antigravity CLI',
+      tiers: [{ tier: 'helium', provider: 'google', seat: 1, model: 'gemini-helium', letter: 'E' }] }) })
     const groups = [...el.querySelectorAll('select.model-switch optgroup')]
     // grew to three at D-189 (antigravity)
     assert.deepEqual(groups.map((g) => g.getAttribute('label')),
@@ -313,6 +314,7 @@ configTest('the Agent model selector groups Antigravity Claude tiers before Gemi
       antigravity: provider({ id: 'google', label: 'Antigravity', cli: 'Antigravity CLI',
         tiers: [
           { tier: 'argon', provider: 'google', seat: 2, model: 'gemini-4-argon', letter: 'A' },
+          { tier: 'helium', provider: 'google', seat: 1, model: 'gemini-helium', letter: 'E' },
           { tier: 'agy-sonnet', provider: 'google', seat: 2, model: 'claude-sonnet-5.5', letter: 'S' },
           { tier: 'agy-opus', provider: 'google', seat: 4, model: 'claude-opus-5.5', letter: 'O' },
         ],

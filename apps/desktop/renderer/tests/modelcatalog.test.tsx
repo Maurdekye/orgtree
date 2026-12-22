@@ -141,7 +141,7 @@ test('the shipped list gives the UI exactly the tables it had, before and after 
 
   assert.deepEqual(now(), BEFORE)
   assert.equal(document.getElementById('orgtree-catalog-tiers'), null, 'the shipped tiers keep the stylesheet they had')
-  assert.deepEqual(optInLegacyDisplayNames(), ['Gemini Pro', 'Gemini Flash', 'Gemini Argon', 'Gemini Carbon'])
+  assert.deepEqual(optInLegacyDisplayNames(), ['Gemini Pro', 'Gemini Flash', 'Gemini Argon', 'Gemini Carbon', 'Gemini Hydrogen'])
   assert.equal(MODEL_VERSIONS['agy-opus'], undefined, 'fixed-version Antigravity Claude has no version picker')
   assert.equal(MODEL_VERSIONS['agy-sonnet'], undefined, 'fixed-version Antigravity Claude has no version picker')
   assert.equal(MODEL_VERSIONS.hydrogen, undefined, 'single-version tier has no version picker')
@@ -327,7 +327,7 @@ test('conditional legacy status flips live from providers catalog payload', (t) 
   assert.equal(legacyMark('neon'), ' · legacy')
   assert.deepEqual(
     optInLegacyDisplayNames(),
-    ['Gemini Pro', 'Gemini Flash', 'Gemini Argon', 'Gemini Carbon', 'Gemini Neon'],
+    ['Gemini Pro', 'Gemini Flash', 'Gemini Argon', 'Gemini Carbon', 'Gemini Hydrogen', 'Gemini Neon'],
   )
 
   // Flipping back to non-legacy clears it cleanly.
@@ -342,7 +342,7 @@ test('conditional legacy status flips live from providers catalog payload', (t) 
   assert.equal(isOptInLegacy('neon'), false)
   assert.equal(optInLegacyHidden('neon'), false)
   assert.equal(legacyMark('neon'), '')
-  assert.deepEqual(optInLegacyDisplayNames(), ['Gemini Pro', 'Gemini Flash', 'Gemini Argon', 'Gemini Carbon'])
+  assert.deepEqual(optInLegacyDisplayNames(), ['Gemini Pro', 'Gemini Flash', 'Gemini Argon', 'Gemini Carbon', 'Gemini Hydrogen'])
 })
 
 test('invalid model-catalog.json diagnostics surface in App settings Providers while shipped tiers stay usable', async (t) => {

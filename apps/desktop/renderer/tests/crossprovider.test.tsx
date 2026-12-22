@@ -57,7 +57,8 @@ function tree(): TreePayload {
 }
 
 const prov = (id: string, label: string): ProviderInfo => ({
-  id, label, cli: `${label} CLI`, tiers: [],
+  id, label, cli: `${label} CLI`,
+  tiers: id === 'google' ? [{ tier: 'helium', provider: 'google', seat: 1, model: 'gemini-helium', letter: 'E' }] : [],
   status: { installed: true, connected: true, kind: 'chatgpt' },
   hire_enabled: true, reason: null,
 })

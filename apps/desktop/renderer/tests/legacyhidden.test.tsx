@@ -38,7 +38,7 @@ test('signed out, with "Show legacy models" on: the legacy Gemini tokens are hid
 
 test('a harness installed but not enabled: legacy tokens hidden there too, by the shared verdict', (t) => {
   legacyOn(t)
-  const h: HireState = { enabled: false, installed: true, reason: 'not enabled', offeredTiers: ['argon', 'krypton', 'carbon'] }
+  const h: HireState = { enabled: false, installed: true, reason: 'not enabled', offeredTiers: ['argon', 'krypton', 'carbon', 'helium'] }
   for (const legacy of ['flash', 'pro', 'argon', 'carbon']) assert.equal(modelTierOffer('antigravity', h, legacy), 'hide', legacy)
   assert.equal(modelTierOffer('antigravity', h, 'helium'), 'disable', 'POSITIVE CONTROL: current stays greyed')
 })

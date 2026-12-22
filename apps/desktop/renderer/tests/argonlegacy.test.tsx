@@ -246,7 +246,7 @@ test('SUCCEEDED_LEGACY_TIERS mechanism remains intact; Carbon is hidden by the p
   assert.equal(renders, withoutSuccessor, 'unrelated conditional tiers should not notify legacy subscribers')
 })
 
-test('the legacy toggle names Pro, Flash, Argon and Carbon, with or without Neon', async (t) => {
+test('the legacy toggle names Pro, Flash, Argon, Carbon and Hydrogen, with or without Neon', async (t) => {
   fresh(t)
   offered('argon', 'carbon')
   const v = await mountView(<AccountsPanel toast={noop} close={noop} />, el => el)
@@ -254,7 +254,7 @@ test('the legacy toggle names Pro, Flash, Argon and Carbon, with or without Neon
   await inAct(async () => { await flush(10) })
   const label = () => [...v.el.querySelectorAll('label')]
     .find(el => el.textContent?.includes('Show legacy models'))?.textContent ?? ''
-  assert.match(label(), /Show legacy models \(Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon\)/)
+  assert.match(label(), /Show legacy models \(Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon, Gemini Hydrogen\)/)
   await inAct(() => { offered('argon', 'carbon', 'neon') })
-  assert.match(label(), /Show legacy models \(Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon\)/)
+  assert.match(label(), /Show legacy models \(Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon, Gemini Hydrogen\)/)
 })

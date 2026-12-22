@@ -127,7 +127,7 @@ test('§3 menus list the dearest first; Quick chat\'s "first offered" fallback k
   // a model chosen before is still the one shown
   assert.equal(quickChatTier('spark', offered('default')), 'spark')
   // every provider at once: each family in listing order, families in the order they were
-  const all = hireTierChoices({ claudeHire: ON, codexHire: ON, antigravityHire: ON, museHire }).filter((c) => c.offer === 'offer').map((c) => c.tier)
+  const all = hireTierChoices({ claudeHire: ON, codexHire: ON, antigravityHire: { ...ON, offeredTiers: ['helium'] }, museHire }).filter((c) => c.offer === 'offer').map((c) => c.tier)
   assert.deepEqual(within(all, TIERS), ['fable', 'opus', 'sonnet', 'haiku'])
   assert.deepEqual(within(all, CODEX_TIERS), ['astra', 'sol', 'terra', 'luna'].filter((x) => all.includes(x)))
   assert.deepEqual(within(all, MUSE_TIERS), ['wonder-full', 'wonder', 'spark'])

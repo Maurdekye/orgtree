@@ -21,7 +21,8 @@ const samples = { claude: 'opus', openai: 'sol', google: 'helium' } as const
 function provider(id: string, connected = true): ProviderInfo {
   return { id, label: id, cli: id, status: { installed: true, connected },
     hire_enabled: connected, reason: connected ? null : 'sign in to this harness',
-    tiers: [] }
+    // no Gemini model is offered before the account's own list names it
+    tiers: id === 'google' ? [{ tier: 'helium', provider: 'google', seat: 1, model: 'gemini-helium', letter: 'E' }] : [] }
 }
 
 const scenarios: { name: string; payload: ProvidersPayload; visible: string[]; disabled?: boolean }[] = [
@@ -30,8 +31,8 @@ const scenarios: { name: string; payload: ProvidersPayload; visible: string[]; d
     payload: { providers: [provider(id)], checking: false }, visible: [id] })),
   { name: 'installed but signed out', payload: { providers: [provider('openai', false)], checking: false },
     visible: ['openai'], disabled: true },
-  { name: 'first probe still checking', payload: { providers: [], checking: true }, visible: Object.keys(samples) },
-  { name: 'legacy payload without checking', payload: { providers: [] }, visible: Object.keys(samples) },
+  { name: 'first probe still checking', payload: { providers: [], checking: true }, visible: ['claude', 'openai'] },
+  { name: 'legacy payload without checking', payload: { providers: [] }, visible: ['claude', 'openai'] },
 ]
 
 for (const surface of ['canvas', 'quickchat'] as const) for (const scenario of scenarios) {

@@ -20,7 +20,7 @@ import test from 'node:test'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { LineagePanel } from '../src/canvas/desk'
-import { USER } from '../src/canvas/shared'
+import { setOfferedConditionalTiers, USER } from '../src/canvas/shared'
 import type { CanvasNode } from '../src/canvas/shared'
 import type { LineageEntry, OpRequest, OpResult } from '../src/types'
 
@@ -59,9 +59,11 @@ function panelTest(name: string,
     // in that failure mode for free. `installFetch` stays: the panel's
     // transcript reader must not reach a real socket.
     installFetch(new FakeServer())
+    setOfferedConditionalTiers([{ tier: 'helium' }])
     const open: { unmount: () => Promise<void> }[] = []
     t.after(async () => {
       for (const v of open) await v.unmount()
+      setOfferedConditionalTiers([])
     })
     await body(async (n) => {
       const ops: OpRequest[] = []

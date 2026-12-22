@@ -44,6 +44,8 @@ import type { LineageEntry, OpResult, ProviderInfo, TreePayload } from '../src/t
 
 const noop = () => {}
 const ON: HireState = { enabled: true, installed: true, reason: null }
+/** an Antigravity whose list names Helium, a current model */
+const AGY: HireState = { ...ON, offeredTiers: ['helium'] }
 const SEATS = { haiku: 1, sonnet: 2, opus: 4, fable: 10, 'gpt-reserve': 0.2,
   luna: 0.1, terra: 2, sol: 2, astra: 10, helium: 1, pro: 2 }
 
@@ -104,7 +106,7 @@ function card(node: CanvasNode) {
       maxTop={100} onMailLink={noop}
       onDragStart={noop} onDragMove={noop} onDragEnd={noop}
       onDragCancel={noop}
-      claudeHire={ON} codexHire={ON} antigravityHire={ON} onNoHarness={noop} />,
+      claudeHire={ON} codexHire={ON} antigravityHire={AGY} onNoHarness={noop} />,
     (el) => el)
 }
 
@@ -135,7 +137,7 @@ test('§2 canvas agent and project menus: no Gemini Pro hire item, then one labe
     const project = { ...agent(), id: 'site', kind: 'project', tier: 'project', model_id: '' } as unknown as CanvasNode
     const items = (entries: MenuEntry[] = []) => entries.filter((e): e is MenuItem => e !== 'sep')
     const tiers = (node: CanvasNode) => {
-      const hire = items(agentMenuEntries(node, { onHire: noop }, { antigravityHire: ON }))
+      const hire = items(agentMenuEntries(node, { onHire: noop }, { antigravityHire: AGY }))
         .find((e) => /^Hire (a subordinate|under this project)$/.test(e.label))
       assert.ok(hire, `no hire submenu on ${node.id}`)
       return items(hire!.children)
@@ -161,7 +163,7 @@ test('§2 hire sheet: no Gemini Pro button, then one labelled legacy',
     fresh(t)
     const v = await mountView(
       <HireSheet anchor={agent()} seats={SEATS} defaultGrant={0}
-        claudeHire={ON} codexHire={ON} antigravityHire={ON}
+        claudeHire={ON} codexHire={ON} antigravityHire={AGY}
         onHire={noop} onClose={noop} />,
       (el) => el)
     t.after(() => v.unmount())
@@ -293,7 +295,7 @@ test('§2 Usage per-account tier rows leave Gemini Pro out unless legacy models 
 
 /* ── §4 the label ───────────────────────────────────────────────────────── */
 
-test('§4 the toggle names Gemini Pro, Flash, Argon and Carbon when Neon is absent',
+test('§4 the toggle names Gemini Pro, Flash, Argon, Carbon and Hydrogen when Neon is absent',
   async (t: TestContext) => {
     fresh(t)
     const v = await mountView(<AccountsPanel toast={noop} close={noop} />, (el) => el)
@@ -301,7 +303,7 @@ test('§4 the toggle names Gemini Pro, Flash, Argon and Carbon when Neon is abse
     await inAct(async () => { await flush(10) })
     const panel = document.getElementById('app-settings-panel-runtime')
     assert.ok(panel, 'no Runtime tab panel')
-    assert.match(panel!.textContent ?? '', /Show legacy models \(Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon\)/)  // Carbon: USER 2026-12-18 m4d51625d1e65
+    assert.match(panel!.textContent ?? '', /Show legacy models \(Gemini Pro, Gemini Flash, Gemini Argon, Gemini Carbon, Gemini Hydrogen\)/)  // Carbon: USER 2026-12-18 m4d51625d1e65
     assert.doesNotMatch(panel!.textContent ?? '', /Terra/, 'the Runtime tab still names Terra as legacy')
   })
 

@@ -87,9 +87,10 @@ for (const id of ids) for (const condition of ['org-off', 'absent'] as const) {
     assert.ok(![...select.options].some(o => o.value === samples[id]))
   })
 }
-test('canvas model switch: incomplete discovery preserves native choices', async t => {
+test('canvas model switch: incomplete discovery preserves native choices; a Gemini model waits for its list', async t => {
   const select = await config(t, { providers: [], checking: true })
-  for (const tier of ['opus', 'sol', 'helium']) assert.ok([...select.options].some(o => o.value === tier))
+  for (const tier of ['opus', 'sol']) assert.ok([...select.options].some(o => o.value === tier))
+  assert.ok(![...select.options].some(o => o.value === 'helium'))
 })
 test('canvas model switch: installed signed-out providers remain disabled previews', async t => {
   const p = payload()
