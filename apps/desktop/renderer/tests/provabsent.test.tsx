@@ -27,7 +27,7 @@ import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import {
   ALL_PRESENT, familyOffer, hireOf, presenceOf, presenceOfPayload,
-  providerShown, setOfferedConditionalTiers, tierShown, USER,
+  providerShown, tierShown, USER,
 } from '../src/canvas/shared'
 import type { CanvasNode, HireState, ProviderPresence } from '../src/canvas/shared'
 import { NodeConfig } from '../src/canvas/modals'
@@ -282,10 +282,9 @@ configTest('§2 the default (no presence prop) offers everything', async (mount)
   // on no list, is legacy since USER 2026-12-22 m6d3676ab0671).
   const el = await mount({ presence: ALL_PRESENT })
   assert.deepEqual(groups(el), ['Claude', 'Codex'])
-  setOfferedConditionalTiers([{ tier: 'helium' }])
-  try {
-    assert.deepEqual(groups(await mount({ presence: ALL_PRESENT })), ['Claude', 'Codex', 'Antigravity'])
-  } finally { setOfferedConditionalTiers([]) }
+  const listed = await mount({ presence: ALL_PRESENT, antigravity: { ...ON('google'),
+    tiers: [{ tier: 'helium', provider: 'google', seat: 1, model: 'gemini-helium', letter: 'E' }] } })
+  assert.deepEqual(groups(listed), ['Claude', 'Codex', 'Antigravity'])
 })
 
 // ============================================== §3 the lineage rehire panel

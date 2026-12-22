@@ -66,9 +66,9 @@ test('the eye’s own hire chips collapse once their rendered width stops '
     await inAct(() => { expand.click() })
     assert.equal(strip.classList.contains('is-expanded'), true,
       'the compact control must still open the full tier list on click')
-    assert.equal(strip.querySelectorAll('.hs-fam button').length, 9,
+    assert.equal(strip.querySelectorAll('.hs-fam button').length, 8,
       'opening renders the exact current provider/tier list (4 claude + 4 codex '
-      + '+ 1 antigravity — the legacy reserve token is not a tier, item 12, Terra '
+      + '— a Gemini model waits for the account’s own list, the legacy reserve token is not a tier, item 12, Terra '
       + 'is current again since GPT-6.1 Terra, and Gemini Pro is a legacy tier hidden by default)')
   })
 
