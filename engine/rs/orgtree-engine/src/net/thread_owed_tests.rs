@@ -204,13 +204,16 @@ async fn a_hub_that_was_down_gets_the_thread_later_under_one_operation() {
     let ops: Vec<String> = n.hubs[1].lock().unwrap().asked.iter().map(|a| a.1.clone()).collect();
     assert!(ops.len() == 2 && ops[0] == ops[1], "{ops:?}");
     assert!(n.owed().await.is_empty());
-    // a hub that says no is not asked again
+    // a hub that says no is asked again after a day, and no message waits for it
     n.up(1, false);
     n.thread("full").await;
     n.up(1, true);
     n.hubs[1].lock().unwrap().codes = vec![422];
     n.pass().await;
-    assert_eq!((n.state(1, "full"), n.owed().await), (None, vec![]));
+    assert_eq!((n.state(1, "full"), n.owed().await), (None, vec![owes("h2", "make")]));
+    assert!(thread_owed::coming(&n.w.engine, n.w.org, AT, "full").await.unwrap().is_empty());
+    let day: bool = n.w.c.query_one("SELECT refused AND next_at > now() + interval '23 hours' FROM ot.hub_thread_owed WHERE name = 'full'", &[]).await.unwrap().get(0);
+    assert!(day);
 }
 
 #[tokio::test]
