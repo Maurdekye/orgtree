@@ -1741,7 +1741,10 @@ async fn a_hub_without_threads_refuses_a_new_thread_before_anything_is_written()
     assert_eq!(on, vec!["new-second".to_string()]);
 
     // 6. REOPENING asks only the hubs that have threads (review, @threads-astra): the thread is known on both
-    //    (a row kept from when the older endpoint had it); the older hub is named and not asked
+    //    (a row kept from when the older endpoint had it); the older hub is named and not asked. Both are in the
+    //    organization's saved list: a hub that is not was removed, and is passed over
+    w.c.execute("UPDATE ot.orgs SET net = coalesce(net, '{}'::jsonb) || $2 WHERE id = $1",
+        &[&w.org, &json!({"hubs": [{"id": "old-first", "address": old, "enabled": true}, {"id": "new-second", "address": new, "enabled": true}]})]).await.unwrap();
     for hub in ["old-first", "new-second"] {
         let t = HubThread { id: "t-held".into(), with: contact.into(), thread: "kept".into(), open: false, rev: 1, created_by: Some(OURS.into()), created_at: None, state_by: Some(OURS.into()), state_at: None, active_at: None, peer_owner: None, picture: None };
         hub_threads::hear_news(&w.e, w.org, hub, OURS, &[News::Is(t)], None).await.unwrap();
