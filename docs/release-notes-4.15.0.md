@@ -13,6 +13,8 @@ it still arrives if one is down. The contact sees it once and the agent is woken
   connection to the public one.
 - Orgtree uses as few hubs as reach all of the contact's devices, so most messages still take one. A device that is
   closed counts too, if it was used on that hub in the last 30 days.
+- Orgtree remembers, also after a restart, which hubs a contact's devices use.
+- Mail goes out faster: a slow hub or status report no longer holds it up.
 - **Update Hubchat on every device** to 1.10.0. An older Hubchat that is connected to several hubs may show some messages
   twice.
 - Files go the same way. If one hub can't deliver a file, it's fetched from another that has it.
@@ -29,8 +31,11 @@ it still arrives if one is down. The contact sees it once and the agent is woken
   organization next writes in it; its older messages stay on the hub they are on.
 - A message with files waits for its hub if that hub is running but doesn't answer.
 - Reading a message on one device clears it on another only when the two share a hub.
-- A device whose only hub is down gets what was sent meanwhile when that hub is back, for up to seven days. If Orgtree
-  itself restarts while the hub is down, it doesn't know that hub's devices until the hub is back.
+- A device whose only hub is down gets what was sent meanwhile when that hub is back, for up to seven days.
+- If a hub refuses a copy and takes the message as an ordinary one, another hub still gets its copy, so someone who uses
+  Orgtree on both may see that message twice.
+- Turning a tool on for an agent gives it to the superiors too. An agent in the same team that had the tool set but
+  without effect can then use it as well, and Orgtree doesn't say so.
 - If every shared hub is down, a message waits and goes out within about 30 seconds of the first one coming back.
 
 ## Mail hub switches save themselves
