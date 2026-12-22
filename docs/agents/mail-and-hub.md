@@ -75,6 +75,9 @@ exactly as before.
   same request, for up to seven days. When every leg has its outcome, each hub
   that has the message gets the full list of receipts. If every hub refuses the
   copies, the message goes once more through one hub under the same ID.
+- **Threads** made here are put on every shared multi-hub hub, and a close or
+  reopen is repeated on a hub that was down (`net/thread_owed.rs`, migration
+  0112; [hub-threads.md](../rust-engine/hub-threads.md) section 17).
 - **Several hubs are not used** when a message has files, when the contact is
   somebody else on one of the hubs, when an older app that may show a message
   twice is reachable on more than one of them, or when the hubs have not said
