@@ -1,6 +1,7 @@
 //! The org mailbox: the organization's one face to the outside world (other
 //! orgs on this machine, and hosts reached through the mail hub).
 
+use super::projects::OUTSTANDING;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -737,7 +738,7 @@ async fn holders_unable<C: tokio_postgres::GenericClient + Sync>(client: &C, org
     if projects.is_empty() {
         return Ok(true);
     }
-    Ok(client.query_opt(
+    Ok(client.query_opt(&format!(
         "SELECT 1 FROM ot.watchdogs w
            JOIN ot.agents a ON a.id = w.owner_agent_id AND a.state = 'live' AND a.kind = 'agent'
            JOIN ot.agents p ON p.org_id = $1 AND p.name = ANY($2) AND p.id = (w.memo->>'target_id')::bigint
@@ -746,9 +747,9 @@ async fn holders_unable<C: tokio_postgres::GenericClient + Sync>(client: &C, org
          SELECT 1 FROM ot.mail m
            JOIN ot.agents p ON p.org_id = $1 AND p.name = ANY($2) AND p.id = m.recipient_agent_id
            JOIN ot.agents a ON a.id = (m.extra->'claimed'->>'by_id')::bigint AND a.state = 'live' AND a.kind = 'agent'
-          WHERE m.state = 'read' AND m.extra->'claimed'->>'ack' = 'true' AND m.extra->'claimed'->>'acked_at' IS NULL
+          WHERE {OUTSTANDING}
             AND NOT (m.extra ? 'dead_letter')
-         LIMIT 1",
+         LIMIT 1"),
         &[&org_id, &projects]).await?.is_none())
 }
 
@@ -1002,7 +1003,7 @@ pub async fn in_charge<C: tokio_postgres::GenericClient + Sync>(client: &C, org_
         agents.push(acting);
     }
     let projects: Vec<String> = all.iter().filter(|r| r.1 == "project").map(|r| r.0.clone()).collect();
-    let rows = client.query(
+    let rows = client.query(&format!(
         "SELECT a.id FROM ot.agents a WHERE a.org_id = $1 AND a.name = ANY($2) AND a.state = 'live' AND a.kind = 'agent'
          UNION
          SELECT a.id FROM ot.watchdogs w
@@ -1013,9 +1014,9 @@ pub async fn in_charge<C: tokio_postgres::GenericClient + Sync>(client: &C, org_
          SELECT a.id FROM ot.mail m
            JOIN ot.agents p ON p.org_id = $1 AND p.name = ANY($3) AND p.id = m.recipient_agent_id
            JOIN ot.agents a ON a.id = (m.extra->'claimed'->>'by_id')::bigint AND a.state = 'live' AND a.kind = 'agent'
-          WHERE m.state = 'read' AND m.extra->'claimed'->>'ack' = 'true' AND m.extra->'claimed'->>'acked_at' IS NULL
+          WHERE {OUTSTANDING}
             AND NOT (m.extra ? 'dead_letter')
-         ORDER BY 1",
+         ORDER BY 1"),
         &[&org_id, &agents, &projects]).await?;
     Ok(rows.iter().map(|r| r.get(0)).collect())
 }

@@ -1308,6 +1308,15 @@ Original section: Shared skills and installed plugin imports (2026-10-15). Sourc
   runtime/codex.rs, http/asks.rs, canvas/elicitation.tsx]
 <!-- /preserved:e-2df3546f707ac625 -->
 
+## What the network pass waits for (2026-12-22)
+
+`net::pass` sends the mail, thread changes, reactions and receipts. Anything else that asks a hub runs beside it, in a
+task of its own and one run at a time (`net::beside`): presence (`presence::declare`), and `net::errands`
+(registrations, display names, hubs that refused a token, thread creates without a clear answer). A new step that asks
+a hub, or a query that grows with an organization's mail, goes there too: everything before the sending delays every
+message. Tests: `net/pass_tests.rs`, `status_report_never_reads_the_whole_mail_table`. [decided: @coordinator-opus
+2026-12-22 mcc1b070a12bd, after the presence report held messages up for 5 to 29 s on the user's PC]
+
 ## Busy presence (2026-10-31)
 
 An address online can be busy (Mail hub 2.3.0): online, but no one can answer it now. Busy is a part of online, so a

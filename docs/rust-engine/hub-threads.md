@@ -196,7 +196,8 @@ To hubs that advertise `client_kinds` (Mail hub 2.8.0), `net/presence.rs` sends 
 monotonic `our_active_at`) strictly for per-thread "active now" / "last seen". `our_active_at` is persisted at
 real turn completion (`hub_threads::record_turn_end` for direct agent binders, bound-project workers whose
 thread job was open or handled in that turn, and mailbox holders/workers for unbound threads), caught up from
-direct binders' finished turns in `status_report`, and updated on outbound sends from the hub's original
+direct binders' and holders' finished turns in `status_report` (workers' missed ones at the engine's start and every
+5 minutes: `WORKED`, which reads the projects' own mail only, never all of `ot.mail`), and updated on outbound sends from the hub's original
 `received_at` (`hub_threads::thread_sent`, adjusted for hub clock offset; duplicate retries never advance to
 local retry time). `net/presence.rs` places all live `active: true` threads first on every post and drains
 unacknowledged `our_active_at` timestamps in bounded `MAX_OVERRIDES` pages. The contact's per-thread activity

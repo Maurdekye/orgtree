@@ -2442,8 +2442,63 @@ pub async fn record_turn_end(
 /// `record_turn_end`, and by `thread_sent`) and idempotently catches up completed non-recovery
 /// turns of direct binders, bound-project workers (ACK and round-robin), and mailbox holders/workers
 /// without ever fabricating `Utc::now()` on reconnect.
+#[cfg(test)]
 #[logged]
 pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
+    status_report_with(engine, org_id, true).await
+}
+
+/// SQL: the end of the last turn in which a worker handled a job of each thread link in `$2` (NULL: of the org
+/// mailbox's own mail, when `$3`). `$1` the org. In a job claimed with ACK that is a turn that ran while it was open;
+/// round-robin, the turn its copy came in.
+///
+/// It must stay cheap in an org of any age (it held up every message, 2026-12-22): only the projects' own mail is
+/// read, by recipient (`OFFSET 0` keeps the planner from turning that into a read of all of `ot.mail`), and a worker's
+/// turns only back to the first that counts.
+const WORKED: &str = "WITH jobs AS MATERIALIZED (
+      SELECT j.uid, (j.extra->'claimed'->>'by_id')::bigint AS worker, (j.extra->'org_inbox'->>'thread_link')::bigint AS link,
+             coalesce(j.extra->'claimed'->>'ack', 'false') = 'true' AS ack,
+             (j.extra->'claimed'->>'acked_at')::timestamptz AS acked, (j.extra->'claimed'->>'at')::timestamptz AS taken
+        FROM ot.agents p
+       CROSS JOIN LATERAL (
+               SELECT m.uid, m.extra FROM ot.mail m
+                WHERE m.recipient_agent_id = p.id AND m.recipient_kind = 'agent' AND m.org_id = $1 AND m.state = 'read'
+                  AND m.extra ? 'org_inbox' AND (m.extra->'claimed'->>'by_id') ~ '^[0-9]+$'
+                  AND NOT (m.extra ? 'dead_letter') AND coalesce(m.extra->>'revoked', '') <> 'true'
+                  AND CASE WHEN m.extra->'org_inbox' ? 'thread_link' THEN (m.extra->'org_inbox'->>'thread_link')::bigint = ANY($2::bigint[]) ELSE $3::boolean END
+               OFFSET 0) j
+       WHERE p.org_id = $1 AND p.kind = 'project'),
+    asked AS (SELECT link, worker, max(coalesce(acked, 'infinity')) AS until FROM jobs WHERE ack GROUP BY link, worker)
+    SELECT x.link, max(x.ended_at) FROM (
+      SELECT a.link, t.ended_at
+        FROM asked a
+        LEFT JOIN ot.hub_thread_links l ON l.id = a.link
+       CROSS JOIN LATERAL (
+               SELECT tu.ended_at FROM ot.turns tu
+                WHERE tu.agent_id = a.worker AND tu.ended_at IS NOT NULL
+                  AND NOT (tu.killed AND tu.error IS NOT DISTINCT FROM 'the engine stopped during this turn')
+                  AND tu.started_at <= a.until AND (l.id IS NULL OR tu.ended_at >= l.granted_at)
+                  AND EXISTS (SELECT 1 FROM jobs j
+                               WHERE j.ack AND j.worker = a.worker AND j.link IS NOT DISTINCT FROM a.link
+                                 AND (j.acked IS NULL OR j.acked >= tu.started_at) AND (j.taken IS NULL OR tu.ended_at >= j.taken))
+                ORDER BY tu.id DESC LIMIT 1) t
+      UNION ALL
+      SELECT j.link, tu.ended_at
+        FROM (SELECT DISTINCT worker FROM jobs WHERE NOT ack) w
+       CROSS JOIN LATERAL (
+               SELECT m.turn_id, m.extra->>'outside_job' AS job, m.extra ? 'hub_thread' AS threaded FROM ot.mail m
+                WHERE m.recipient_agent_id = w.worker AND m.turn_id IS NOT NULL AND m.extra ? 'outside_job'
+               OFFSET 0) c
+        JOIN jobs j ON j.uid = c.job AND j.worker = w.worker AND NOT j.ack AND (j.link IS NULL OR c.threaded)
+        JOIN ot.turns tu ON tu.id = c.turn_id AND tu.agent_id = w.worker AND tu.ended_at IS NOT NULL
+                        AND NOT (tu.killed AND tu.error IS NOT DISTINCT FROM 'the engine stopped during this turn')
+        LEFT JOIN ot.hub_thread_links l ON l.id = j.link
+       WHERE l.id IS NULL OR tu.ended_at >= l.granted_at) x
+     GROUP BY x.link";
+
+/// `status_report`; `look`: also for workers' turn ends that `record_turn_end` missed (`WORKED`).
+#[logged]
+pub async fn status_report_with(engine: &Engine, org_id: i64, look: bool) -> Result<Report> {
     let c = engine.db.get().await?;
     let org_row = c.query_one("SELECT settings, killswitch IS NOT NULL FROM ot.orgs WHERE id = $1", &[&org_id]).await?;
     let raw: Value = org_row.get(0);
@@ -2483,53 +2538,6 @@ pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
     // 3. Unbound open threads: mailbox holders / acting weak links and mailbox-project workers
     let mut mailbox_end: Option<DateTime<Utc>> = None;
     if gate_open && !rows.is_empty() {
-        let wrows = c
-            .query(
-                "SELECT l.peer, l.name, max(tu.ended_at)
-                   FROM ot.hub_thread_links l
-                   JOIN ot.mail j
-                     ON j.org_id = l.org_id
-                    AND j.state = 'read'
-                    AND j.extra ? 'claimed'
-                    AND (j.extra->'claimed'->>'by_id') ~ '^[0-9]+$'
-                    AND j.extra->'org_inbox' ? 'thread_link'
-                    AND (j.extra->'org_inbox'->>'thread_link')::bigint = l.id
-                    AND NOT (j.extra ? 'dead_letter')
-                    AND coalesce(j.extra->>'revoked', '') <> 'true'
-                   JOIN ot.turns tu
-                     ON tu.agent_id = (j.extra->'claimed'->>'by_id')::bigint
-                    AND tu.ended_at IS NOT NULL
-                    AND NOT (tu.killed AND tu.error IS NOT DISTINCT FROM 'the engine stopped during this turn')
-                    AND tu.ended_at >= l.granted_at
-                    AND (
-                      (
-                        coalesce((j.extra->'claimed'->>'ack')::boolean, false)
-                        AND (j.extra->'claimed'->>'acked_at' IS NULL
-                             OR (j.extra->'claimed'->>'acked_at')::timestamptz >= tu.started_at)
-                        AND (j.extra->'claimed'->>'at' IS NULL
-                             OR tu.ended_at >= (j.extra->'claimed'->>'at')::timestamptz)
-                      )
-                      OR (
-                        coalesce(j.extra->'claimed'->>'ack', 'false') <> 'true'
-                        AND EXISTS (
-                          SELECT 1 FROM ot.mail mc
-                           WHERE mc.recipient_agent_id = tu.agent_id
-                             AND mc.turn_id = tu.id
-                             AND mc.extra ? 'hub_thread'
-                             AND mc.extra->>'outside_job' = j.uid
-                        )
-                      )
-                    )
-                  WHERE l.org_id = $1 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending
-                  GROUP BY l.peer, l.name",
-                &[&org_id],
-            )
-            .await?;
-        for r in &wrows {
-            if let Some(at) = r.get::<_, Option<DateTime<Utc>>>(2) {
-                worker_ends.insert((r.get(0), r.get(1)), at);
-            }
-        }
         let has_unbound = rows.iter().any(|r| !ours.bound.contains_key(&(r.get::<_, String>(1), r.get::<_, String>(2))));
         if has_unbound {
             let holders = crate::domain::orginbox::holder_rows(&**c, org_id, multi).await?;
@@ -2553,45 +2561,31 @@ pub async fn status_report(engine: &Engine, org_id: i64) -> Result<Report> {
                     }
                 }
             }
-            let mw_end: Option<DateTime<Utc>> = c
-                .query_one(
-                    "SELECT max(tu.ended_at)
-                       FROM ot.mail j
-                       JOIN ot.turns tu
-                         ON tu.agent_id = (j.extra->'claimed'->>'by_id')::bigint
-                        AND tu.ended_at IS NOT NULL
-                        AND NOT (tu.killed AND tu.error IS NOT DISTINCT FROM 'the engine stopped during this turn')
-                        AND (
-                          (
-                            coalesce((j.extra->'claimed'->>'ack')::boolean, false)
-                            AND (j.extra->'claimed'->>'acked_at' IS NULL
-                                 OR (j.extra->'claimed'->>'acked_at')::timestamptz >= tu.started_at)
-                            AND (j.extra->'claimed'->>'at' IS NULL
-                                 OR tu.ended_at >= (j.extra->'claimed'->>'at')::timestamptz)
-                          )
-                          OR (
-                            coalesce(j.extra->'claimed'->>'ack', 'false') <> 'true'
-                            AND EXISTS (
-                              SELECT 1 FROM ot.mail mc
-                               WHERE mc.recipient_agent_id = tu.agent_id
-                                 AND mc.turn_id = tu.id
-                                 AND mc.extra->>'outside_job' = j.uid
-                            )
-                          )
-                        )
-                      WHERE j.org_id = $1
-                        AND j.state = 'read'
-                        AND j.extra ? 'claimed'
-                        AND (j.extra->'claimed'->>'by_id') ~ '^[0-9]+$'
-                        AND j.extra ? 'org_inbox' AND NOT (j.extra->'org_inbox' ? 'thread_link')
-                        AND NOT (j.extra ? 'dead_letter')
-                        AND coalesce(j.extra->>'revoked', '') <> 'true'",
+        }
+        if look {
+            let links: BTreeMap<i64, (String, String)> = c
+                .query(
+                    "SELECT l.id, l.peer, l.name FROM ot.hub_thread_links l JOIN ot.agents a ON a.id = l.node_id AND a.kind = 'project'
+                      WHERE l.org_id = $1 AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending",
                     &[&org_id],
                 )
                 .await?
-                .get(0);
-            if let Some(at) = mw_end {
-                mailbox_end = Some(mailbox_end.map_or(at, |cur| cur.max(at)));
+                .iter()
+                .map(|r| (r.get(0), (r.get(1), r.get(2))))
+                .collect();
+            if has_unbound || !links.is_empty() {
+                let ids: Vec<i64> = links.keys().copied().collect();
+                for r in c.query(WORKED, &[&org_id, &ids, &has_unbound]).await? {
+                    let at: DateTime<Utc> = r.get(1);
+                    match r.get::<_, Option<i64>>(0) {
+                        Some(link) => {
+                            if let Some(key) = links.get(&link) {
+                                worker_ends.entry(key.clone()).and_modify(|t| *t = at.max(*t)).or_insert(at);
+                            }
+                        }
+                        None => mailbox_end = Some(mailbox_end.map_or(at, |cur| cur.max(at))),
+                    }
+                }
             }
         }
     }

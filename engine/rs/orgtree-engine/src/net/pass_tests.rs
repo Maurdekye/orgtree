@@ -6,6 +6,11 @@ use axum::{extract::State as Ax, http::StatusCode, response::IntoResponse, routi
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 const PEER: &str = "alex.3f9c2a";
+/// How long a presence report takes to be answered (the engine waits 10 s at most).
+const REPORT: Duration = Duration::from_secs(9);
+/// A pass that waited for one, or for a silent hub, takes longer than this. The first pass takes some seconds
+/// on a busy PC.
+const WAITED: Duration = Duration::from_secs(7);
 
 #[derive(Default)]
 struct Seen {
@@ -15,6 +20,9 @@ struct Seen {
     /// presence reports being answered now, and the most there ever were
     now: AtomicUsize,
     most: AtomicUsize,
+    answered: AtomicUsize,
+    /// how many reports were answered when the first message came
+    first: std::sync::OnceLock<usize>,
     /// answers nothing at all
     silent: AtomicBool,
 }
@@ -30,8 +38,9 @@ async fn answer(Ax(seen): Ax<Arc<Seen>>, uri: axum::http::Uri) -> axum::response
             seen.presence.fetch_add(1, Ordering::SeqCst);
             let now = seen.now.fetch_add(1, Ordering::SeqCst) + 1;
             seen.most.fetch_max(now, Ordering::SeqCst);
-            tokio::time::sleep(Duration::from_secs(4)).await;
+            tokio::time::sleep(REPORT).await;
             seen.now.fetch_sub(1, Ordering::SeqCst);
+            seen.answered.fetch_add(1, Ordering::SeqCst);
             Json(json!({})).into_response()
         }
         "/api/register" => {
@@ -40,6 +49,7 @@ async fn answer(Ax(seen): Ax<Arc<Seen>>, uri: axum::http::Uri) -> axum::response
         }
         "/api/send" => {
             seen.sends.fetch_add(1, Ordering::SeqCst);
+            let _ = seen.first.set(seen.answered.load(Ordering::SeqCst));
             Json(json!({"id": "m", "received_at": "2026-12-22T00:00:00.000Z"})).into_response()
         }
         "/api/poll" => {
@@ -110,20 +120,34 @@ async fn a_slow_presence_report_holds_up_no_mail_and_runs_once_at_a_time() {
     write(&w).await;
     let took = timed(&w).await;
     assert_eq!(seen.sends.load(Ordering::SeqCst), 1);
-    assert!(took < Duration::from_secs(2), "the message waited for the presence report: {took:?}");
+    assert!(took < WAITED && seen.first.get() == Some(&0), "the message waited for the presence report: {took:?}");
     // more passes while the report is still out: mail goes on, and no second report starts beside it
     for n in 2..5 {
         write(&w).await;
-        assert!(timed(&w).await < Duration::from_secs(2));
+        let more = timed(&w).await;
+        eprintln!("the first pass took {took:?}, pass {n} {more:?}");
+        assert!(more < WAITED);
         assert_eq!(seen.sends.load(Ordering::SeqCst), n);
     }
     // a change made meanwhile is still said
-    tokio::time::sleep(Duration::from_secs(1)).await;
-    assert_eq!(seen.presence.load(Ordering::SeqCst), 1, "POSITIVE CONTROL: a report is out");
+    for _ in 0..50 {
+        if seen.presence.load(Ordering::SeqCst) > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let before = seen.presence.load(Ordering::SeqCst);
+    assert!(before > 0, "POSITIVE CONTROL: a report went out");
     w.c.execute("UPDATE ot.agents SET halt = $2 WHERE org_id = $1", &[&w.org, &json!({"by": "fixture"})]).await.unwrap();
     super::pass(&w.engine).await.unwrap();
-    tokio::time::sleep(Duration::from_secs(9)).await;
-    assert_eq!((seen.presence.load(Ordering::SeqCst), seen.most.load(Ordering::SeqCst)), (2, 1));
+    for _ in 0..300 {
+        if seen.presence.load(Ordering::SeqCst) > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(seen.presence.load(Ordering::SeqCst) > before, "the change was never said");
+    assert_eq!(seen.most.load(Ordering::SeqCst), 1, "two reports at once");
     end(&w);
 }
 
@@ -139,7 +163,7 @@ async fn a_silent_hub_the_organization_is_not_on_yet_holds_up_no_mail() {
     write(&w).await;
     let took = timed(&w).await;
     assert_eq!(seen.sends.load(Ordering::SeqCst), 1);
-    assert!(took < Duration::from_secs(2), "the message waited for a hub it doesn't use: {took:?}");
+    assert!(took < WAITED, "the message waited for a hub it doesn't use: {took:?}");
     // once it answers, the organization registers there
     late.silent.store(false, Ordering::SeqCst);
     for _ in 0..160 {
@@ -149,7 +173,6 @@ async fn a_silent_hub_the_organization_is_not_on_yet_holds_up_no_mail() {
         }
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
-    assert!(connected(&w.engine, w.org, "h2"));
-    assert_eq!(late.registers.load(Ordering::SeqCst), 1);
+    assert!(connected(&w.engine, w.org, "h2") && late.registers.load(Ordering::SeqCst) > 0);
     end(&w);
 }

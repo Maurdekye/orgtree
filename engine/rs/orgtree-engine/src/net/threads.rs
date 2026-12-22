@@ -76,6 +76,8 @@ pub(crate) struct State {
     /// org id → what it last reported of its threads: a change redraws the desktop's list and says
     /// `thread.listening.changed` (local side only)
     reported: papaya::HashMap<i64, Arc<Report>>,
+    /// org id → when workers' missed turn ends were last looked for
+    caught_up: papaya::HashMap<i64, Instant>,
     /// (org id, peer, thread, revision) → when a failed/empty picture fetch was last attempted
     picture_tried: papaya::HashMap<(i64, String, String, String), Instant>,
     /// bounded concurrent on-demand thread picture fetches
@@ -89,6 +91,7 @@ impl Default for State {
             lost: Default::default(),
             started: AtomicBool::new(false),
             reported: Default::default(),
+            caught_up: Default::default(),
             picture_tried: Default::default(),
             picture_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         }
@@ -1468,8 +1471,15 @@ pub(super) async fn status(engine: &Engine, p: &Part, any_threads: bool) -> Opti
         engine.net.presence.set_thread_agents(p.org_id, &[]);
         return None;
     }
-    let report = match hub_threads::status_report(engine, p.org_id).await {
-        Ok(r) => r,
+    // a turn's end is written down as it happens; one that was missed is looked for now and then
+    let look = engine.net.threads.caught_up.pin().get(&p.org_id).is_none_or(|at| at.elapsed() >= super::presence::REFRESH);
+    let report = match hub_threads::status_report_with(engine, p.org_id, look).await {
+        Ok(r) => {
+            if look {
+                engine.net.threads.caught_up.pin().insert(p.org_id, Instant::now());
+            }
+            r
+        }
         Err(e) => {
             // the hubs keep the last report (a post without the key leaves it standing)
             tracing::warn!(org = %p.slug, error = %format!("{e:#}"), "could not compute thread activity");
@@ -1529,8 +1539,7 @@ pub(super) async fn pass(engine: &Arc<Engine>) {
             tracing::warn!(org_id = key.0, hub = %key.1, error = %format!("{e:#}"), "a lost hub's thread statuses could not be cleared");
         }
     }
-    // a create-and-bind whose outcome was never recorded: its links stand or go, and its held mail moves on
-    crate::domain::hub_thread_ops::settle_stale(engine).await;
+    // (a create-and-bind whose outcome was never recorded asks its hub: `net::errands`)
     if let Err(e) = hub_threads::sweep_held(engine).await {
         tracing::warn!(error = %format!("{e:#}"), "mail held for a thread could not be released");
     }

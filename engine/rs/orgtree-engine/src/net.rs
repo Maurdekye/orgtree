@@ -256,6 +256,9 @@ pub struct Net {
     #[cfg(debug_assertions)]
     rig_workers: std::sync::atomic::AtomicBool,
     kick: tokio::sync::Notify,
+    errands: Beside,
+    /// presence, and what the org says of its threads
+    telling: Beside,
 }
 
 /// Network mail is paused for this run (a scratch copy holds real
@@ -927,25 +930,75 @@ async fn shutdown_with(engine: &Arc<Engine>, is_offline: bool) {
     let _ = tokio::time::timeout(SHUTDOWN_OFFLINE_TIMEOUT, futures::future::join_all(futs)).await;
 }
 
+/// Work the pass starts beside the mail, one run at a time (`beside`).
+#[derive(Default)]
+struct Beside {
+    running: std::sync::atomic::AtomicBool,
+    again: std::sync::atomic::AtomicBool,
+}
+
+/// Run `work` in a task of its own, so the mail never waits for it. Asked for while a run is on, it runs once more
+/// after that one, never beside it.
+#[nolog]
+fn beside<F: std::future::Future<Output = ()> + Send + 'static>(engine: &Arc<Engine>, which: fn(&Net) -> &Beside, work: fn(Arc<Engine>) -> F) {
+    use std::sync::atomic::Ordering::SeqCst;
+    which(&engine.net).again.store(true, SeqCst);
+    if which(&engine.net).running.swap(true, SeqCst) {
+        return;
+    }
+    /// also when the work panics
+    struct Running(Arc<Engine>, fn(&Net) -> &Beside);
+    impl Drop for Running {
+        #[nolog]
+        fn drop(&mut self) {
+            (self.1)(&self.0.net).running.store(false, SeqCst);
+        }
+    }
+    let running = Running(engine.clone(), which);
+    let engine = engine.clone();
+    tokio::spawn(async move {
+        while which(&engine.net).again.swap(false, SeqCst) {
+            tokio::select! {
+                biased;
+                _ = engine.shutdown.cancelled() => return,
+                _ = work(engine.clone()) => {}
+            }
+        }
+        drop(running);
+        // asked for between the last look and the end of the run: the next pass starts it
+        if which(&engine.net).again.load(SeqCst) {
+            kick(&engine);
+        }
+    });
+}
+
+/// What needs an answer from a hub before the organization can use it, or can wait: registrations, display names,
+/// hubs that refused a token, thread creates without a clear answer. A registration kicks the pass.
+#[logged]
+async fn errands(engine: Arc<Engine>) {
+    recheck_held_hubs(&engine).await;
+    let parts = engine.net.parts.load_full();
+    register_pending(&engine, &parts).await;
+    profile::sync(&engine, &parts).await;
+    crate::domain::hub_thread_ops::settle_stale(&engine).await;
+}
+
+/// The mail and its receipts wait for no hub but their own: whatever else asks a hub goes `beside` them.
 #[logged]
 async fn pass(engine: &Arc<Engine>) -> Result<()> {
     // failover's end, for every org (local org mail too): told once (`orginbox::watch_failover`)
     if let Err(e) = crate::domain::orginbox::watch_failover(engine).await {
         tracing::warn!(error = %format!("{e:#}"), "org mailbox failover check failed");
     }
-    recheck_held_hubs(engine).await;
     // before the first poll and the first message of this run
     payload::routes::recall(engine).await?;
     let parts = participants(engine).await?;
     engine.net.parts.store(Arc::new(parts.clone()));
-    register_pending(engine, &parts).await;
-    profile::sync(engine, &parts).await;
-    let parts = participants(engine).await?;
-    engine.net.parts.store(Arc::new(parts.clone()));
+    beside(engine, |n| &n.errands, errands);
     reconcile_pollers(engine, &parts);
     // hub threads: forget what was heard over lost connections, hand on mail held for a settled create-and-bind
     threads::pass(engine).await;
-    presence::declare(engine, &parts).await;
+    beside(engine, |n| &n.telling, presence::declare);
     // before the mail, so a new thread's first message can already take every hub
     thread_owed::drain(engine, &parts).await;
     drain(engine, &parts).await?;
@@ -1014,6 +1067,7 @@ async fn register_pending(engine: &Arc<Engine>, parts: &[Part]) {
                     clear_token_hold(engine, addr);
                     set_status(engine, p.org_id, hid, true, None);
                     succeeded(engine, addr);
+                    kick(engine);
                 }
                 Ok(r) if r.status().as_u16() == 403 => {
                     let body = r.json::<Value>().await.unwrap_or(Value::Null);

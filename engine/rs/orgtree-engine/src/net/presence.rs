@@ -997,10 +997,12 @@ pub(crate) async fn tell_with(
 
 /// Tell each connected hub of each org whether the org is busy (and, to a
 /// hub that lists `last_active`, whether and when it was last active), when
-/// due.
+/// due. Runs beside the pass, one run at a time (`net::beside`).
 #[logged]
-pub(super) async fn declare(engine: &Engine, parts: &[Part]) {
-    for p in parts {
+pub(super) async fn declare(engine: std::sync::Arc<Engine>) {
+    let engine = &*engine;
+    let parts = engine.net.parts.load_full();
+    for p in parts.iter() {
         let mut hubs: Vec<(&str, &str, bool)> = Vec::new();
         // any hub with `threads`: compute local thread state (canvas dimming + local listening events);
         // hubs with both `threads` and `client_kinds` (Mail hub 2.8.0) receive `thread_active` on the wire
