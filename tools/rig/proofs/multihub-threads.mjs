@@ -10,7 +10,8 @@
 //   2  with either hub stopped, thread messages arrive both ways, once
 //   3  threads made, closed or reopened while a hub is stopped end up the same on it
 //   4  a message written before a close and arriving after it leaves the thread closed
-//   5  threads from when both sides had one hub stay there
+//   5  threads from when both sides had one hub stay there until somebody writes in
+//      them (multihub-old-threads.mjs)
 //   6  C: as today, and no copies on it
 //   --lost  the apps keep a lost hub's devices: no wait after a hub is back, and
 //      a hub removed from the organization is owed nothing

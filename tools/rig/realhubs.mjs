@@ -63,6 +63,13 @@ export class HubWorld {
     return hub
   }
 
+  /** One statement in the hub's own database. */
+  sql(hub, text) {
+    const r = spawnSync(this.bin('psql'), ['-qAt', '-v', 'ON_ERROR_STOP=1', '-d', hub.db, '-c', text], { encoding: 'utf8', windowsHide: true, env: cleanEnv() })
+    if (r.status !== 0) throw new Error(`hub ${hub.name}: ${r.stderr}`)
+    return r.stdout.trim()
+  }
+
   /** Keep `hub` from taking new mail (its other answers go on) until the returned
    * function is called: a send stays on its way, so the hub can be stopped under it. */
   async holdMail(hub) {
@@ -105,7 +112,8 @@ class RealHub {
     const env = cleanEnv()
     for (const k of Object.keys(env)) if (/^HUB_/i.test(k)) delete env[k]
     Object.assign(env, { HUB_DATABASE_URL: this.db, HUB_DATA: path.join(this.dir, 'data'), HUB_BIND: '127.0.0.1', HUB_PORT: String(this.port), HUB_NAME: `Hub ${this.name.toUpperCase()}` })
-    if (this.multihub) env.HUB_MULTIHUB = '1'
+    // both said out loud: without it a hub from 2.12.0-alpha.4 on delivers through several hubs
+    env.HUB_MULTIHUB = this.multihub ? '1' : '0'
     Object.assign(env, this.env)
     this.child = spawn(this.exe, ['serve'], { stdio: ['ignore', log, log], windowsHide: true, env })
     // a start that fails must still let this process end; the exit hook stops the child
