@@ -21,9 +21,19 @@ try {
     }
     if (-not $PgBin) { throw 'Start Orgtree first, then run this again.' }
     if (-not $Copy) {
-        $found = Get-ChildItem -LiteralPath $here -Filter 'mail-hub-schema-*.dump' | Sort-Object Name | Select-Object -Last 1
-        if (-not $found) { throw "There is no saved copy in $here." }
-        $Copy = $found.FullName
+        # The newest copy that the installed mail hub can open: it said which version it understands when it refused.
+        $knows = [int]::MaxValue
+        $log = Join-Path (Split-Path $here -Parent) 'mailhub\hub.log'
+        if (Test-Path -LiteralPath $log) {
+            $said = Get-Content -LiteralPath $log -Tail 400 | Select-String 'newer than this hub understands \((\d+)\)' | Select-Object -Last 1
+            if ($said) { $knows = [int]$said.Matches[0].Groups[1].Value }
+        }
+        $all = @(Get-ChildItem -LiteralPath $here -Filter 'mail-hub-schema-*.dump' | Where-Object { $_.Name -match '^mail-hub-schema-(\d+)-(\d{8}-\d{6})\.dump$' } |
+            ForEach-Object { [pscustomobject]@{ Path = $_.FullName; Schema = [int]$Matches[1]; At = $Matches[2] } })
+        if (-not $all) { throw "There is no saved copy in $here." }
+        $found = $all | Where-Object { $_.Schema -le $knows } | Sort-Object At | Select-Object -Last 1
+        if (-not $found) { throw "No saved copy in $here is old enough for the mail hub of this Orgtree." }
+        $Copy = $found.Path
     }
     if (-not (Test-Path -LiteralPath $Copy)) { throw "$Copy is not there." }
     $hub = 'orgtree_mailhub'
