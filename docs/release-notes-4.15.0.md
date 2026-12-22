@@ -74,3 +74,5 @@ Gemini Helium takes Hydrogen's place at the same seat cost and price. Hydrogen i
   edited follow along.
 - Helium is offered only when your Google login's own model list includes it. If it doesn't, those seats wait until you
   pick another model.
+- If a Google account lists none of the current Gemini models, none are offered for hiring until **Show legacy models**
+  is turned on.
