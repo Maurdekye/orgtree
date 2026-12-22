@@ -6,6 +6,7 @@
 //! Files are uploaded to each chosen hub (`ot.net_leg_files`, by the transfer
 //! worker); a leg is sent once its hub has them all.
 use super::*;
+use orgtree_mailhub_routing::sender::OPEN_LEGS;
 use orgtree_mailhub_routing::wire::{file_name, sha256, Content, FileDigest};
 use payload::routes::Leg;
 
@@ -129,13 +130,14 @@ fn requests(base: &Value, legs: &[&Leg], thread: Option<&str>, refs: &serde_json
                 m["thread_ref"] = json!(refs.get(&l.hub)?.as_str().filter(|r| !r.is_empty())?);
             }
             m["copy"] = json!({"v": 1, "from_owner": l.from_owner, "to_owner": l.to_owner, "conversation": conversation,
-                "content_digest": digest, "generation": "1", "intended_legs": legs.len(), "push_selectors": l.push});
+                "content_digest": digest, "generation": "1", "intended_legs": legs.len().max(OPEN_LEGS), "push_selectors": l.push});
             Some(m)
         })
         .collect()
 }
 
-/// Write the legs of one queued message. False: it goes through one hub.
+/// Write the legs of one queued message, also a single one that another hub may join
+/// (`stand_in`). False: it goes as an ordinary message.
 #[allow(clippy::too_many_arguments)]
 #[nolog]
 pub(super) async fn queue(
@@ -229,8 +231,8 @@ struct Due {
     peer: String,
     thread: Option<String>,
     age_ms: i64,
-    /// the message's other hubs, when this one was down and has not been asked yet
-    others: Option<Vec<String>>,
+    /// the hubs before this one in the plan: they alert the browsers they know
+    before: Vec<String>,
     /// what this hub calls the message's files
     files: Value,
 }
@@ -266,7 +268,7 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         c.query(
             "SELECT l.inbox_id, l.org_id, l.hub, l.instance, l.payload, l.tries, i.peer, i.hub_thread,
                     greatest(0, extract(epoch FROM now() - i.at) * 1000)::bigint,
-                    CASE WHEN l.owed AND l.tries=0 THEN ARRAY(SELECT o.hub FROM ot.net_sent_legs o WHERE o.inbox_id=l.inbox_id AND o.hub<>l.hub) END,
+                    ARRAY(SELECT o.hub FROM ot.net_sent_legs o WHERE o.inbox_id=l.inbox_id AND o.rank<l.rank AND o.state<>'refused' ORDER BY o.rank),
                     COALESCE((SELECT jsonb_agg(f.result_id ORDER BY f.file_no) FROM ot.net_leg_files f WHERE f.inbox_id=l.inbox_id AND f.hub=l.hub), '[]')
                FROM ot.net_sent_legs l JOIN ot.org_inbox i ON i.id=l.inbox_id
               WHERE l.state='queued' AND l.next_at<=now() AND l.org_id=ANY($1)
@@ -283,7 +285,7 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 && !backed_off(engine, &address)
                 && engine.net.tokens.hold_for(&address).is_none();
             let peer = r.get::<_, String>(6).trim_start_matches("@net:").to_string();
-            ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread: r.get(7), age_ms: r.get(8), others: r.get(9), files: r.get(10) })
+            ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread: r.get(7), age_ms: r.get(8), before: r.get(9), files: r.get(10) })
         })
         .collect()
     };
@@ -301,30 +303,87 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             }
         })
         .await;
+    stand_in(engine, parts).await?;
     settle(engine, parts).await
 }
 
-/// The hub was down when the message was written, so which browsers it alerts is settled
-/// now, before it is first asked: those no other hub of the message knows.
+/// A text message no hub has taken, whose hubs gave no clear answer, also goes through
+/// others that reach the contact (multi-hub-v1 section 4, "One hub is enough, and goes
+/// silent"). The silent hub keeps its copy and is asked again. Its first try has 10
+/// seconds (`send`), so the message doesn't wait longer than that for it.
 #[nolog]
-async fn alerts(engine: &Engine, d: &Due, body: &mut Value) -> Result<()> {
-    let Some(others) = &d.others else { return Ok(()) };
-    let others: Vec<&str> = others.iter().map(String::as_str).collect();
-    let owner = |k: &str| d.payload["copy"][k].as_str().unwrap_or_default();
-    let Some(push) = payload::routes::late_push(engine, &d.part, &d.hub, &others, owner("from_owner"), owner("to_owner")) else { return Ok(()) };
-    let push = json!(push);
-    // a later try repeats the same request
-    engine
+async fn stand_in(engine: &Engine, parts: &[Part]) -> Result<()> {
+    let orgs: Vec<i64> = parts.iter().map(|p| p.org_id).collect();
+    let rows = engine
         .db
         .get()
         .await?
-        .execute(
-            "UPDATE ot.net_sent_legs SET payload=jsonb_set(payload,'{copy,push_selectors}',$3) WHERE inbox_id=$1 AND hub=$2 AND state='queued'",
-            &[&d.row, &d.hub, &push],
+        .query(
+            "SELECT i.id, i.org_id, i.peer, i.hub_thread, i.thread_refs, jsonb_agg(jsonb_build_array(l.hub, l.state, l.tries, l.owed) ORDER BY l.rank),
+                    (array_agg(l.payload ORDER BY l.rank))[1]
+               FROM ot.org_inbox i JOIN ot.net_sent_legs l ON l.inbox_id=i.id
+              WHERE i.state='queued' AND i.org_id=ANY($1) AND NOT EXISTS (SELECT 1 FROM ot.net_transfers t WHERE t.inbox_id=i.id)
+              GROUP BY i.id HAVING bool_or(l.state='queued') AND NOT bool_or(l.state='accepted') ORDER BY i.id LIMIT 100",
+            &[&orgs],
         )
         .await?;
-    body["copy"]["push_selectors"] = push;
+    for r in rows {
+        let (row, org): (i64, i64) = (r.get(0), r.get(1));
+        let Some(p) = parts.iter().find(|p| p.org_id == org) else { continue };
+        let peer = r.get::<_, String>(2).trim_start_matches("@net:").to_string();
+        let thread: Option<String> = r.get(3);
+        let refs = r.get::<_, Option<Value>>(4).and_then(|v| v.as_object().cloned()).unwrap_or_default();
+        let legs: Value = r.get(5);
+        let legs = legs.as_array().map(Vec::as_slice).unwrap_or_default();
+        let ways = ways(engine, p, &peer, thread.is_some().then_some(&refs), None, None);
+        // every chosen hub was asked in vain, or can't be asked
+        let silent = |l: &Value| l[1] != "queued" || l[2].as_i64() > Some(0) || !ways.iter().any(|w| w.up && l[0] == w.hub);
+        if !legs.iter().all(silent) {
+            continue;
+        }
+        let tried: Vec<&str> = legs.iter().filter_map(|l| l[0].as_str()).collect();
+        let first: Value = r.get(6);
+        let size = first["body"].as_str().map_or(0, |b| b.len() as u64);
+        let added = payload::routes::stand_in(engine, p, &peer, &ways, size, &tried, first["copy"]["to_owner"].as_str().unwrap_or_default());
+        if added.is_empty() {
+            continue;
+        }
+        if add(engine, org, row, &first, &added, thread.is_some().then_some(&refs)).await? {
+            kick(engine);
+        }
+    }
     Ok(())
+}
+
+/// Add legs in one step with the check that no hub has the message. A hub that accepts
+/// meanwhile waits for the rows locked here, and settling waits for the added legs.
+#[nolog]
+async fn add(engine: &Engine, org: i64, row: i64, first: &Value, legs: &[Leg], refs: Option<&serde_json::Map<String, Value>>) -> Result<bool> {
+    let mut c = engine.db.get().await?;
+    let tx = c.transaction().await?;
+    let held = tx.query("SELECT state, rank FROM ot.net_sent_legs WHERE inbox_id=$1 ORDER BY rank FOR UPDATE", &[&row]).await?;
+    let waiting = tx.query_opt("SELECT 1 FROM ot.org_inbox WHERE id=$1 AND state='queued'", &[&row]).await?.is_some();
+    if !waiting || held.iter().any(|h| h.get::<_, &str>(0) == "accepted") {
+        return Ok(false);
+    }
+    let count = held.len() + legs.len();
+    let next = held.iter().map(|h| h.get::<_, i32>(1)).max().unwrap_or(-1) + 1;
+    for (i, leg) in legs.iter().enumerate() {
+        let mut body = first.clone();
+        body["copy"]["intended_legs"] = json!(count);
+        body["copy"]["push_selectors"] = json!(leg.push);
+        if let Some(refs) = refs {
+            let Some(id) = refs.get(&leg.hub).and_then(Value::as_str).filter(|r| !r.is_empty()) else { return Ok(false) };
+            body["thread_ref"] = json!(id);
+        }
+        tx.execute(
+            "INSERT INTO ot.net_sent_legs (inbox_id,org_id,hub,instance,rank,payload,owed) VALUES ($1,$2,$3,$4,$5,$6,$7)",
+            &[&row, &org, &leg.hub, &leg.instance, &(next + i as i32), &body, &leg.owed],
+        )
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(true)
 }
 
 #[nolog]
@@ -338,15 +397,22 @@ async fn send(engine: &Arc<Engine>, d: &Due) -> Outcome {
     // said anew at each attempt: a copy written before the thread was closed doesn't reopen it
     let mut body = d.payload.clone();
     body["copy"]["age_ms"] = json!(d.age_ms);
-    if let Err(e) = alerts(engine, d, &mut body).await {
-        return Outcome::Later(crate::util::gist(&format!("{e:#}"), 200));
+    // these too, for the browsers no earlier hub of the message knows: what a hub says of them
+    // lasts minutes, and it reads them only when it takes the message
+    let owner = |k: &str| d.payload["copy"][k].as_str().unwrap_or_default();
+    let before: Vec<&str> = d.before.iter().map(String::as_str).collect();
+    if let Some(push) = payload::routes::late_push(engine, &d.part, &d.hub, &before, owner("from_owner"), owner("to_owner")) {
+        body["copy"]["push_selectors"] = json!(push);
     }
     body["attachments"] = d.files.clone();
     let url = if d.thread.is_some() { "threads/send" } else { "send" };
+    // a hub that says nothing holds up a text for 10 seconds, then others are asked as well (`stand_in`).
+    // Later tries have the time a slow connection may need
+    let patience = if d.tries == 0 && d.files.as_array().is_none_or(Vec::is_empty) { 10 } else { 30 };
     let res = request(
         engine,
         &[d.part.org_id],
-        HTTP.post(format!("{}/api/{url}", d.address)).timeout(Duration::from_secs(30)).header("X-Org-Auth", d.part.auth()).json(&body),
+        HTTP.post(format!("{}/api/{url}", d.address)).timeout(Duration::from_secs(patience)).header("X-Org-Auth", d.part.auth()).json(&body),
     )
     .await;
     let resp = match res {

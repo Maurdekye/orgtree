@@ -129,8 +129,10 @@ pub(in crate::net) enum Choice {
     /// no hub can take it, or one is just back and not known yet. Sent now, it could go
     /// through that hub alone and miss the devices of the others
     Wait,
-    /// one hub reaches everyone who can be reached, or as many as one message may
-    One(String),
+    /// one hub reaches everyone who can be reached, or as many as one message may. With a
+    /// leg, another hub could take over should this one go silent (`stand_in`): the message
+    /// goes as that copy, with `sender::OPEN_LEGS`
+    One(String, Option<Leg>),
     /// several, in rank order, those that are down last
     Several(Vec<Leg>),
 }
@@ -148,19 +150,34 @@ pub(in crate::net) struct Leg {
     pub reaches: usize,
 }
 
-/// Choose from the hubs this message may take. `size` is its text and files together.
-/// Several hubs are chosen only when each has a session, all name the same recipient,
-/// everyone there shows a message once, and each browser is given to one of them.
+/// What one hub is to this message.
+struct Hub<'a> {
+    way: &'a Way,
+    session: Option<Arc<Session>>,
+    usable: bool,
+    /// the contact's owner there
+    owner: Option<String>,
+}
+
 #[nolog]
-pub(in crate::net) fn choose(e: &Engine, p: &Part, peer: &str, ways: &[Way], size: u64) -> Choice {
-    struct Hub<'a> {
-        way: &'a Way,
-        session: Option<Arc<Session>>,
-        usable: bool,
-        owner: Option<String>,
+impl Hub<'_> {
+    fn way(&self) -> sender::Way<'_> {
+        sender::Way {
+            hub: &self.way.hub,
+            endpoint: &self.way.address,
+            usable: self.usable,
+            quoted: self.way.quoted,
+            recent: self.way.recent,
+            to_owner: self.owner.as_deref(),
+            limit: Some(self.session.as_ref().map_or(u64::MAX, |s| s.limit)),
+        }
     }
+}
+
+/// Each hub once, those that are up first. True: one is away, or just back and not known yet.
+#[nolog]
+fn hubs<'a>(e: &Engine, book: &mut Book, p: &Part, peer: &str, ways: &'a [Way]) -> (Vec<Hub<'a>>, bool) {
     let mut wait = false;
-    let mut book = book(e);
     let mut taken = HashSet::new();
     let mut hubs: Vec<Hub<'_>> = Vec::new();
     for up in [true, false] {
@@ -190,7 +207,7 @@ pub(in crate::net) fn choose(e: &Engine, p: &Part, peer: &str, ways: &[Way], siz
             }
             let owner = match &session {
                 None => None,
-                Some(_) => match e.net.rosters.pin().get(&w.address).and_then(|r| envelope::owner(r, peer).ok().map(str::to_owned)) {
+                Some(_) => match owner_at(e, &w.address, peer) {
                     Some(owner) => Some(owner),
                     None => continue,
                 },
@@ -198,38 +215,50 @@ pub(in crate::net) fn choose(e: &Engine, p: &Part, peer: &str, ways: &[Way], siz
             hubs.push(Hub { way: w, usable: live.is_some() || session.is_none(), session, owner });
         }
     }
-    let list: Vec<_> = hubs
-        .iter()
-        .map(|h| sender::Way {
-            hub: &h.way.hub,
-            endpoint: &h.way.address,
-            usable: h.usable,
-            quoted: h.way.quoted,
-            recent: h.way.recent,
-            to_owner: h.owner.as_deref(),
-            limit: Some(h.session.as_ref().map_or(u64::MAX, |s| s.limit)),
-        })
-        .collect();
+    (hubs, wait)
+}
+
+#[nolog]
+fn leg(hubs: &[Hub<'_>], l: sender::Leg) -> Option<Leg> {
+    let instance = hubs.iter().find(|h| h.way.hub == l.hub)?.session.as_ref()?.keys.instance;
+    Some(Leg { hub: l.hub, address: l.endpoint, instance, push: l.push, from_owner: l.from_owner, to_owner: l.to_owner, owed: l.owed, reaches: l.reaches })
+}
+
+/// Choose from the hubs this message may take. `size` is its text and files together.
+/// Several hubs are chosen only when each has a session, all name the same recipient,
+/// everyone there shows a message once, and each browser is given to one of them.
+#[nolog]
+pub(in crate::net) fn choose(e: &Engine, p: &Part, peer: &str, ways: &[Way], size: u64) -> Choice {
+    let mut book = book(e);
+    let (hubs, wait) = hubs(e, &mut book, p, peer, ways);
     // with one hub there is nothing to choose, and it is sent as ever
     if wait && hubs.len() > 1 && !hubs.iter().any(|h| h.usable) {
         return Choice::Wait;
     }
+    let list: Vec<_> = hubs.iter().map(Hub::way).collect();
     let Some(book) = book.orgs.get(&p.org_id) else { return Choice::AsBefore };
     match book.choose(&list, size, None, &receiver::owner(p), day_of(e, p), now_ms()) {
         sender::Choice::Usual => Choice::AsBefore,
-        sender::Choice::One { hub, .. } => Choice::One(hub),
-        sender::Choice::Several { legs, .. } => Choice::Several(
-            legs.into_iter()
-                .filter_map(|l| {
-                    let instance = hubs.iter().find(|h| h.way.hub == l.hub)?.session.as_ref()?.keys.instance;
-                    Some(Leg { hub: l.hub, address: l.endpoint, instance, push: l.push, from_owner: l.from_owner, to_owner: l.to_owner, owed: l.owed, reaches: l.reaches })
-                })
-                .collect(),
-        ),
+        sender::Choice::One { hub, open, .. } => Choice::One(hub, open.and_then(|l| leg(&hubs, l))),
+        sender::Choice::Several { legs, .. } => Choice::Several(legs.into_iter().filter_map(|l| leg(&hubs, l)).collect()),
     }
 }
 
-/// The browsers a copy owed to `hub` alerts, now that the hub is back. None: not known.
+/// The hubs to add to a message whose hubs, `tried`, gave no clear answer. Empty: it waits.
+#[nolog]
+pub(in crate::net) fn stand_in(e: &Engine, p: &Part, peer: &str, ways: &[Way], size: u64, tried: &[&str], to_owner: &str) -> Vec<Leg> {
+    let mut book = book(e);
+    let (hubs, _) = hubs(e, &mut book, p, peer, ways);
+    let list: Vec<_> = hubs.iter().map(Hub::way).collect();
+    let Some(book) = book.orgs.get(&p.org_id) else { return Vec::new() };
+    book.stand_in(&list, size, tried, None, &receiver::owner(p), to_owner, day_of(e, p), now_ms())
+        .into_iter()
+        .filter_map(|l| leg(&hubs, l))
+        .collect()
+}
+
+/// The browsers a copy through `hub` alerts, worked out at each attempt: what a hub says of
+/// them lasts minutes. `others`: the hubs before it in the plan. None: not known.
 #[nolog]
 pub(in crate::net) fn late_push(e: &Engine, p: &Part, hub: &str, others: &[&str], from_owner: &str, to_owner: &str) -> Option<Selectors> {
     book(e).orgs.get(&p.org_id)?.late_push(hub, others, from_owner, to_owner, day_of(e, p), now_ms())

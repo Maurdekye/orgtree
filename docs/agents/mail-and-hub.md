@@ -87,6 +87,16 @@ exactly as before.
   Hubchat's. In memory only: after a restart of the app, a hub that is down has no
   known devices until it is back. [decided: @coordinator-opus 2026-12-22
   mf71c73b42e98, mfcdee94036de]
+- **A hub that goes silent** (`legs::stand_in`). When one hub is enough but
+  another could take over, a text goes as a copy whose plan has room for one
+  more hub. If its hub gives no clear answer within 10 seconds, or is gone, the
+  message also goes through the smallest set of others that reaches the contact.
+  The silent hub is asked again. Hubs are added only while no hub has the message,
+  and it is settled only while no leg is open: one transaction on the rows of
+  `ot.net_sent_legs`. Which browsers a hub alerts is worked out at every try. A
+  message with files, or one an old app could show twice, waits for its hub.
+  [decided: @coordinator-opus 2026-12-22, docket
+  multi-hub-a-message-waits-when-its-only-chosen-h]
 - **Threads** made here are put on every shared multi-hub hub, and a close or
   reopen is repeated on a hub that was down (`net/thread_owed.rs`, migration
   0112; [hub-threads.md](../rust-engine/hub-threads.md) section 17).

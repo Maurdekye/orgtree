@@ -1586,20 +1586,7 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         let atts = r.get::<_, Value>(5).as_array().cloned().unwrap_or_default();
         // a file that is only on a hub stays with that hub
         if pinned.is_none() && !r.get::<_, bool>("tried_copies") && atts.iter().all(|a| a["hub_id"].is_null()) {
-            let ways: Vec<payload::routes::Way> = p
-                .hubs
-                .iter()
-                // a hub that is down is owed a copy when only it reached one of the contact's devices
-                .filter(|(id, addr)| (thread.is_none() || refs.contains_key(id)) && threads::lists(engine, addr, &peer))
-                .map(|(id, addr)| payload::routes::Way {
-                    hub: id.clone(),
-                    address: addr.clone(),
-                    away: engine.net.status.pin().get(&(org_id, id.clone())).is_some_and(|s| !s.connected && s.error.as_deref().is_none_or(|e| !e.starts_with("HTTP"))),
-                    up: p.registered.contains(id) && connected(engine, org_id, id) && !backed_off(engine, addr) && engine.net.tokens.hold_for(addr).is_none(),
-                    quoted: reply_hub.as_ref() == Some(id),
-                    recent: last_in_hub.as_ref().or(main_hub.as_ref()) == Some(id),
-                })
-                .collect();
+            let ways = ways(engine, p, &peer, thread.is_some().then_some(&refs), reply_hub.as_deref(), last_in_hub.as_deref().or(main_hub.as_deref()));
             let base = outgoing_payload(&r, &net_id, &p.net_slug, Vec::new(), None)?;
             let size = base["body"].as_str().map_or(0, |b| b.len() as u64) + atts.iter().filter(|a| a["transfer_removed"] != true).filter_map(|a| a["bytes"].as_u64()).sum::<u64>();
             match payload::routes::choose(engine, p, &peer, &ways, size) {
@@ -1610,7 +1597,13 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                     }
                     continue;
                 }
-                payload::routes::Choice::One(hub) => only = Some(hub),
+                // another hub could take over if this one goes silent. A message with files waits for its hub
+                payload::routes::Choice::One(_, Some(leg)) if atts.is_empty() => {
+                    if legs::queue(engine, org_id, row_id, &base, &[leg], thread.as_deref(), &refs, &[]).await? {
+                        continue;
+                    }
+                }
+                payload::routes::Choice::One(hub, _) => only = Some(hub),
                 payload::routes::Choice::Several(chosen) => match legs::files(engine, row_id, atts.len()).await? {
                     legs::Files::Wait => continue,
                     legs::Files::Held(why) => {
@@ -1755,6 +1748,24 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The hubs a message to `peer` could take now, or could be owed to. `refs`: only those that hold its thread.
+#[nolog]
+fn ways(engine: &Engine, p: &Part, peer: &str, refs: Option<&serde_json::Map<String, Value>>, quoted: Option<&str>, recent: Option<&str>) -> Vec<payload::routes::Way> {
+    p.hubs
+        .iter()
+        // a hub that is down is owed a copy when only it reached one of the contact's devices
+        .filter(|(id, addr)| refs.is_none_or(|r| r.contains_key(id)) && threads::lists(engine, addr, peer))
+        .map(|(id, addr)| payload::routes::Way {
+            hub: id.clone(),
+            address: addr.clone(),
+            away: engine.net.status.pin().get(&(p.org_id, id.clone())).is_some_and(|s| !s.connected && s.error.as_deref().is_none_or(|e| !e.starts_with("HTTP"))),
+            up: p.registered.contains(id) && connected(engine, p.org_id, id) && !backed_off(engine, addr) && engine.net.tokens.hold_for(addr).is_none(),
+            quoted: quoted == Some(id.as_str()),
+            recent: recent == Some(id.as_str()),
+        })
+        .collect()
 }
 
 /// A mail hub took a queued message: the row is sent, and what it moves on screen and at the hubs follows.

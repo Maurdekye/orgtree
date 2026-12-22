@@ -13,7 +13,7 @@ const UUIDS: [&str; 2] = ["95ab826a-1406-46a2-b5be-dfb138ae3d98", "2a7169e3-4577
 struct Hub {
     addr: String,
     seen: Arc<StdMutex<Vec<(String, Value)>>>,
-    /// what the next sends answer; 200 when empty
+    /// what the next sends answer; 200 when empty, 0: nothing at all
     codes: Arc<StdMutex<Vec<u16>>>,
     /// the same for uploads
     uploads: Arc<StdMutex<Vec<u16>>>,
@@ -44,9 +44,15 @@ async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::ht
     }
     let body: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
     seen.lock().unwrap().push((uri.path().to_string(), body.clone()));
-    let mut left = codes.lock().unwrap();
-    let code = if uri.path() == "/api/send" && !left.is_empty() { left.remove(0) } else { 200 };
-    drop(left);
+    let code = {
+        let mut left = codes.lock().unwrap();
+        if uri.path() == "/api/send" && !left.is_empty() { left.remove(0) } else { 200 }
+    };
+    if code == 0 {
+        // it has the message, and says nothing
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        return StatusCode::OK.into_response();
+    }
     let mut out = json!({"id": body["id"], "received_at": "2026-12-22T00:00:00.000Z", "detail": "said no"});
     if body.get("copy").is_some() {
         out["route_facts"] = json!({"generation": "1", "settled": false, "facts": [{"hub_id": id, "id": body["id"]}]});
@@ -215,6 +221,16 @@ async fn a_message_takes_the_fewest_hubs_that_reach_every_device() {
     let row = write(&w, "one").await;
     pass(&w).await;
     assert_eq!((h[0].sends().len(), h[1].sends().len()), (0, 1));
+    // the first hub could take over for one of the devices, so the plan has room for it
+    assert_eq!(h[1].sends()[0]["copy"]["intended_legs"], 2);
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h2".into()), vec![leg("h2", "accepted")]));
+    let told = h[1].settled(h[1].sends()[0]["id"].as_str().unwrap());
+    assert_eq!((told.len(), told[0]["facts"].as_array().unwrap().len()), (1, 1), "settled with the one that has it");
+    // no other hub reaches them: an ordinary message
+    h.iter().for_each(Hub::clear);
+    reach(&w, [&[], &[1, 2]], [false, false]);
+    let row = write(&w, "only one").await;
+    pass(&w).await;
     assert!(h[1].sends()[0].get("copy").is_none());
     assert_eq!(state(&w, row).await, ("sent".into(), Some("h2".into()), vec![]));
     // a device that may show a message twice is on both: never two copies
@@ -313,7 +329,7 @@ async fn a_hub_that_is_down_gets_the_copy_for_its_device_when_it_is_back() {
     let row = write(&w, "reached here").await;
     pass(&w).await;
     assert_eq!((h[0].sends().len(), h[1].sends().len()), (1, 0));
-    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![]));
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted")]));
     // the hub is removed while it is owed a copy: nothing waits for it any more
     comes_back(&w, 1).await;
     reach(&w, [&[1], &[2]], [false, false]);
@@ -352,6 +368,94 @@ async fn after_an_outage_of_our_own_nothing_leaves_before_the_first_hub_is_known
     pass(&w).await;
     assert_eq!(state(&w, row).await.0, "sent");
     assert!(h[0].sends()[1].get("copy").is_none());
+}
+
+// ---------------------------------------------------------------- a hub that goes silent
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_text_whose_only_hub_goes_silent_also_goes_through_another() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[1]], [false, false]);
+    // the hub takes it and never answers
+    *h[0].codes.lock().unwrap() = vec![0];
+    let row = write(&w, "silent").await;
+    let at = std::time::Instant::now();
+    pass(&w).await;
+    assert!((9..20).contains(&at.elapsed().as_secs()), "it was given 10 seconds: {:?}", at.elapsed());
+    assert_eq!(state(&w, row).await, ("queued".into(), None, vec![leg("h1", "queued"), leg("h2", "queued")]));
+    pass(&w).await;
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h2".into()), vec![leg("h1", "queued"), leg("h2", "accepted")]));
+    let (a, b) = (h[0].sends(), h[1].sends());
+    assert_eq!((a.len(), b.len()), (1, 1));
+    assert_eq!((&a[0]["id"], &a[0]["copy"]["content_digest"], &a[0]["copy"]["generation"]), (&b[0]["id"], &b[0]["copy"]["content_digest"], &b[0]["copy"]["generation"]));
+    assert_eq!((&a[0]["copy"]["intended_legs"], &b[0]["copy"]["intended_legs"]), (&json!(2), &json!(2)));
+    // the browser both know stays with the first
+    assert_eq!((&a[0]["copy"]["push_selectors"]["to"], &b[0]["copy"]["push_selectors"]["to"]), (&json!([alias(110)]), &json!([])));
+    let id = a[0]["id"].as_str().unwrap();
+    assert!(h[1].settled(id).is_empty(), "nothing is closed while the silent hub is open");
+    // the silent hub is asked again with the same request, and then both know the whole list
+    w.c.execute("UPDATE ot.net_sent_legs SET next_at=now()", &[]).await.unwrap();
+    w.engine.net.backoff.pin().clear();
+    pass(&w).await;
+    let mut again = h[0].sends();
+    assert_eq!(again.len(), 2);
+    for m in &mut again {
+        m["copy"].as_object_mut().unwrap().remove("age_ms");
+    }
+    assert_eq!(again[0], again[1]);
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    for hub in &h {
+        assert_eq!(hub.settled(id).iter().map(|s| s["facts"].as_array().unwrap().len()).collect::<Vec<_>>(), [2]);
+    }
+    // settled: no hub is added any more
+    pass(&w).await;
+    assert_eq!((h[0].sends().len(), h[1].sends().len()), (2, 1));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_text_moves_on_when_its_hub_is_gone_and_waits_where_somebody_could_see_it_twice() {
+    let (mut w, h) = two().await;
+    reach(&w, [&[1], &[1]], [false, false]);
+    let parts = vec![w.part.clone()];
+    // planned through the first hub, which is gone before it is asked
+    let row = write(&w, "gone").await;
+    drain(&w.engine, &parts).await.unwrap();
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "queued")]);
+    goes_down(&w, 0);
+    pass(&w).await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h2".into()), vec![leg("h1", "queued"), leg("h2", "accepted")]));
+    assert!(h[0].sends().is_empty());
+    comes_back(&w, 0).await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    // an error is no answer either
+    h.iter().for_each(Hub::clear);
+    reach(&w, [&[1], &[1]], [false, false]);
+    *h[0].codes.lock().unwrap() = vec![503];
+    let row = write(&w, "error").await;
+    pass(&w).await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.1.as_deref(), Some("h2"));
+    // a message with a file waits for its hub
+    h.iter().for_each(Hub::clear);
+    reach(&w, [&[1], &[1]], [false, false]);
+    let row = write_files(&mut w, "file", &[("a.txt", 3)]).await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![], "one hub, as an ordinary message");
+    // old apps on both hubs: it was never a copy, and waits for its hub
+    w.c.execute("DELETE FROM ot.org_inbox", &[]).await.unwrap();
+    reach(&w, [&[1], &[1]], [true, true]);
+    *h[0].codes.lock().unwrap() = vec![503, 503];
+    let row = write(&w, "old apps").await;
+    pass(&w).await;
+    pass(&w).await;
+    assert_eq!((state(&w, row).await.0.as_str(), h[1].sends().len()), ("queued", 0));
+    assert!(h[0].sends().iter().all(|m| m.get("copy").is_none()));
 }
 
 // ---------------------------------------------------------------- files
