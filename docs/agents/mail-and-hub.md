@@ -30,9 +30,10 @@ reported third-party route alone never establishes local custody.
   in-memory cache to decide a read, and `cancel_seen_routes` is only for the
   offline fixtures.
 - Claim eligible holders concurrently under the existing three-second limit,
-  outside the transaction. If one of them says the message was taken back, the
-  agent doesn't get it, whatever another one says. Without cancellation retain
-  the normal availability rule.
+  outside the transaction. If one of them records the read, the message is read
+  and stays, though another says it was taken back. If none does and one says
+  so, the agent doesn't get it. Without cancellation retain the normal
+  availability rule.
   Sender settlement and recovery of additional holders remain future work.
 - `net/receiver_tests.rs` pins the two canonical vectors from Mail hub
   `08f855aa4760e92146f896c23ac043f791f36d01:docs/routing-wire-v1.json`.
@@ -139,8 +140,10 @@ sends and receives exactly as before.
   acknowledged and dropped, also after a restart, also when the unsend was heard
   before any copy, and also as an ordinary message. A message an agent has read
   stays, and a hub whose copy comes later is told that it was read, so the
-  sender's app can say "Already read". If a hub's own message under that ID is a
-  different one (`ot.net_receive_conflicts`), its unsend changes nothing. An
+  sender's app can say "Already read". Ordinary copies go too, also those of
+  another hub. If a hub's own message under that ID is a different one, verified
+  or ordinary from another sender (`ot.net_receive_conflicts`), its unsend
+  changes nothing. An
   unsend isn't signed by the sender: whoever runs one of the hubs could remove
   unread messages that other hubs carry too. The user was told and chose this.
   Known limit: if Orgtree reaches only the hub that hasn't heard of the unsend,

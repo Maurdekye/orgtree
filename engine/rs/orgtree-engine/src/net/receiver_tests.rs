@@ -1325,25 +1325,31 @@ async fn a_message_already_read_stays_and_a_later_hub_is_told_it_was_read() {
     assert_eq!((count(&w, "read").await, sent(&h[1], "read", "read")), ((1, 1), 1));
 }
 
+/// The two hubs disagree while the agent opens it: read anywhere means read, and it stays (USER 2026-12-23 m8adb7aaa0ad0).
 #[tokio::test]
 #[ignore = "requires an isolated orginbox_queue_fixture database"]
 #[nolog]
-async fn an_agent_is_not_given_a_message_when_one_of_two_hubs_says_unsent() {
+async fn a_message_one_hub_recorded_as_read_stays_though_the_other_says_unsent() {
     let (w, h, poll) = signed_pair().await;
-    for mid in ["asked", "control"] {
-        for hub in &h {
-            assert_eq!(sender_send(&hub.addr, json!({"id": mid, "to": RECIPIENT_SLUG, "body": "x"})).await.0, 200);
+    for mid in ["accepted", "refused"] {
+        for (i, hub) in h.iter().enumerate() {
+            // the first hub doesn't know the second message
+            if i == 1 || mid == "accepted" {
+                assert_eq!(sender_send(&hub.addr, json!({"id": mid, "to": RECIPIENT_SLUG, "body": "x"})).await.0, 200);
+            }
         }
         arrives(&w, &h[0], &poll, mid).await;
         receive_file(&w, &poll, 1, mid, b"abc").await;
+        // the news of it has not come yet
+        assert_eq!(sender_cancel(&h[1].addr, mid).await.0, 200);
     }
-    // the news of it has not come yet
-    assert_eq!(sender_cancel(&h[1].addr, "asked").await.0, 200);
-    let batch = claim(&w, "asked").await;
-    assert_eq!((batch.approved_ids.len(), batch.cancelled_ids.len()), (0, 1));
-    assert_eq!(left(&w, "asked").await, (0, 0, 0, 0));
-    // POSITIVE CONTROL
-    assert_eq!(claim(&w, "control").await.approved_ids.len(), 1);
+    let batch = claim(&w, "accepted").await;
+    assert_eq!((batch.approved_ids.len(), batch.cancelled_ids.len()), (1, 0));
+    assert_eq!(left(&w, "accepted").await, (1, 1, 0, 1));
+    assert_eq!((sent(&h[0], "accepted", "read"), sender_cancel(&h[0].addr, "accepted").await.0), (1, 409));
+    let batch = claim(&w, "refused").await;
+    assert_eq!((batch.approved_ids.len(), batch.cancelled_ids.len()), (0, 1), "nobody recorded a read");
+    assert_eq!(left(&w, "refused").await, (0, 0, 0, 0));
 }
 
 /// Somebody else's message under the same ID isn't a copy, so its sender can't take ours back.
@@ -1375,10 +1381,83 @@ async fn the_update_removes_what_waited_for_a_second_hub() {
         receive_file(&w, &poll, i, "download", b"abc").await;
     }
     w.c.execute("UPDATE ot.net_received_holders SET cancelled=true WHERE hub='h1' AND net_id<>'wanted'", &[]).await.unwrap();
+    // unsends 4.15 had heard before any copy from that hub; one of these messages has been read
+    let mine = receiver::owner(&w.part);
+    let list: Vec<String> = ["early", "was-read"].iter().map(|m| format!("{}:{}:{mine}:{m}", UUIDS[0], UUIDS[0])).collect();
+    w.c.execute("UPDATE ot.orgs SET net=jsonb_set(net,'{cancel_seen_verified}',$2) WHERE id=$1", &[&w.org, &json!({"h1": list})]).await.unwrap();
     let sql = include_str!("../../migrations/0118_net_unsent.sql");
-    w.c.batch_execute(&sql[sql.find("-- it replaces").unwrap()..]).await.unwrap();
+    w.c.batch_execute(&format!("BEGIN; {} COMMIT", &sql[sql.find("-- it replaces").unwrap()..])).await.unwrap();
     assert_eq!((left(&w, "waits").await, left(&w, "download").await), ((0, 0, 0, 0), (0, 0, 0, 0)));
     assert_eq!((left(&w, "was-read").await, left(&w, "wanted").await), ((1, 1, 0, 1), (1, 1, 0, 2)));
-    assert_eq!(receive_file(&w, &poll, 1, "waits", b"abc").await.as_deref(), Some("waits"));
-    assert_eq!(left(&w, "waits").await, (0, 0, 0, 0));
+    for mid in ["waits", "early"] {
+        assert_eq!(receive_file(&w, &poll, 1, mid, b"abc").await.as_deref(), Some(mid));
+        assert_eq!(left(&w, mid).await, (0, 0, 0, 0), "{mid}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_unsend_of_somebody_elses_ordinary_message_under_the_same_id_changes_nothing() {
+    let (w, h, poll) = signed_pair().await;
+    for mid in ["after-ours", "before-ours", "own"] {
+        h[1].state.lock().unwrap().attachments.insert(file_id(mid, 1), b"abc".to_vec());
+        let mut ordinary = message(mid);
+        if mid != "own" {
+            ordinary["from"] = json!("mallory.fake");
+        }
+        if mid == "before-ours" {
+            super::deliver_inbound(&w.engine, &w.part, "h1", &h[0].addr, &ordinary).await.unwrap();
+        }
+        receive_file(&w, &poll, 1, mid, b"abc").await;
+        download(&w).await;
+        if mid != "before-ours" {
+            super::deliver_inbound(&w.engine, &w.part, "h1", &h[0].addr, &ordinary).await.unwrap();
+        }
+        assert_eq!(count(&w, mid).await, (1, 1));
+    }
+    cancel_news(&w, &cancel_request(&w).await, &["after-ours", "before-ours", "own"]).await;
+    assert_eq!((left(&w, "after-ours").await, left(&w, "before-ours").await), ((1, 1, 0, 1), (1, 1, 0, 1)));
+    // POSITIVE CONTROL: the same sender's message is the same message
+    assert_eq!(left(&w, "own").await, (0, 0, 0, 0));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_unsend_also_removes_an_ordinary_copy_from_the_other_hub() {
+    let (w, h, _poll) = signed_pair().await;
+    super::deliver_inbound(&w.engine, &w.part, "h2", &h[1].addr, &message("here")).await.unwrap();
+    let mut file = message("loading");
+    file["attachments"] = json!([{"id": file_id("loading", 1), "name": "one.txt", "bytes": 3, "sha256": sha(b"abc")}]);
+    super::deliver_inbound(&w.engine, &w.part, "h2", &h[1].addr, &file).await.unwrap();
+    assert_eq!((left(&w, "here").await, left(&w, "loading").await), ((1, 1, 0, 0), (0, 0, 1, 0)));
+    cancel_news(&w, &cancel_request(&w).await, &["here", "loading"]).await;
+    assert_eq!((left(&w, "here").await, left(&w, "loading").await), ((0, 0, 0, 0), (0, 0, 0, 0)));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_impossible_id_in_the_news_does_not_hold_up_the_next_unsend() {
+    let (w, h, poll) = signed_pair().await;
+    arrives(&w, &h[0], &poll, "next").await;
+    let long: String = (0..200).map(|i| sha(&[i as u8])).collect();
+    cancel_news(&w, &cancel_request(&w).await, &[&long, "next"]).await;
+    assert_eq!((count(&w, "next").await, cancel_page(&w).await.1.as_str()), ((0, 0), "7"));
+}
+
+/// The hub was removed from the organization and added again: a new entry for the same hub.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_unsend_from_a_hub_that_was_added_again_counts() {
+    let (w, h, poll) = signed_pair().await;
+    arrives(&w, &h[0], &poll, "again").await;
+    w.c.batch_execute("UPDATE ot.net_received_holders SET hub='was'; UPDATE ot.net_received SET anchor='was';
+        UPDATE ot.org_inbox SET hub='was'; UPDATE ot.mail SET net_hub='was'").await.unwrap();
+    assert_eq!(receive_file(&w, &poll, 0, "again", b"abc").await.as_deref(), Some("again"));
+    assert_eq!(left(&w, "again").await, (1, 1, 0, 1));
+    cancel_news(&w, &cancel_request(&w).await, &["again"]).await;
+    assert_eq!(left(&w, "again").await, (0, 0, 0, 0));
 }

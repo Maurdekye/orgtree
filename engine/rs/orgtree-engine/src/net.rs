@@ -1483,6 +1483,12 @@ async fn deliver_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &st
             .is_some()
     };
     if seen {
+        // under the ID of somebody else's verified message: that its hub can take back says nothing about that one
+        engine.db.get().await?.execute(
+            "INSERT INTO ot.net_receive_conflicts(org_id,net_id,hub) SELECT org_id,net_id,$3 FROM ot.net_received
+              WHERE org_id=$1 AND net_id=$2 AND sender IS DISTINCT FROM $4 ON CONFLICT DO NOTHING",
+            &[&p.org_id, &mid, &hub_id, &m["from"].as_str()],
+        ).await?;
         return Ok(Some(mid.to_string()));
     }
     // lockdown (review B2): before staging, downloads, phone setup or any wake

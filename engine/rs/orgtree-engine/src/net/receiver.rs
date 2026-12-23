@@ -21,6 +21,12 @@ pub(super) struct Verified<'a> {
     pub accepted_at: chrono::DateTime<chrono::Utc>,
 }
 
+/// An ID a verified copy can have.
+#[nolog]
+fn valid_id(s: &str) -> bool {
+    !s.is_empty() && s.len() <= 128 && !matches!(s, "." | "..") && s.bytes().all(|b| b.is_ascii_alphanumeric() || b".-_~".contains(&b))
+}
+
 #[nolog]
 pub(super) fn owner(p: &Part) -> String {
     let fp = hex::encode(Sha256::digest(p.secret.as_bytes()));
@@ -74,13 +80,7 @@ pub(super) async fn accept_inner(
     let org = p.org_id;
     let mid = m["id"]
         .as_str()
-        .filter(|s| {
-            !s.is_empty()
-                && s.len() <= 128
-                && !matches!(*s, "." | "..")
-                && s.bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b".-_~".contains(&b))
-        })
+        .filter(|s| valid_id(s))
         .ok_or_else(|| anyhow::anyhow!("missing message ID"))?;
     let from = m["from"]
         .as_str()
@@ -187,6 +187,13 @@ pub(super) async fn accept_inner(
         if arriving {
             return Ok(None);
         }
+        // somebody else's: that its hub can take back says nothing about this one
+        tx.execute(
+            "INSERT INTO ot.net_receive_conflicts(org_id,net_id,hub) SELECT org_id,net_id,hub FROM ot.org_inbox
+              WHERE org_id=$1 AND dir='in' AND net_id=$2 AND peer<>$3 AND hub IS NOT NULL ON CONFLICT DO NOTHING",
+            &[&org, &mid, &format!("@net:{from}")],
+        )
+        .await?;
         tx.execute("UPDATE ot.org_inbox SET net_id=NULL WHERE org_id=$1 AND dir='in' AND net_id=$2", &[&org, &mid]).await?;
         // no read claim, receipt or cancellation of the real message reaches it
         tx.execute("UPDATE ot.mail SET net_id=NULL, net_hub=NULL WHERE org_id=$1 AND net_id=$2 AND net_hub IS NOT NULL", &[&org, &mid]).await?;
@@ -523,10 +530,11 @@ pub(crate) async fn cancel(e: &Engine, tx: &Transaction<'_>, org: i64, hub: &str
             "SELECT m.anchor, m.read_at IS NOT NULL, m.to_owner, h.instance, jsonb_typeof(h.files)='object',
                 EXISTS(SELECT 1 FROM ot.net_received_holders c WHERE c.org_id=m.org_id AND c.net_id=m.net_id AND NOT c.cancelled),
                 EXISTS(SELECT 1 FROM ot.net_receive_conflicts x WHERE x.org_id=m.org_id AND x.net_id=m.net_id AND x.hub=$3)
+                AND NOT EXISTS(SELECT 1 FROM ot.net_received_holders s WHERE s.org_id=m.org_id AND s.net_id=m.net_id AND s.instance=$4)
          FROM ot.net_received m LEFT JOIN ot.net_received_holders h
            ON (h.org_id,h.net_id,h.hub)=(m.org_id,m.net_id,$3)
          WHERE m.org_id=$1 AND m.net_id=$2",
-            &[&org, &mid, &hub],
+            &[&org, &mid, &hub, &origin.map(|o| o.instance)],
         )
         .await?;
     // Legacy cancellations can still withdraw legacy mail, never a holder.
@@ -536,13 +544,26 @@ pub(crate) async fn cancel(e: &Engine, tx: &Transaction<'_>, org: i64, hub: &str
     ensure!(origin.current(e, org, hub), "cancellation binding changed");
     let here: Option<uuid::Uuid> = record.as_ref().and_then(|r| r.get(3));
     if here.is_none() && record.as_ref().is_some_and(|r| r.get(6)) {
-        // what this hub has under the ID is another message
+        // what this hub has under the ID is another message (not when the hub was removed and added again)
         return Ok(None);
     }
-    if origin.epoch.is_some() || (cfg!(test) && here.is_none()) {
+    if valid_id(mid) && (origin.epoch.is_some() || (cfg!(test) && here.is_none())) {
         origin.remember(tx, org, hub, mid).await?;
     }
-    let Some(row) = record else { return Ok(Some(hub.into())) };
+    let Some(row) = record else {
+        if origin.epoch.is_none() {
+            return Ok(Some(hub.into()));
+        }
+        // an ordinary copy goes too, whichever hub brought it
+        let from = tx
+            .query_one(
+                "SELECT coalesce((SELECT hub FROM ot.org_inbox WHERE org_id=$1 AND dir='in' AND net_id=$2 LIMIT 1),
+                                 (SELECT hub FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2), $3)",
+                &[&org, &mid, &hub],
+            )
+            .await?;
+        return Ok(Some(from.get(0)));
+    };
     // An ordinary poll has no say over verified copies. Only the offline
     // fixtures hold copies without a signature, each for its own hub.
     if origin.epoch.is_none() && !(cfg!(test) && here == Some(origin.instance) && row.get::<_, Option<bool>>(4) != Some(true)) {
@@ -743,10 +764,16 @@ pub(crate) async fn claim_batch(
     }
     // Poll cancellations already commit on the exact holder under admit,
     // even if they raced the read. Never reinterpret the legacy ID cache.
+    // Read on one hub is read, though another says it was taken back meanwhile: the sender hears "Already read"
+    // and the message stays for both (USER 2026-12-23 m8adb7aaa0ad0).
+    let read: HashSet<String> = tracked.keys().filter(|k| outcomes.get(*k) == Some(&ClaimOutcome::Claimed)).map(|k| k.0.clone()).collect();
     let mut taken_back = HashSet::new();
     for (key, origin) in &tracked {
         let (mid, hub) = key;
         if outcomes.get(key) == Some(&ClaimOutcome::Cancelled) {
+            if read.contains(mid) {
+                continue;
+            }
             // The sender took it back. If that can't be written now, it is not shown either: the hub tells the
             // next connection of it again.
             if let Err(error) = orginbox::cancel_inbound_from(e, org, hub, mid, Some(origin)).await {
@@ -771,20 +798,21 @@ pub(crate) async fn claim_batch(
  "SELECT h.hub,h.cancelled,m.read_at IS NOT NULL FROM ot.net_received m JOIN ot.net_received_holders h USING(org_id,net_id)
  WHERE m.org_id=$1 AND m.net_id=$2 AND m.anchor=$3 AND m.published_at IS NOT NULL
  AND EXISTS(SELECT 1 FROM ot.org_inbox WHERE org_id=$1 AND dir='in' AND net_id=$2 AND hub=$3 AND set_aside_at IS NULL)",&[&org,&mid,&anchor]).await?;
-        let mut claimed = Vec::new();
+        let (mut claimed, mut unsent) = (Vec::new(), Vec::new());
         if holders.is_empty() {
             continue;
         }
         if !holders[0].get::<_, bool>(2) {
-            // Taken back on any hub: the agent doesn't get it, whatever another hub answered.
+            // The news of an unsend came first, and the message is gone.
             if holders.iter().any(|h| h.get(1)) {
                 continue;
             }
             for h in holders {
                 let hub: String = h.get(0);
-                if outcomes.get(&(mid.clone(), hub.clone())) == Some(&ClaimOutcome::Claimed)
-                {
-                    claimed.push(hub);
+                match outcomes.get(&(mid.clone(), hub.clone())) {
+                    Some(ClaimOutcome::Claimed) => claimed.push(hub),
+                    Some(ClaimOutcome::Cancelled) => unsent.push(hub),
+                    _ => {}
                 }
             }
             tx.execute(
@@ -792,6 +820,7 @@ pub(crate) async fn claim_batch(
                 &[&org, &mid],
             )
             .await?;
+            tx.execute("UPDATE ot.net_received_holders SET cancelled=true WHERE org_id=$1 AND net_id=$2 AND hub=ANY($3)", &[&org, &mid, &unsent]).await?;
             tx.execute(
                 "UPDATE ot.net_received_holders SET read_at=now(),read_sent=(hub=ANY($3)),next_at=now()
                  WHERE org_id=$1 AND net_id=$2 AND NOT cancelled",
