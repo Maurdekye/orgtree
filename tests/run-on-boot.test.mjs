@@ -232,7 +232,7 @@ test('main and the preload wire one startup switch and the Session 0 restart pat
   assert.match(restart, /if \(where === 'boot'\) \{/)
   assert.match(restart, /await engine\.stopAttachedForUpdate\(\)\s+await startEngineTask\(\)\s+if \(!await engine\.reattachBackground\(engineOptions, 120000\)\)/)
   assert.doesNotMatch(restart, /startInSession|runSessionAsAdmin|adminOnce|where === 'session'|stopForSessionRestart|replaceWithSessionAdmin/)
-  assert.equal((main.match(/launchBackground\(engineOptions, app\.isPackaged\)/g) ?? []).length, 2, 'the first start and the recovery both say whether this build is installed')
+  assert.equal((main.match(/launchBackground\(engineOptions, app\.isPackaged\)/g) ?? []).length, 3, 'the first start, its retry and the recovery all say whether this build is installed')
   assert.match(main, /engine\.usesBackgroundTask && restartBackground\) await restartBackground\(\)/, 'the tray restarts a task-run engine the same way')
   // Switching Run as admin on first says what it does, before the one UAC
   // prompt, and declining keeps it off and says so. Settings and the tray
