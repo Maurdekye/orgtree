@@ -87,30 +87,7 @@ async fn monitor(engine: Arc<Engine>, mut recv: mpsc::Receiver<Command>) {
                 let Some(cmd) = cmd else { break };
                 let stopped = core_state::stopped(root, &state);
                 let before = state.clone();
-                let accepted = match &cmd {
-                    Command::Member { desktop, who, .. } => {
-                        let previous = if *desktop { &state.desktop } else { &state.helper };
-                        let replacement = previous.as_ref().is_some_and(|p| core_process::life(p) == Life::Gone)
-                            || (state.installing && core_state::transition(&state) && *desktop);
-                        let member = if *desktop { &mut state.desktop } else { &mut state.helper };
-                        if !stopped && (replacement || member.as_ref().is_none_or(|old| old == who)) {
-                            *member = Some(who.clone()); true
-                        } else { false }
-                    }
-                    Command::Transition { who, finish, installing, .. } => {
-                        if !transition_allowed(&state, who, stopped) { false }
-                        else if *finish {
-                            // Production desktop attach can finish before the
-                            // replacement helper registers. Keep the original
-                            // allowance until every required identity is alive.
-                            state.completion_requested = state.transition_until != 0; true
-                        } else if state.transition_until == 0 {
-                            state.transition_until = core_state::now() + crate::core_policy::TRANSITION_MAX_MS as i64;
-                            state.transition_desktop = Some(who.clone());
-                            state.installing = *installing; state.completion_requested = false; true
-                        } else { false }
-                    }
-                };
+                let accepted = apply(&mut state, &cmd, stopped);
                 if accepted { finish_ready_transition(&mut state, boot); }
                 let written = accepted && core_state::write(root, &state).is_ok();
                 let ok = keep_or_restore(&mut state, before, written);
@@ -133,14 +110,17 @@ async fn monitor(engine: Arc<Engine>, mut recv: mpsc::Receiver<Command>) {
                     }
                 }
                 let signed_in = current.as_ref().map(|s| !s.is_empty());
+                if !core_state::stopped(root, &state) && drop_lapsed_transition(&mut state) {
+                    let _ = core_state::write(root, &state);
+                    engine.core.state.store(Some(Arc::new(state.clone())));
+                }
                 if !core_state::stopped(root, &state) && finish_ready_transition(&mut state, boot) {
                     let _ = core_state::write(root, &state);
                     engine.core.state.store(Some(Arc::new(state.clone())));
                 }
                 let decision = if core_state::stopped(root, &state) { Decision::Stop("core shutdown already requested") }
-                    else if state.transition_until != 0 && signed_in == Some(true) {
-                        if core_state::transition(&state) { Decision::Keep } else { Decision::Unavailable("intentional transition timed out or desktop exited") }
-                    } else if signed_in == Some(true) && boot && presence(state.host.as_ref(), &mut host_gone) == crate::core_policy::Presence::Gone {
+                    else if state.transition_until != 0 && signed_in == Some(true) { Decision::Keep }
+                    else if signed_in == Some(true) && boot && presence(state.host.as_ref(), &mut host_gone) == crate::core_policy::Presence::Gone {
                         Decision::Unavailable("boot host exited")
                     } else {
                         policy.tick(began.elapsed().as_millis() as u64, signed_in,
@@ -162,6 +142,63 @@ async fn monitor(engine: Arc<Engine>, mut recv: mpsc::Receiver<Command>) {
     }
 }
 
+/// One member's registration or lifecycle request; whether it was accepted.
+#[cfg(windows)]
+#[nolog]
+fn apply(state: &mut Snapshot, cmd: &Command, stopped: bool) -> bool {
+    if !stopped {
+        drop_lapsed_transition(state);
+        // a restart whose own desktop is gone for certain: nobody is left to finish it but the desktop asking now
+        if matches!(cmd, Command::Transition { .. }) && !state.installing
+            && state.transition_desktop.as_ref().is_some_and(|d| core_process::life(d) == Life::Gone) { clear_transition(state); }
+    }
+    match cmd {
+        Command::Member { desktop, who, .. } => {
+            let previous = if *desktop { &state.desktop } else { &state.helper };
+            let replacement = previous.as_ref().is_some_and(|p| core_process::life(p) == Life::Gone)
+                || (state.installing && core_state::transition(state) && *desktop);
+            let member = if *desktop { &mut state.desktop } else { &mut state.helper };
+            if !stopped && (replacement || member.as_ref().is_none_or(|old| old == who)) {
+                *member = Some(who.clone()); true
+            } else { false }
+        }
+        Command::Transition { who, finish, installing, .. } => {
+            if !transition_allowed(state, who, stopped) { false }
+            else if *finish {
+                // Production desktop attach can finish before the
+                // replacement helper registers. Keep the original
+                // allowance until every required identity is alive.
+                state.completion_requested = state.transition_until != 0; true
+            } else if state.transition_until == 0 {
+                state.transition_until = core_state::now() + crate::core_policy::TRANSITION_MAX_MS as i64;
+                state.transition_desktop = Some(who.clone());
+                state.installing = *installing; state.completion_requested = false; true
+            } else { false }
+        }
+    }
+}
+
+/// An announced restart or update that did not finish in its time is over: the members are watched as usual again,
+/// and the desktop that registers may complete its start and announce the next one. Kept instead, it refused every
+/// later desktop until the engine restarted (an update that took over 3 minutes, 2026-12-23). True when one was dropped.
+#[cfg(windows)]
+#[nolog]
+fn drop_lapsed_transition(state: &mut Snapshot) -> bool {
+    if state.transition_until == 0 || core_state::transition_in_time(state) { return false; }
+    tracing::warn!(installing = state.installing, "an announced restart or update did not finish in its time; back to ordinary monitoring");
+    clear_transition(state);
+    true
+}
+
+#[cfg(windows)]
+#[nolog]
+fn clear_transition(state: &mut Snapshot) {
+    state.transition_until = 0;
+    state.transition_desktop = None;
+    state.installing = false;
+    state.completion_requested = false;
+}
+
 #[cfg(windows)]
 #[nolog]
 fn transition_allowed(state: &Snapshot, who: &Identity, stopped: bool) -> bool {
@@ -175,10 +212,7 @@ fn finish_ready_transition(state: &mut Snapshot, boot: bool) -> bool {
     let alive = |who: &Option<Identity>| who.as_ref().is_some_and(|who| core_process::life(who) == Life::Alive);
     if !state.completion_requested || !core_state::transition(state)
         || !alive(&state.desktop) || (boot && (!alive(&state.host) || !alive(&state.helper))) { return false; }
-    state.transition_until = 0;
-    state.transition_desktop = None;
-    state.installing = false;
-    state.completion_requested = false;
+    clear_transition(state);
     true
 }
 
@@ -313,6 +347,62 @@ mod tests {
             desktop: Some(identity.clone()), helper: Some(identity.clone()), sessions: vec![],
             transition_until: core_state::now() + 60_000, transition_desktop: Some(identity),
             installing: true, completion_requested: true }
+    }
+    fn gone() -> Option<Identity> { Some(Identity { pid: u32::MAX, created: "0".into() }) }
+    fn answer() -> oneshot::Sender<bool> { oneshot::channel().0 }
+    fn member(who: &Identity) -> Command { Command::Member { desktop: true, who: who.clone(), reply: answer() } }
+    fn request(who: &Identity, finish: bool, installing: bool) -> Command {
+        Command::Transition { who: who.clone(), finish, installing, reply: answer() }
+    }
+    /// What a new engine holds after it took over an update whose old desktop has exited.
+    fn taken_over(until: i64) -> Snapshot {
+        Snapshot { desktop: gone(), transition_desktop: gone(), transition_until: until, completion_requested: false, ..pending() }
+    }
+    #[test]
+    fn a_desktop_starts_after_an_update_that_ran_out_of_time() {
+        let me = pending().desktop.unwrap();
+        for registers_first in [true, false] {
+            // the time runs out before the desktop registers, or between that and `complete`
+            let mut state = taken_over(core_state::now() + if registers_first { 60_000 } else { -1 });
+            assert!(apply(&mut state, &member(&me), false));
+            if registers_first { state.transition_until = core_state::now() - 1; }
+            assert!(apply(&mut state, &request(&me, true, false), false), "the new desktop's start is refused");
+            assert!(state.transition_until == 0 && state.transition_desktop.is_none() && !state.installing && !state.completion_requested);
+            // a later restart, and after it a later update
+            assert!(apply(&mut state, &request(&me, false, false), false));
+            assert!(core_state::transition(&state) && !state.installing);
+            assert!(apply(&mut state, &request(&me, true, false), false) && finish_ready_transition(&mut state, true));
+            assert!(apply(&mut state, &request(&me, false, true), false));
+            assert!(core_state::transition(&state) && state.installing);
+        }
+    }
+    #[test]
+    fn a_restart_whose_desktop_is_gone_does_not_refuse_the_next_desktop() {
+        let me = pending().desktop.unwrap();
+        let mut state = Snapshot { installing: false, ..taken_over(core_state::now() + 60_000) };
+        // its time still counts for the others (the desktop's recovery waits for it)
+        assert!(!drop_lapsed_transition(&mut state) && apply(&mut state, &member(&me), false) && state.transition_until != 0);
+        assert!(apply(&mut state, &request(&me, true, false), false));
+        assert_eq!(state.transition_until, 0);
+    }
+    #[test]
+    fn a_transition_in_time_a_quit_and_a_living_desktop_keep_their_protection() {
+        let me = pending().desktop.unwrap();
+        let other = Identity { pid: me.pid, created: "1".into() };
+        // in time: nothing is dropped, and a second request cannot extend it
+        let mut state = pending();
+        let until = state.transition_until;
+        assert!(!drop_lapsed_transition(&mut state));
+        assert!(!apply(&mut state, &request(&me, false, true), false));
+        assert_eq!(state.transition_until, until);
+        // a manual Quit: neither dropped nor accepted
+        let mut state = Snapshot { transition_until: 1, ..pending() };
+        assert!(!apply(&mut state, &member(&me), true) && !apply(&mut state, &request(&me, true, false), true));
+        assert_eq!(state.transition_until, 1);
+        // out of time with the desktop still running: another process can neither replace it nor act for it
+        let mut state = Snapshot { transition_until: 1, ..pending() };
+        assert!(!apply(&mut state, &member(&other), false) && !apply(&mut state, &request(&other, true, false), false));
+        assert_eq!(state.desktop, Some(me));
     }
     #[test]
     fn complete_at_expiry_cannot_clear_or_rearm_before_timer() {

@@ -47,11 +47,16 @@ Existing pre-readiness limits remain:
 
 An authenticated explicit restart or installer replacement has one 180-second
 transition allowance. Repeated calls cannot extend it. Ordinary retries cannot
-clear stopped-generation evidence. An expired transition stops the cohort.
+clear stopped-generation evidence. An expired transition is dropped (since
+4.15.2; at first it stopped the cohort, and from 2026-10-12 it stayed in the
+journal): the members are watched as usual again, and the desktop that registers
+may complete its start and announce the next transition. While it stayed, the
+engine refused every later desktop until its own restart, which is what an update
+of more than three minutes led to on 2026-12-23. A desktop that is refused at its
+start asks again: by Retry in its error box, or when the user opens Orgtree.
 Desktop completion can precede replacement helper registration. Its completion
 request therefore remains pending within the original deadline until all required
-native identities are alive. Member registration can finish that pending request;
-completion cannot clear an expired allowance before the periodic observer runs.
+native identities are alive. Member registration can finish that pending request.
 
 Windows tears down interactive processes slightly before WTS may report logoff.
 Known interactive process death therefore gets five seconds for session

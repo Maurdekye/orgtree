@@ -740,6 +740,8 @@ else {
   const showLastUsedOrHomepage = async () => {
     const record = lastUsed()
     if (record) { revealWindow(record); return }
+    // no window can exist yet and the start is waiting at its error box, which may sit unseen: try it again
+    if (resumeEngineStartup) { resumeEngineStartup(); return }
     const created = await createMainWindow?.({ kind: 'homepage' })
     if (created) revealWindow(created)
   }
@@ -2985,9 +2987,14 @@ else {
       coreLifecycle?.configureRecovery(async () => {
         if (!quitting && automaticStartupRetry) resumeEngineStartup?.()
       }, app.isPackaged)
+      let engineFound = false
       for (;;) {
-        try { await initialEngine(); break }
-        catch (error) {
+        try {
+          if (!engineFound) { await initialEngine(); engineFound = true }
+          // an engine that refuses this desktop is waited for like one that did not start: a refusal can pass
+          await coreLifecycle?.complete()
+          break
+        } catch (error) {
           if (!coreLifecycle || quitting) throw error
           // Initialization has no org window yet. Never wait invisibly for a
           // native wake that a disabled/refused task cannot produce. Retry and
@@ -2996,6 +3003,7 @@ else {
           automaticStartupRetry = !(error instanceof Error && error.message.startsWith(CONVERSION_FAILED))
           const detail = error instanceof Error ? error.message : String(error)
           console.error(`background engine startup failed: ${detail}`)
+          void recordStartupFailure(engineOptions.dataRoot, detail)
           const abort = new AbortController()
           let cancelled = false
           const resumed = new Promise<void>(resolve => { resumeEngineStartup = resolve })
@@ -3015,7 +3023,7 @@ else {
           if (cancelled) { app.quit(); return }
         }
       }
-      if (coreLifecycle) { await coreLifecycle.complete(); coreLifecycle.start() }
+      coreLifecycle?.start()
       const browserSession = session.fromPartition('persist:orgtree-v2')
       // A window session whose seal fails runs no agent HTML: every window on
       // it is destroyed, main windows and their popouts alike, and none opens

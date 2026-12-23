@@ -56,11 +56,11 @@ test('triggers off preserves demand launch through Session 0', async () => {
 
 test('actual startup initializer shows launch refusal and Retry settles it without an external wake', async () => {
   const start=main.indexOf('      let automaticStartupRetry = true')
-  const end=main.indexOf('      if (coreLifecycle) { await coreLifecycle.complete()',start)
+  const end=main.indexOf('      const browserSession = session.fromPartition',start)
   assert.ok(start>=0 && end>start)
   const messages=[];let attempts=0
   const context={Error,AbortController,CONVERSION_FAILED:'conversion failed:',quitting:false,app:{isPackaged:true},resumeEngineStartup:undefined,
-    coreLifecycle:{configureRecovery(){}},console,
+    coreLifecycle:{configureRecovery(){},start(){},async complete(){}},console,engineOptions:{dataRoot:'x'},recordStartupFailure:async()=>{},
     initialEngine:async()=>{if(++attempts===1)throw new Error('The boot task is disabled')},
     dialog:{showMessageBox:async options=>{messages.push(options);return {response:0}}}}
   const code=transformSync(`(async()=>{${main.slice(start,end)};return 'ready'})()`,{loader:'ts'}).code
@@ -71,6 +71,30 @@ test('actual startup initializer shows launch refusal and Retry settles it witho
   assert.ok(messages[0].buttons.includes('Retry'))
   assert.equal(settled,'ready','Retry must resume the same initializer')
   assert.equal(attempts,2)
+})
+
+test('an engine that refuses the new desktop is asked again: by Retry, and when the user opens Orgtree', async () => {
+  const start=main.indexOf('      let automaticStartupRetry = true')
+  const end=main.indexOf('      const browserSession = session.fromPartition',start)
+  const open=main.indexOf('  const showLastUsedOrHomepage = async () => {')
+  const openEnd=main.indexOf('  // Taskbar navigation can arrive',open)
+  assert.ok(start>=0 && end>start && open>=0 && openEnd>open)
+  for (const way of ['retry','open']) {
+    const recorded=[];let started=0,asked=0,shown=0,aborted=false
+    const context={Error,AbortController,CONVERSION_FAILED:'conversion failed:',quitting:false,app:{isPackaged:true},resumeEngineStartup:undefined,
+      coreLifecycle:{configureRecovery(){},start(){},async complete(){if(++asked===1)throw new Error('not confirmed')}},console:{error(){}},
+      engineOptions:{dataRoot:'root'},recordStartupFailure:async(root,message)=>{recorded.push([root,message])},
+      initialEngine:async()=>{started++},lastUsed:()=>undefined,createMainWindow:undefined,revealWindow(){},
+      dialog:{showMessageBox:options=>{shown++;options.signal.addEventListener('abort',()=>{aborted=true})
+        return way==='retry'?Promise.resolve({response:0}):new Promise(()=>{})}}}
+    const code=transformSync(`${main.slice(open,openEnd)};globalThis.open=showLastUsedOrHomepage;(async()=>{${main.slice(start,end)};return 'ready'})()`,{loader:'ts'}).code
+    const outcome=vm.runInNewContext(code,context)
+    await new Promise(resolve=>setTimeout(resolve,10))
+    if(way==='open') await context.open()
+    assert.equal(await Promise.race([outcome,new Promise(resolve=>setTimeout(()=>resolve('hung'),50))]),'ready',way)
+    assert.deepEqual([started,asked,shown,aborted],[1,2,1,true],'the found engine is only asked again, and the box closes')
+    assert.deepEqual(recorded,[['root','not confirmed']])
+  }
 })
 
 test('reconciliation retains Run on boot while the task itself is damaged', async () => {

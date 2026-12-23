@@ -149,10 +149,16 @@ pub fn recovery_deferred(state: &Snapshot) -> bool {
     state.transition_until > now()
 }
 
+/// The deadline alone. One further ahead than any allowance (the clock was set back) counts as passed.
 #[nolog]
-pub fn transition(state: &Snapshot) -> bool {
+pub fn transition_in_time(state: &Snapshot) -> bool {
     let remaining = state.transition_until.saturating_sub(now());
     remaining > 0 && remaining <= 180_000
+}
+
+#[nolog]
+pub fn transition(state: &Snapshot) -> bool {
+    transition_in_time(state)
         && (state.installing || state.transition_desktop.as_ref().is_some_and(|d| core_process::life(d) == Life::Alive))
 }
 
