@@ -112,6 +112,10 @@ sends and receives exactly as before.
   also one that wasn't stored; the stored ones are owed theirs. With one hub, or
   a contact nothing is stored of, it goes as ever. [decided: @coordinator-opus
   2026-12-23 me82868166b36]
+  A hub that answers that it doesn't know the contact (422, "no org registered
+  as") can't have the message, so a text is no longer tied to it. It then waits
+  for a connected hub that lists them. A message with a file, or in a thread,
+  stays tied. [decided: @coordinator-opus 2026-12-23 m816fe6db49f8]
 - **A hub that is connected without a valid session** for more than 30 seconds
   counts as one that is down: it is owed a copy.
 - **Every organization has its session before it is polled for**

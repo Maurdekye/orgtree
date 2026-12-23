@@ -10,6 +10,9 @@ const PEER: &str = "alex.3f9c2a";
 const OWNER: &str = "aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11aa11";
 const UUIDS: [&str; 2] = ["95ab826a-1406-46a2-b5be-dfb138ae3d98", "2a7169e3-4577-4c22-b259-ce157f130718"];
 
+/// For `Hub::codes`: 422, because the recipient isn't registered there.
+const NOBODY: u16 = 4220;
+
 struct Hub {
     addr: String,
     seen: Arc<StdMutex<Vec<(String, Value)>>>,
@@ -65,7 +68,8 @@ async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::ht
         tokio::time::sleep(Duration::from_secs(60)).await;
         return StatusCode::OK.into_response();
     }
-    let mut out = json!({"id": body["id"], "received_at": "2026-12-22T00:00:00.000Z", "detail": "said no"});
+    let (code, detail) = if code == NOBODY { (422, format!("no org registered as '{PEER}'")) } else { (code, "said no".into()) };
+    let mut out = json!({"id": body["id"], "received_at": "2026-12-22T00:00:00.000Z", "detail": detail});
     if body.get("copy").is_some() {
         out["route_facts"] = json!({"generation": "1", "settled": false, "facts": [{"hub_id": id, "id": body["id"]}]});
     }
@@ -1170,6 +1174,57 @@ async fn a_hub_that_answers_first_and_does_not_know_the_contact_takes_no_message
     let row = write(&w, "joined").await;
     pass(&w).await;
     assert_eq!(state(&w, row).await, ("sent".into(), Some("h3".into()), vec![leg("h1", "queued"), leg("h2", "queued"), leg("h3", "accepted")]));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_message_a_hub_refuses_because_it_does_not_know_the_contact_is_not_tied_to_it() {
+    // nothing is stored of anybody
+    let (mut w, h) = two().await;
+    let c = third(&mut w).await;
+    let hub_of = |row: i64| {
+        let c = &w.c;
+        async move { c.query_one("SELECT hub FROM ot.org_inbox WHERE id=$1", &[&row]).await.unwrap().get::<_, Option<String>>(0) }
+    };
+    blind_restart(&w).await;
+    goes_down(&w, 0);
+    goes_down(&w, 1);
+    first_answer(&w, 2, false).await;
+    *c.codes.lock().unwrap() = vec![NOBODY; 100];
+    let (one, two) = (write(&w, "one").await, write(&w, "two").await);
+    for _ in 0..4 {
+        pass(&w).await;
+    }
+    assert_eq!((c.sends().len(), hub_of(one).await), (1, None), "asked once, and not tied to it");
+    first_answer(&w, 0, true).await;
+    pass(&w).await;
+    pass(&w).await;
+    for row in [one, two] {
+        let (state, hub, _) = state(&w, row).await;
+        assert_eq!((state.as_str(), hub.as_deref()), ("sent", Some("h1")));
+    }
+    assert_eq!((h[0].sends().len(), c.sends().len()), (2, 1));
+    // tied already, as an earlier version leaves it
+    let tied = write(&w, "tied").await;
+    w.c.execute("UPDATE ot.org_inbox SET hub='h3', last_err='no org registered as x' WHERE id=$1", &[&tied]).await.unwrap();
+    let next = write(&w, "behind it").await;
+    for _ in 0..3 {
+        pass(&w).await;
+    }
+    for row in [tied, next] {
+        assert_eq!((state(&w, row).await.0.as_str(), hub_of(row).await.as_deref()), ("sent", Some("h1")));
+    }
+    assert_eq!(c.sends().len(), 2);
+    // POSITIVE CONTROL: any other answer keeps the tie, because the hub may have the message
+    for code in [422, 503] {
+        *c.codes.lock().unwrap() = vec![code];
+        let row = write(&w, "maybe there").await;
+        w.c.execute("UPDATE ot.org_inbox SET hub='h3' WHERE id=$1", &[&row]).await.unwrap();
+        pass(&w).await;
+        assert_eq!((state(&w, row).await.0.as_str(), hub_of(row).await.as_deref()), ("queued", Some("h3")), "{code}");
+        w.c.execute("DELETE FROM ot.org_inbox WHERE id=$1", &[&row]).await.unwrap();
+    }
 }
 
 #[tokio::test]

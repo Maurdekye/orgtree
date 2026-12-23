@@ -1637,6 +1637,9 @@ fn choose_hub(hubs: &[(String, String)], holds: impl Fn(&str) -> bool, connected
         .cloned()
 }
 
+/// How every hub since 2.5 begins its answer (HTTP 422) to a message for an address it doesn't know. It has no code.
+const NOT_THERE: &str = "no org registered as";
+
 /// Ship the queued outgoing rows.
 #[logged]
 async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
@@ -1737,6 +1740,11 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             // No connected hub can reach a contact who is known to have a device somewhere: right after a start, or
             // when another hub answers first. Sent now it would go to a hub picked blindly, and nothing would be owed
             // to the others (@coordinator-opus 2026-12-23 me82868166b36). No limit: nobody could take it anyway.
+            // The same for one a hub refused because it doesn't know the contact: it is not asked again and again.
+            let refused = thread.is_none() && last_err.as_deref().is_some_and(|e| e.starts_with(NOT_THERE));
+            if refused && !ways.iter().any(|w| w.up) {
+                continue;
+            }
             if !ways.iter().any(|w| w.up) && payload::routes::known(engine, p, &peer) {
                 let held = p.hubs.iter().find_map(|(_, a)| engine.net.tokens.hold_for(a)).map(|(_, detail)| detail);
                 stamp(engine, org_id, row_id, last_err.as_deref(), held.as_deref().unwrap_or("no mail hub can be reached now; retrying"), false).await?;
@@ -1888,6 +1896,11 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                     }
                     _ => {
                         let detail = answer["detail"].as_str().map(str::to_string).unwrap_or_else(|| "unknown recipient".into());
+                        // A hub that doesn't know the contact can't have taken the message, so it is no longer tied
+                        // to that hub. Tied for good, it would also hold up everything after it.
+                        if thread.is_none() && atts.is_empty() && detail.starts_with(NOT_THERE) {
+                            engine.db.get().await?.execute("UPDATE ot.org_inbox SET hub=NULL WHERE id=$1 AND state='queued'", &[&row_id]).await?;
+                        }
                         stamp(engine, org_id, row_id, last_err.as_deref(), &detail, true).await?;
                     }
                 }
