@@ -239,26 +239,75 @@ pub async fn recover_turns(engine: &Engine, client: &tokio_postgres::Client, tur
     }
 }
 
+/// The receipt is looked up by the mail's own id (index `convo_mail_receipts`), and only then held against the agent and
+/// the turn: OFFSET 0 keeps PostgreSQL from reading the agent's whole transcript for each mail instead, which took
+/// 9.8 s of a start for 5 mails (2026-12-23).
+const SETTLE_PROVEN: &str = "UPDATE ot.mail m SET state = 'delivered', delivered_at = coalesce(m.delivered_at, now()), extra = m.extra - 'context_retry_original'
+          FROM ot.turns t WHERE m.id = ANY($1) AND m.turn_id = t.id AND m.state = 'delivering'
+            AND t.agent_id = m.recipient_agent_id AND t.sent_at IS NOT NULL
+            AND EXISTS (SELECT 1 FROM (SELECT r.agent_id, r.at, r.body FROM ot.convo r
+                WHERE r.body->>'role' = 'user' AND (r.body->'mail_ids') ? m.uid OFFSET 0) c
+              WHERE c.agent_id = m.recipient_agent_id AND c.at >= t.started_at
+              AND jsonb_typeof(c.body->'mail_ids') = 'array')
+          RETURNING m.uid,m.kind,m.org_id,m.net_id,m.net_hub,COALESCE(m.extra->>'hub_read_claimed'='true',false) AS hub_read_claimed";
+const SETTLE_REST: &str = "UPDATE ot.mail SET state = 'pending', turn_id = NULL
+          WHERE id = ANY($1) AND state = 'delivering'";
+
 /// Claimed mail a durable conversation receipt proves consumed is delivered;
 /// the rest goes back to the mailbox.
 #[logged]
 async fn settle_claimed(engine: &Engine, client: &tokio_postgres::Client, ids: &[i64]) -> Result<()> {
-    let proven = client.query(
-        "UPDATE ot.mail m SET state = 'delivered', delivered_at = coalesce(m.delivered_at, now()), extra = m.extra - 'context_retry_original'
-          FROM ot.turns t WHERE m.id = ANY($1) AND m.turn_id = t.id AND m.state = 'delivering'
-            AND t.agent_id = m.recipient_agent_id AND t.sent_at IS NOT NULL
-            AND EXISTS (SELECT 1 FROM ot.convo c WHERE c.agent_id = m.recipient_agent_id
-              AND c.at >= t.started_at AND c.body->>'role' = 'user'
-              AND jsonb_typeof(c.body->'mail_ids') = 'array'
-              AND (c.body->'mail_ids') ? m.uid)
-          RETURNING m.uid,m.kind,m.org_id,m.net_id,m.net_hub,COALESCE(m.extra->>'hub_read_claimed'='true',false) AS hub_read_claimed", &[&ids],
-    ).await?;
+    let proven = client.query(SETTLE_PROVEN, &[&ids]).await?;
     consumed(engine, &proven);
-    client.execute(
-        "UPDATE ot.mail SET state = 'pending', turn_id = NULL
-          WHERE id = ANY($1) AND state = 'delivering'", &[&ids],
-    ).await?;
+    client.execute(SETTLE_REST, &[&ids]).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod settle_tests {
+    /// A synthetic database only (`mail_overflow_fixture`), never an ambient one.
+    #[tokio::test]
+    #[ignore = "requires isolated mail_overflow_fixture cluster; never an ambient DB"]
+    async fn claimed_mail_is_delivered_only_with_its_own_receipt() {
+        let url = std::env::var("ORGTREE_MAIL_OVERFLOW_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!((cfg.get_dbname(), cfg.get_user()), (Some("mail_overflow_fixture"), Some("mail_overflow_fixture")));
+        let (client, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        let connection = tokio::spawn(async move { connection.await.unwrap(); });
+        // agent 1's turn 1 was sent at 10:00; its turn 2 was never sent; agent 2 has a turn 3
+        client.batch_execute(r#"DROP SCHEMA IF EXISTS ot CASCADE; CREATE SCHEMA ot;
+            CREATE TABLE ot.turns(id bigint PRIMARY KEY, agent_id bigint, started_at timestamptz, sent_at timestamptz);
+            INSERT INTO ot.turns VALUES (1,1,'2026-01-01 10:00Z','2026-01-01 10:01Z'),(2,1,'2026-01-01 10:00Z',NULL),(3,2,'2026-01-01 10:00Z','2026-01-01 10:01Z');
+            CREATE TABLE ot.convo(agent_id bigint, seq bigint, at timestamptz, body jsonb, PRIMARY KEY(agent_id,seq));
+            CREATE INDEX convo_mail_receipts ON ot.convo USING gin ((body->'mail_ids')) WHERE body->>'role' = 'user';
+            INSERT INTO ot.convo VALUES
+              (1,1,'2026-01-01 09:00Z','{"role":"user","mail_ids":["earlier","both"]}'),
+              (1,2,'2026-01-01 10:02Z','{"role":"user","mail_ids":["arrived","second","unsent"]}'),
+              (1,3,'2026-01-01 10:03Z','{"role":"user","mail_ids":["both"]}'),
+              (1,4,'2026-01-01 10:03Z','{"role":"assistant","mail_ids":["said"]}'),
+              (1,5,'2026-01-01 10:03Z','{"role":"user","mail_ids":{"object":1}}'),
+              (1,6,'2026-01-01 10:03Z','{"role":"user","text":"nothing"}'),
+              (2,1,'2026-01-01 10:02Z','{"role":"user","mail_ids":["other"]}');
+            CREATE TABLE ot.mail(id bigint PRIMARY KEY, uid text, kind text DEFAULT 'message', org_id bigint DEFAULT 1, net_id text, net_hub text,
+              recipient_agent_id bigint, turn_id bigint, state text DEFAULT 'delivering', delivered_at timestamptz, extra jsonb DEFAULT '{"context_retry_original":1}');
+            INSERT INTO ot.mail(id,uid,recipient_agent_id,turn_id) VALUES (1,'arrived',1,1),(2,'second',1,1),(3,'both',1,1),
+              (4,'never',1,1),(5,'earlier',1,1),(6,'said',1,1),(7,'object',1,1),(8,'other',1,1),(9,'unsent',1,2),(10,'other',2,3),(11,'arrived',2,1),(12,'arrived',1,1);
+            UPDATE ot.mail SET state='read' WHERE id=12;"#).await.unwrap();
+        let ids: Vec<i64> = (1..=12).collect();
+        let mut proven: Vec<String> = client.query(super::SETTLE_PROVEN, &[&ids]).await.unwrap().iter().map(|r| r.get(0)).collect();
+        proven.sort();
+        assert_eq!(proven, ["arrived", "both", "other", "second"]);
+        assert_eq!(client.execute(super::SETTLE_REST, &[&ids]).await.unwrap(), 7);
+        let states: Vec<(i64, String, Option<i64>)> = client.query("SELECT id, state, turn_id FROM ot.mail ORDER BY id", &[]).await.unwrap()
+            .iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect();
+        for (id, state, turn) in states {
+            let want = match id { 1 | 2 | 3 | 10 => "delivered", 12 => "read", _ => "pending" };
+            assert_eq!(state, want, "mail {id}");
+            assert_eq!(turn.is_none(), want == "pending", "mail {id}");
+        }
+        client.batch_execute("DROP SCHEMA ot CASCADE").await.unwrap();
+        drop(client); connection.await.unwrap();
+    }
 }
 
 #[derive(Clone, Debug, serde::Serialize)]
