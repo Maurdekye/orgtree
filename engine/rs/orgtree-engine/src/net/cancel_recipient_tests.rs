@@ -910,12 +910,6 @@ pub(crate) async fn configured(w: &World, hubs: &[(String, String)]) {
     w.c.execute("UPDATE ot.orgs SET net=jsonb_set(net,'{hubs}',$2) WHERE id=$1", &[&w.org, &json!(list)]).await.unwrap();
 }
 
-/// Only the first `n` of its hubs are on the organization's list.
-#[nolog]
-pub(crate) async fn lists_hubs(w: &World, n: usize) {
-    configured(w, &w.part.hubs[..n]).await;
-}
-
 #[nolog]
 pub(crate) async fn setup_world(hub_addr: &str) -> World {
     let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");

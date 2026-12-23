@@ -156,8 +156,6 @@ static HTTP: LazyLock<reqwest::Client> = LazyLock::new(|| {
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Status {
     connected: bool,
-    /// when this connection began
-    since: Option<Instant>,
     last_ok: Option<String>,
     error: Option<String>,
 }
@@ -308,12 +306,6 @@ fn untaken_pause() -> Duration {
 }
 /// How long a poller leaves feed news out after its hub refused it (HTTP 422).
 const FEEDS_REFUSED_FOR: Duration = Duration::from_secs(300);
-
-#[cfg(test)]
-#[nolog]
-pub(crate) async fn held_back_for_test(engine: &Arc<Engine>) {
-    receiver::held_back(engine).await.unwrap();
-}
 
 /// Wake the sender now (a send queued a row, settings changed, the hub came up).
 #[logged]
@@ -598,11 +590,6 @@ fn set_status(engine: &Engine, org_id: i64, hub_id: &str, connected: bool, error
     let prev = map.get(&key).cloned().unwrap_or_default();
     let next = Status {
         connected,
-        since: match prev.connected {
-            true if connected => prev.since,
-            false if connected => Some(Instant::now()),
-            _ => None,
-        },
         last_ok: if connected { Some(now_iso()) } else { prev.last_ok.clone() },
         error: if connected { None } else { error },
     };
@@ -1014,9 +1001,6 @@ async fn pass(engine: &Arc<Engine>) -> Result<()> {
     // hub feeds: the org's subscriptions settled, the feeds feed news made due drained
     crate::domain::hub_feed_intake::pass(engine, &parts.iter().map(|p| p.org_id).collect::<Vec<_>>()).await;
     flush_receipts(engine, &parts).await;
-    if let Err(e) = receiver::held_back(engine).await {
-        tracing::warn!(error = %format!("{e:#}"), "mail whose sender took it back on one hub could not be looked at");
-    }
     blocks::reconcile(engine, &parts).await;
     lockdown::reconcile(engine, &parts).await;
     pictures::dispatch(engine, &parts);
@@ -1493,7 +1477,8 @@ async fn deliver_inbound(engine: &Arc<Engine>, p: &Part, hub_id: &str, addr: &st
         let client = engine.db.get().await?;
         client
             .query_opt("SELECT 1 WHERE EXISTS (SELECT 1 FROM ot.org_inbox WHERE org_id = $1 AND dir = 'in' AND net_id = $2)
-                             OR EXISTS (SELECT 1 FROM ot.net_received WHERE org_id=$1 AND net_id=$2)", &[&p.org_id, &mid])
+                             OR EXISTS (SELECT 1 FROM ot.net_received WHERE org_id=$1 AND net_id=$2)
+                             OR EXISTS (SELECT 1 FROM ot.net_unsent WHERE org_id=$1 AND net_id=$2 AND recipient=$3)", &[&p.org_id, &mid, &receiver::owner(p)])
             .await?
             .is_some()
     };

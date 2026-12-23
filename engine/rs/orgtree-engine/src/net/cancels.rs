@@ -259,26 +259,42 @@ impl CancelOrigin {
         })
     }
 
+    /// Remember an unsend a hub told over its verified connection. It counts for every hub
+    /// (USER 2026-12-23 m45c0c25e3600), so it is kept without the hub's instance and without a time limit.
     #[nolog]
-    pub(super) fn ring(&self) -> &'static str {
-        if self.epoch.is_some() { "cancel_seen_verified" } else { "cancel_seen_routes" }
-    }
-
-    #[nolog]
-    pub(super) fn marker(&self, mid: &str) -> String {
-        match self.epoch {
-            Some(epoch) => format!("{epoch}:{}:{}:{mid}", self.instance, self.recipient),
-            None => format!("{}:{}:{mid}", self.instance, self.recipient),
+    pub(super) async fn remember(&self, tx: &tokio_postgres::Transaction<'_>, org: i64, hub: &str, mid: &str) -> anyhow::Result<()> {
+        if self.epoch.is_none() {
+            // only the offline fixtures' copies come without a session
+            anyhow::ensure!(cfg!(test));
+            return remember(tx, org, hub, "cancel_seen_routes", &self.marker(mid)).await;
         }
+        tx.execute(
+            "INSERT INTO ot.net_unsent(org_id,net_id,recipient,hub) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+            &[&org, &mid, &self.recipient, &hub],
+        ).await?;
+        Ok(())
     }
 
+    #[nolog]
+    fn marker(&self, mid: &str) -> String {
+        format!("{}:{}:{mid}", self.instance, self.recipient)
+    }
+
+    /// Was this message taken back before this copy came? Not when somebody has read it: it stays, and the
+    /// copy's hub must be told that it was read.
     #[nolog]
     pub(super) async fn seen(&self, tx: &tokio_postgres::Transaction<'_>, org: i64, hub: &str, mid: &str) -> anyhow::Result<bool> {
-        // Only the old, bare test adapter consumes pre-session entries.
-        anyhow::ensure!(self.epoch.is_some() || cfg!(test));
+        if self.epoch.is_some() {
+            return Ok(tx.query_one(
+                "SELECT EXISTS(SELECT 1 FROM ot.net_unsent WHERE org_id=$1 AND net_id=$2 AND recipient=$3)
+                    AND NOT EXISTS(SELECT 1 FROM ot.net_received WHERE org_id=$1 AND net_id=$2 AND read_at IS NOT NULL)",
+                &[&org, &mid, &self.recipient],
+            ).await?.get(0));
+        }
+        anyhow::ensure!(cfg!(test));
         Ok(tx.query_one(
-            "SELECT coalesce((net->$4::text->$2::text) ? $3,false) FROM ot.orgs WHERE id=$1",
-            &[&org, &hub, &self.marker(mid), &self.ring()],
+            "SELECT coalesce((net->'cancel_seen_routes'->$2::text) ? $3,false) FROM ot.orgs WHERE id=$1",
+            &[&org, &hub, &self.marker(mid)],
         ).await?.get(0))
     }
 }
@@ -401,7 +417,7 @@ pub(crate) async fn attach_poll(
 #[cfg(test)]
 #[test]
 #[nolog]
-fn session_cursors_and_early_markers_reject_prior_evidence() {
+fn session_cursors_reject_prior_evidence() {
     let a = uuid::Uuid::from_u128(1);
     let b = uuid::Uuid::from_u128(2);
     let origin = CancelOrigin { instance: uuid::Uuid::from_u128(3), recipient: "0".repeat(64), epoch: None };
@@ -409,15 +425,12 @@ fn session_cursors_and_early_markers_reject_prior_evidence() {
     let stored = json!([{"h1":"42"}, {"h1":{"epoch":a.to_string(),"cursor":"7"}}]);
     assert_eq!(sc.cursor(&stored), "42");
     let first = CancelOrigin { epoch: Some(a), ..origin.clone() };
-    sc.origin = Some(first.clone());
+    sc.origin = Some(first);
     assert_eq!(sc.cursor(&stored), "7");
-    assert_ne!(first.ring(), origin.ring());
-    assert_ne!(first.marker("m"), origin.marker("m"));
     let second = CancelOrigin { epoch: Some(b), ..origin };
-    sc.origin = Some(second.clone());
+    sc.origin = Some(second);
     assert_eq!(sc.cursor(&stored), "0");
     assert_eq!(sc.cursor(&Value::Null), "0");
-    assert_ne!(first.marker("m"), second.marker("m"));
 }
 
 /// Record local cancel news for `(org_id, hub_id, net_id)` both in memory and
@@ -441,10 +454,9 @@ pub(crate) async fn note_local_cancel(engine: &Engine, org_id: i64, hub_id: &str
     }
 }
 
-/// The legacy and scoped pre-arrival rings have independent 2,048-entry
-/// budgets. A verified holder's permanent cancellation lives on its own row.
+/// A list of at most 2,048 entries for each hub. What a verified connection says goes to `ot.net_unsent`.
 #[nolog]
-pub(super) async fn remember<C: tokio_postgres::GenericClient + Sync>(
+async fn remember<C: tokio_postgres::GenericClient + Sync>(
     c: &C, org_id: i64, hub_id: &str, ring: &str, entry: &str,
 ) -> anyhow::Result<()> {
     c.execute(
@@ -594,13 +606,11 @@ pub(crate) async fn registered(engine: &Engine, org_id: i64, hub_id: &str) {
         .pin()
         .retain(|(oid, hid, _)| !(*oid == org_id && hid == hub_id));
     if let Ok(c) = engine.db.get().await {
-        for key in ["cancel_verified_cursors", "cancel_seen_verified"] {
-            let _ = c.execute(
-                "UPDATE ot.orgs SET net=jsonb_set(net,ARRAY[$3::text],(net->$3::text)-$2::text)
-                   WHERE id=$1 AND jsonb_typeof(net->$3::text)='object'",
-                &[&org_id, &hub_id, &key],
-            ).await;
-        }
+        let _ = c.execute(
+            "UPDATE ot.orgs SET net=jsonb_set(net,'{cancel_verified_cursors}',(net->'cancel_verified_cursors')-$2::text)
+               WHERE id=$1 AND jsonb_typeof(net->'cancel_verified_cursors')='object'",
+            &[&org_id, &hub_id],
+        ).await;
         let _ = c
             .execute(
                 "UPDATE ot.orgs

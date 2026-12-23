@@ -25,16 +25,14 @@ reported third-party route alone never establishes local custody.
   outside the transaction, using the body before reply quotes are stripped.
 - Capture the hub instance UUID and recipient owner with a cancellation
   request. A delayed poll from a replaced identity cannot withdraw a copy.
-  Hold early cancellations in `cancel_seen_routes` (2,048 entries per org
-  and hub slot, scoped by UUID, owner and message ID). For admitted copies
-  the holder row records cancellation durably. Only legacy mail uses
-  `cancel_seen` or its slot-only in-memory cache to decide a read.
+  What a verified session says goes to `ot.net_unsent` (see "One hub's
+  unsend" below). Only legacy mail uses `cancel_seen` or its slot-only
+  in-memory cache to decide a read, and `cancel_seen_routes` is only for the
+  offline fixtures.
 - Claim eligible holders concurrently under the existing three-second limit,
-  outside the transaction. A cancelled leg cannot withdraw a surviving claim.
-  With cancellation and only uncertain survivors, leave the queue pending.
-  Without cancellation retain the normal availability rule. Replacing a
-  cancelled source before publication rebuilds its stage with the other
-  holder’s locators. Retain the tombstone when all known copies are cancelled.
+  outside the transaction. If one of them says the message was taken back, the
+  agent doesn't get it, whatever another one says. Without cancellation retain
+  the normal availability rule.
   Sender settlement and recovery of additional holders remain future work.
 - `net/receiver_tests.rs` pins the two canonical vectors from Mail hub
   `08f855aa4760e92146f896c23ac043f791f36d01:docs/routing-wire-v1.json`.
@@ -134,13 +132,20 @@ sends and receives exactly as before.
   ordinary one, because its mail must arrive. A refused key and a hub that
   offers no copies are polled as before, without waiting. [decided:
   @coordinator-opus 2026-12-22 m0732da0e22da]
-- **A message taken back on one hub, while another still has a copy**, is kept
-  from the agent (`receiver::held_back`). The other hub is asked for it only once
-  its connection is 60 seconds old, so the sender's app can take it back there
-  too. If that hub still has it, it is delivered. An unsend isn't signed by the
-  sender, so one hub's word never removes another hub's copy. Known limit: with
-  the sender's app closed, the agent can still read the message. [decided:
-  @coordinator-opus 2026-12-22 m0b2c4c73f5f6]
+- **One hub's unsend counts for every hub** (`receiver::cancel`,
+  `ot.net_unsent`, migration 0118). What a hub says over its verified session
+  removes the unread message with all its copies, also one that is still being
+  downloaded. The ID is kept without a time limit, so a copy that comes later is
+  acknowledged and dropped, also after a restart, also when the unsend was heard
+  before any copy, and also as an ordinary message. A message an agent has read
+  stays, and a hub whose copy comes later is told that it was read, so the
+  sender's app can say "Already read". If a hub's own message under that ID is a
+  different one (`ot.net_receive_conflicts`), its unsend changes nothing. An
+  unsend isn't signed by the sender: whoever runs one of the hubs could remove
+  unread messages that other hubs carry too. The user was told and chose this.
+  Known limit: if Orgtree reaches only the hub that hasn't heard of the unsend,
+  the agent can still read the message. [decided: USER 2026-12-23 m45c0c25e3600
+  and m8adb7aaa0ad0; replaces the 60-second wait of m0b2c4c73f5f6]
 - **One hub never holds up another.** What is due is chosen from the hubs that can
   be asked now, each hub is asked side by side with the others, and a hub that
   gave no answer is not asked for the rest of that pass (`legs::drain`,

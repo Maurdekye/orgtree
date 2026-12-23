@@ -27,8 +27,6 @@ pub(super) struct State {
     opening: tokio::sync::Mutex<()>,
     /// messages whose files are being read for their hashes; false: one could not be read
     pub(super) hashing: std::sync::Mutex<HashMap<i64, bool>>,
-    /// mail whose agent was woken to ask a hub again (`receiver::held_back`): mail, session, when
-    pub(super) held: std::sync::Mutex<HashMap<(i64, uuid::Uuid), std::time::Instant>>,
     #[cfg(test)]
     history: std::sync::Mutex<HashMap<(i64, String), Arc<Session>>>,
 }

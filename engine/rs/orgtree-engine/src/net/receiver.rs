@@ -116,8 +116,8 @@ pub(super) async fn accept_inner(
     orginbox::admit(&tx, &[org]).await?;
     ensure!(prepared.as_ref().is_none_or(|r| r.current(e,p) && r.record["envelope"] == *m));
     let ack = Some(mid.to_owned());
-    // Only news for this authenticated identity and this instance can
-    // precede its copy. The legacy slot-only ring has no authority here.
+    // A verified connection to any hub may have said already that it was taken
+    // back. The legacy slot-only ring has no authority here.
     let origin = CancelOrigin {
         instance: v.instance,
         recipient: v.recipient_owner.into(),
@@ -206,7 +206,8 @@ pub(super) async fn accept_inner(
     if existing.is_some() {
         return Ok(ack);
     }
-    if known.is_some()
+    // Taken back, unless it was read before: then this hub is told so too.
+    if known.as_ref().is_some_and(|r| r.get::<_, Option<chrono::DateTime<chrono::Utc>>>(2).is_none())
         && !tx
             .query_one(
                 "SELECT EXISTS(SELECT 1 FROM ot.net_received_holders
@@ -512,180 +513,52 @@ async fn flush_holder(e: &Engine, p: &Part, hub: &str, addr: &str) -> Result<()>
     Ok(())
 }
 
-/// Return the original routing anchor only when ordinary withdrawal should
-/// run. A tombstone affects one leg, not its siblings or the inbox's identity.
+/// The hub whose rows `orginbox::withdraw` takes away, or None when nothing is to go. What one hub says over its
+/// verified connection ends every copy of an unread message, whichever hub brought it (USER 2026-12-23
+/// m45c0c25e3600). A message that was read stays, and the other hubs are still told so (m8adb7aaa0ad0).
 #[nolog]
-pub(crate) async fn cancel(
-    e: &Engine,
-    tx: &Transaction<'_>,
-    org: i64,
-    slug: &str,
-    hub: &str,
-    mid: &str,
-    origin: Option<&CancelOrigin>,
-    replaced: &mut Vec<String>,
-) -> Result<Option<String>> {
+pub(crate) async fn cancel(e: &Engine, tx: &Transaction<'_>, org: i64, hub: &str, mid: &str, origin: Option<&CancelOrigin>) -> Result<Option<String>> {
     let record = tx
         .query_opt(
-            "SELECT m.anchor, m.published_at IS NOT NULL, m.read_at IS NOT NULL, m.to_owner, h.instance,h.address,h.files,m.from_owner,h.cancelled
+            "SELECT m.anchor, m.read_at IS NOT NULL, m.to_owner, h.instance, jsonb_typeof(h.files)='object',
+                EXISTS(SELECT 1 FROM ot.net_received_holders c WHERE c.org_id=m.org_id AND c.net_id=m.net_id AND NOT c.cancelled),
+                EXISTS(SELECT 1 FROM ot.net_receive_conflicts x WHERE x.org_id=m.org_id AND x.net_id=m.net_id AND x.hub=$3)
          FROM ot.net_received m LEFT JOIN ot.net_received_holders h
            ON (h.org_id,h.net_id,h.hub)=(m.org_id,m.net_id,$3)
          WHERE m.org_id=$1 AND m.net_id=$2",
             &[&org, &mid, &hub],
         )
         .await?;
-    // Record pre-arrival evidence under the same admission lock as accept.
     // Legacy cancellations can still withdraw legacy mail, never a holder.
     let Some(origin) = origin else {
         return Ok(record.is_none().then(|| hub.into()));
     };
     ensure!(origin.current(e, org, hub), "cancellation binding changed");
-    let Some(row) = record
-        .as_ref()
-        .filter(|r| r.get::<_, Option<uuid::Uuid>>(4).is_some())
-    else {
-        // The unbound ring exists only for the original offline adapter.
-        // It never suppresses a signed copy, even in a test build.
-        if origin.epoch.is_some() || cfg!(test) {
-            super::cancels::remember(tx, org, hub, origin.ring(), &origin.marker(mid)).await?;
-        }
-        return Ok(record.is_none().then(|| hub.into()));
-    };
-    if origin.recipient != row.get::<_, &str>(3) || origin.instance != row.get::<_, uuid::Uuid>(4) {
+    let here: Option<uuid::Uuid> = record.as_ref().and_then(|r| r.get(3));
+    if here.is_none() && record.as_ref().is_some_and(|r| r.get(6)) {
+        // what this hub has under the ID is another message
         return Ok(None);
     }
-    // A hub tells a new session every unsend again. This one is done.
-    if row.get::<_, Option<bool>>(8) == Some(true) {
+    if origin.epoch.is_some() || (cfg!(test) && here.is_none()) {
+        origin.remember(tx, org, hub, mid).await?;
+    }
+    let Some(row) = record else { return Ok(Some(hub.into())) };
+    // An ordinary poll has no say over verified copies. Only the offline
+    // fixtures hold copies without a signature, each for its own hub.
+    if origin.epoch.is_none() && !(cfg!(test) && here == Some(origin.instance) && row.get::<_, Option<bool>>(4) != Some(true)) {
         return Ok(None);
     }
-    let proof:Option<Value> = row.get(6);
-    if proof.as_ref().is_some_and(Value::is_object) {
-        // An ordinary poll can still consume legacy news on this hub.
-        // The bound cursor will replay the page when trust is available.
-        if origin.epoch.is_none() { return Ok(None); }
-        if !e.net.parts.load().iter().any(|p| p.org_id == org && payload::retained(e,p,hub,row.get(5),mid,row.get(7),proof.as_ref())) {
-            // asked again only when the connection changed meanwhile. A copy this hub's session can't confirm
-            // stays as it is, and the unsends after it are still reached
-            ensure!(origin.current(e, org, hub), "cancellation binding changed");
-            tracing::warn!(org_id = org, hub, net_id = mid, "an unsend named a copy this hub's keys do not confirm; it was not applied");
-            return Ok(None);
-        }
-    } else if !cfg!(test) {
+    // A hub tells a new session every unsend again. A finished one stays so.
+    if origin.recipient != row.get::<_, &str>(2) || !row.get::<_, bool>(5) {
         return Ok(None);
     }
-    let anchor: String = row.get(0);
-    let n = tx
-        .execute(
-            "UPDATE ot.net_received_holders SET cancelled=true
-         WHERE org_id=$1 AND net_id=$2 AND hub=$3 AND NOT cancelled",
-            &[&org, &mid, &hub],
-        )
-        .await?;
-    if n == 0 || row.get::<_, bool>(2) {
-        return Ok(None);
-    }
-    // a hub that was removed from the organization says nothing more of its copy
-    let other = tx
-        .query_opt(
-            &format!("SELECT h.hub,h.address,h.thread_ref,h.files FROM ot.net_received_holders h
-         WHERE h.org_id=$1 AND h.net_id=$2 AND NOT h.cancelled AND {} ORDER BY h.fetched_at,h.hub LIMIT 1", super::listed("h")),
-            &[&org, &mid],
-        )
-        .await?;
-    let Some(other) = other else {
-        return Ok(Some(anchor));
-    };
-    if hub == anchor && !row.get::<_, bool>(1) {
-        // The original source went away before publication.
-        replaced.extend(restage(e, tx, org, slug, mid, hub, &other).await?);
-    }
-    Ok(None)
-}
-
-/// A hub that is just back can hear of an unsend only from the sender's app, which must reach it first. A message
-/// already taken back on another hub is not asked for there before this much of the connection has passed
-/// (@coordinator-opus 2026-12-22 m0b2c4c73f5f6). Known limit: with the sender's app closed, it is still delivered.
-const UNSEND_GRACE: std::time::Duration = std::time::Duration::from_secs(60);
-
-#[nolog]
-fn heard_out(e: &Engine, org: i64, hub: &str) -> bool {
-    e.net.status.pin().get(&(org, hub.to_owned())).and_then(|s| s.since).is_some_and(|at| at.elapsed() >= UNSEND_GRACE)
-}
-
-/// Fixtures: this connection began longer ago than `UNSEND_GRACE`.
-#[cfg(test)]
-#[nolog]
-pub(super) fn long_connected(e: &Engine, org: i64, hub: &str) {
-    let since = Some(std::time::Instant::now() - UNSEND_GRACE);
-    e.net.status.pin().insert((org, hub.to_owned()), super::Status { connected: true, since, ..Default::default() });
-}
-
-/// Unread mail its sender took back on one hub, while another hub's copy may still stand (`claim_batch` holds it
-/// back). Once every other copy is on a hub that was removed, it is withdrawn; when one of those hubs can be asked
-/// again, its agent is woken to ask: once for each connection, then every few minutes.
-#[nolog]
-pub(super) async fn held_back(e: &std::sync::Arc<Engine>) -> Result<()> {
-    const AGAIN: std::time::Duration = std::time::Duration::from_secs(300);
-    let orgs: Vec<i64> = e.net.parts.load().iter().map(|p| p.org_id).collect();
-    let rows = e
-        .db
-        .get()
-        .await?
-        .query(
-            &format!("SELECT m.id,m.org_id,m.recipient_agent_id,m.net_id,
-                    COALESCE((SELECT jsonb_agg(jsonb_build_array(h.hub,h.address)) FROM ot.net_received_holders h
-                      WHERE h.org_id=m.org_id AND h.net_id=m.net_id AND NOT h.cancelled AND {}),'[]')
-               FROM ot.mail m JOIN ot.net_received r ON r.org_id=m.org_id AND r.net_id=m.net_id
-              WHERE m.org_id=ANY($1) AND m.state='pending' AND m.net_id IS NOT NULL AND r.read_at IS NULL
-                AND EXISTS (SELECT 1 FROM ot.net_received_holders c WHERE c.org_id=m.org_id AND c.net_id=m.net_id AND c.cancelled)", super::listed("h")),
-            &[&orgs],
-        )
-        .await?;
-    let asked = &e.net.payload.held;
-    asked.lock().unwrap_or_else(|p| p.into_inner()).retain(|(mail, _), _| rows.iter().any(|r| r.get::<_, i64>(0) == *mail));
-    for r in rows {
-        let (mail, org, agent, mid): (i64, i64, Option<i64>, String) = (r.get(0), r.get(1), r.get(2), r.get(3));
-        let left: Value = r.get(4);
-        let left = left.as_array().map(Vec::as_slice).unwrap_or_default();
-        if left.is_empty() {
-            orginbox::withdraw_abandoned(e, org, &mid).await?;
-            continue;
-        }
-        let epoch = left.iter().find_map(|h| {
-            let (hub, address) = (h[0].as_str()?, h[1].as_str()?);
-            let session = e.net.parts.load().iter().find(|p| p.org_id == org).and_then(|p| payload::capture(e, p, hub, address))?;
-            (!super::backed_off(e, address) && heard_out(e, org, hub)).then_some(session.epoch)
-        });
-        let (Some(epoch), Some(agent)) = (epoch, agent) else { continue };
-        let now = std::time::Instant::now();
-        let due = {
-            let mut asked = asked.lock().unwrap_or_else(|p| p.into_inner());
-            let due = asked.get(&(mail, epoch)).is_none_or(|at| now.duration_since(*at) >= AGAIN);
-            if due { asked.insert((mail, epoch), now); }
-            due
-        };
-        if due { crate::runtime::wake(e, org, agent); }
-    }
-    Ok(())
-}
-
-/// Every copy of an unread message is withdrawn or on a hub that was removed, and at least one was withdrawn:
-/// the message goes too. Returns the hub its inbox row names.
-#[nolog]
-pub(crate) async fn abandoned(tx: &Transaction<'_>, org: i64, mid: &str) -> Result<Option<String>> {
-    let anchor: Option<String> = tx
-        .query_opt(
-            &format!("SELECT m.anchor FROM ot.net_received m WHERE m.org_id=$1 AND m.net_id=$2 AND m.read_at IS NULL
-                AND EXISTS (SELECT 1 FROM ot.net_received_holders c WHERE c.org_id=m.org_id AND c.net_id=m.net_id AND c.cancelled)
-                AND NOT EXISTS (SELECT 1 FROM ot.net_received_holders h WHERE h.org_id=m.org_id AND h.net_id=m.net_id AND NOT h.cancelled AND {})", super::listed("h")),
-            &[&org, &mid],
-        )
-        .await?
-        .map(|r| r.get(0));
-    if anchor.is_some() {
-        tx.execute("UPDATE ot.net_received_holders SET cancelled=true WHERE org_id=$1 AND net_id=$2 AND NOT cancelled", &[&org, &mid]).await?;
-    }
-    Ok(anchor)
+    let read: bool = row.get(1);
+    tx.execute(
+        "UPDATE ot.net_received_holders SET cancelled=true WHERE org_id=$1 AND net_id=$2 AND (hub=$3 OR NOT $4) AND NOT cancelled",
+        &[&org, &mid, &hub, &read],
+    )
+    .await?;
+    Ok((!read).then(|| row.get(0)))
 }
 
 /// Rebuild an unpublished message's download plan with another holder's handles
@@ -706,8 +579,8 @@ async fn restage(
     let Some(stage) = tx
         .query_opt(
             "DELETE FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2 AND hub=$3
-             AND state IN ('queued','retry_wait','failed','downloading','delivering','cancelled')
-             RETURNING envelope,id,state,cancelled_by,error,created_at",
+             AND state IN ('queued','retry_wait','failed','downloading')
+             RETURNING envelope,id,created_at",
             &[&org, &mid, &hub],
         )
         .await?
@@ -728,30 +601,11 @@ async fn restage(
     }
     incoming::enqueue(e, tx, org, slug, &next, other.get(1), &envelope).await?;
     // The sender's later messages still wait for this one.
-    let new: String = tx
-        .query_one(
-            "UPDATE ot.net_incoming SET created_at=$4 WHERE org_id=$1 AND net_id=$2 AND hub=$3 AND state='queued' RETURNING id",
-            &[&org, &mid, &next, &stage.get::<_, chrono::DateTime<chrono::Utc>>(5)],
-        )
-        .await?
-        .get(0);
-    if stage.get::<_, &str>(2) == "cancelled" {
-        // A local pause belongs to the message. Move it atomically
-        // with the anchor, using a new ID so the retired writer and
-        // its cleanup cannot race the replacement's files or Retry.
-        tx.execute(
-            "UPDATE ot.net_incoming SET state='cancelled',cancelled_by=$2,error=$3 WHERE id=$1",
-            &[&new, &stage.get::<_, Option<String>>(3), &stage.get::<_, Option<String>>(4)],
-        )
-        .await?;
-        // A pending agent-cancel notice must resolve on the new ID.
-        tx.execute(
-            "UPDATE ot.net_transfer_failures SET message_key=$3,detail=jsonb_set(detail,'{transfer_id}',to_jsonb($3::text))
-             WHERE org_id=$1 AND message_key=$2 AND NOT resolved",
-            &[&org, &old, &new],
-        )
-        .await?;
-    }
+    tx.execute(
+        "UPDATE ot.net_incoming SET created_at=$4 WHERE org_id=$1 AND net_id=$2 AND hub=$3 AND state='queued'",
+        &[&org, &mid, &next, &stage.get::<_, chrono::DateTime<chrono::Utc>>(2)],
+    )
+    .await?;
     tx.execute("UPDATE ot.net_received SET anchor=$3 WHERE org_id=$1 AND net_id=$2", &[&org, &mid, &next]).await?;
     Ok(Some(old))
 }
@@ -876,7 +730,7 @@ pub(crate) async fn claim_batch(
             && (origin.epoch.is_some() || !proof.as_ref().is_some_and(Value::is_object))
             && payload::retained(e, p, &hub, row.get(4), &mid, row.get(9), proof.as_ref())
             && origin.current(e, org, &hub)
-            && (!unsent.contains(&mid) || heard_out(e, org, &hub))
+            && !unsent.contains(&mid)
         {
             tracked.insert((mid, hub), origin);
         }
@@ -917,25 +771,21 @@ pub(crate) async fn claim_batch(
  "SELECT h.hub,h.cancelled,m.read_at IS NOT NULL FROM ot.net_received m JOIN ot.net_received_holders h USING(org_id,net_id)
  WHERE m.org_id=$1 AND m.net_id=$2 AND m.anchor=$3 AND m.published_at IS NOT NULL
  AND EXISTS(SELECT 1 FROM ot.org_inbox WHERE org_id=$1 AND dir='in' AND net_id=$2 AND hub=$3 AND set_aside_at IS NULL)",&[&org,&mid,&anchor]).await?;
-        let mut cancelled = false;
         let mut claimed = Vec::new();
         if holders.is_empty() {
             continue;
         }
         if !holders[0].get::<_, bool>(2) {
+            // Taken back on any hub: the agent doesn't get it, whatever another hub answered.
+            if holders.iter().any(|h| h.get(1)) {
+                continue;
+            }
             for h in holders {
                 let hub: String = h.get(0);
-                if h.get::<_, bool>(1) {
-                    cancelled = true;
-                } else if outcomes.get(&(mid.clone(), hub.clone())) == Some(&ClaimOutcome::Claimed)
+                if outcomes.get(&(mid.clone(), hub.clone())) == Some(&ClaimOutcome::Claimed)
                 {
                     claimed.push(hub);
                 }
-            }
-            // Uncertain survivors stay pending, not withdrawn. In the absence
-            // of any cancellation retain the existing availability fallback.
-            if cancelled && claimed.is_empty() {
-                continue;
             }
             tx.execute(
                 "UPDATE ot.net_received SET read_at=now() WHERE org_id=$1 AND net_id=$2",

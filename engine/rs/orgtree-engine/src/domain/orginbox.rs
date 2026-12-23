@@ -1442,36 +1442,18 @@ pub(crate) async fn cancel_inbound_from(engine: &Engine, org_id: i64, hub: &str,
     let tx = client.transaction().await?;
     admit(&tx, &[org_id]).await?;
 
-    let mut staged_ids = Vec::new();
     let binding_ok = || origin.is_none_or(|o| o.current(engine, org_id, hub));
-    let Some(anchor) = crate::net::receiver::cancel(engine, &tx, org_id, &org.slug, hub, net_id, origin, &mut staged_ids).await? else {
+    let Some(anchor) = crate::net::receiver::cancel(engine, &tx, org_id, hub, net_id, origin).await? else {
         anyhow::ensure!(binding_ok(), "cancellation binding changed before commit");
         tx.commit().await?;
-        drop(client);
-        clean_cancelled_stages(engine, &org.slug, &staged_ids).await;
-        if !staged_ids.is_empty() {
-            changes::notify_id(engine, org_id, vec![Change::OrgInbox]);
-            crate::net::kick(engine);
-        }
         return Ok(false);
     };
-    withdraw(engine, &org, tx, &anchor, net_id, staged_ids, binding_ok).await
-}
-
-/// An unread message no hub of the organization stands for any more (`receiver::abandoned`).
-#[nolog]
-pub(crate) async fn withdraw_abandoned(engine: &Engine, org_id: i64, net_id: &str) -> Result<bool> {
-    let Some(org) = engine.orgs.by_id(org_id) else { return Ok(false) };
-    let mut client = engine.db.get().await?;
-    let tx = client.transaction().await?;
-    admit(&tx, &[org_id]).await?;
-    let Some(anchor) = crate::net::receiver::abandoned(&tx, org_id, net_id).await? else { return Ok(false) };
-    withdraw(engine, &org, tx, &anchor, net_id, Vec::new(), || true).await
+    withdraw(engine, &org, tx, &anchor, net_id, binding_ok).await
 }
 
 /// Take an inbound message off every list it is on, unless somebody read it, and commit.
 #[nolog]
-async fn withdraw(engine: &Engine, org: &Arc<crate::orgs::OrgHandle>, tx: deadpool_postgres::Transaction<'_>, hub: &str, net_id: &str, mut staged_ids: Vec<String>,
+async fn withdraw(engine: &Engine, org: &Arc<crate::orgs::OrgHandle>, tx: deadpool_postgres::Transaction<'_>, hub: &str, net_id: &str,
                   binding_ok: impl Fn() -> bool) -> Result<bool> {
     let org_id = org.id;
     let staged = tx
@@ -1482,7 +1464,7 @@ async fn withdraw(engine: &Engine, org: &Arc<crate::orgs::OrgHandle>, tx: deadpo
             &[&org_id, &hub, &net_id],
         )
         .await?;
-    staged_ids.extend(staged.iter().map(|r| r.get::<_,String>(0)));
+    let staged_ids: Vec<String> = staged.iter().map(|r| r.get(0)).collect();
 
     let pending_mail = tx
         .query(

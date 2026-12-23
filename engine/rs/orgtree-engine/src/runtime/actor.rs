@@ -1567,8 +1567,8 @@ struct Actor {
     /// admissions refused in a row for a configuration change, and when the
     /// next try is due (decision 62)
     admit_refusals: u32,
-    /// Mail the last start held back: a sender took it back on one hub, and another hub's copy is not settled.
-    /// `net::receiver::held_back` wakes the agent when that hub can be asked.
+    /// Mail the last start held back because its sender took it back. Asking for it again at once would only hold
+    /// it back again: a row still there goes when the hub tells the next connection of it.
     held_mail: std::collections::HashSet<i64>,
     admit_retry: Option<Instant>,
     /// the message tool call being written, watched for its `metadata`

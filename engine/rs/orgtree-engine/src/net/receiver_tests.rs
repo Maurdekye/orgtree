@@ -31,7 +31,6 @@ pub(crate) async fn pair() -> (World, [FakeHub290; 2]) {
             w.engine.net.presence.hub_id_read(w.org, id).as_deref(),
             Some(UUIDS[i])
         );
-        receiver::long_connected(&w.engine, w.org, id);
     }
     (w, h)
 }
@@ -202,37 +201,27 @@ async fn claim(w: &World, mid: &str) -> crate::domain::mail::HubClaimBatch {
 #[tokio::test]
 #[ignore = "requires an isolated orginbox_queue_fixture database"]
 #[nolog]
-async fn partial_cancel_preserves_other_claim_and_late_holder_read() {
+async fn a_hub_whose_copy_comes_after_the_read_is_told_of_it() {
     let (w, h) = pair().await;
-    for mid in ["partial", "late"] {
-        let m = message(mid);
-        for hub in &h {
-            assert_eq!(sender_send(&hub.addr, m.clone()).await.0, 200);
-        }
-        inject(&w, 0, &m).await.unwrap();
-        publish(&w).await;
-        if mid == "partial" {
-            inject(&w, 1, &m).await.unwrap();
-            assert_eq!(sender_cancel(&h[0].addr, mid).await.0, 200);
-        }
-        let batch = claim(&w, mid).await;
-        assert_eq!(batch.hub_claimed_ids.len(), 1);
-        assert_eq!(count(&w, mid).await, (1, 1));
-        if mid == "late" {
-            inject(&w, 1, &m).await.unwrap();
-        }
-        flush_receipts_for_test(&w.engine, &w.part).await;
-        assert_eq!(sent(&h[1], mid, "read"), 1);
-        assert_eq!(sent(&h[0], mid, "read"), 1);
+    let m = message("late");
+    for hub in &h {
+        assert_eq!(sender_send(&hub.addr, m.clone()).await.0, 200);
     }
+    inject(&w, 0, &m).await.unwrap();
+    publish(&w).await;
+    assert_eq!(claim(&w, "late").await.hub_claimed_ids.len(), 1);
+    inject(&w, 1, &m).await.unwrap();
+    flush_receipts_for_test(&w.engine, &w.part).await;
+    assert_eq!((count(&w, "late").await, sent(&h[0], "late", "read"), sent(&h[1], "late", "read")), ((1, 1), 1, 1));
 }
 
 #[tokio::test]
 #[ignore = "requires an isolated orginbox_queue_fixture database"]
 #[nolog]
-async fn cancel_all_or_uncertain_never_reads_cancelled_leg() {
+async fn a_message_one_hub_says_was_taken_back_is_never_read() {
     let (w, h) = pair().await;
-    for mid in ["uncertain", "allgone"] {
+    // the other hub doesn't know it, or says the same
+    for mid in ["unknown", "allgone"] {
         let m = message(mid);
         for i in 0..2 {
             if i == 0 || mid == "allgone" {
@@ -248,18 +237,11 @@ async fn cancel_all_or_uncertain_never_reads_cancelled_leg() {
         let b = claim(&w, mid).await;
         assert!(b.approved_ids.is_empty());
         assert_eq!(b.cancelled_ids.len(), 1);
-        if mid == "uncertain" {
-            assert_eq!(count(&w, mid).await, (1, 1));
-            assert_eq!(sender_send(&h[1].addr, m.clone()).await.0, 200);
-            assert_eq!(claim(&w, mid).await.approved_ids.len(), 1);
-            assert_eq!(sent(&h[0], mid, "read"), 1);
-        } else {
-            for i in 0..2 {
-                inject(&w, i, &m).await.unwrap();
-            }
-            publish(&w).await;
-            assert_eq!(count(&w, mid).await, (0, 0));
+        for i in 0..2 {
+            inject(&w, i, &m).await.unwrap();
         }
+        publish(&w).await;
+        assert_eq!(count(&w, mid).await, (0, 0));
     }
 }
 
@@ -311,84 +293,41 @@ async fn conflicting_content_and_untrusted_routes_do_not_earn_receipts() {
 #[tokio::test]
 #[ignore = "requires an isolated orginbox_queue_fixture database"]
 #[nolog]
-async fn attachment_fails_closed_and_surviving_holder_uses_own_locator() {
+async fn attachment_fails_closed_and_a_paused_download_goes_with_its_message() {
     let (mut w, h) = pair().await;
-    for mid in ["good", "corrupt"] {
+    let give = |bytes: &[u8]| h[0].state.lock().unwrap().attachments.insert("corrupt-0".into(), bytes.to_vec());
+    for mid in ["paused", "corrupt"] {
         for i in 0..2 {
             let mut m = message(mid);
-            let fid = format!("{mid}-{i}");
-            m["attachments"] = json!([{"id":fid,"name":"one.txt","bytes":3,"sha256":sha(b"abc")}]);
-            if i == 1 {
-                h[i].state.lock().unwrap().attachments.insert(
-                    fid,
-                    if mid == "good" {
-                        b"abc".to_vec()
-                    } else {
-                        b"xyz".to_vec()
-                    },
-                );
-            }
+            m["attachments"] = json!([{"id":format!("{mid}-{i}"),"name":"one.txt","bytes":3,"sha256":sha(b"abc")}]);
             inject(&w, i, &m).await.unwrap();
         }
-        let paused = if mid == "corrupt" {
-            let id: String = w.c.query_one(
-                "SELECT id FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2 AND hub='h1'",
-                &[&w.org, &mid],
-            ).await.unwrap().get(0);
-            control::change(&w.engine, w.org, Some(w.front), &id, "cancel").await.unwrap();
-            Some(id)
-        } else { None };
-        cancel_news(&w, &cancel_request(&w).await, &[mid]).await;
-        if mid == "good" {
-            publish(&w).await;
-            assert_eq!(count(&w, mid).await, (1, 1));
-            assert!(w.front_rx.try_recv().is_ok());
-            flush_receipts_for_test(&w.engine, &w.part).await;
-            assert_eq!(sent(&h[0], mid, "delivered"), 0);
-            assert_eq!(sent(&h[1], mid, "delivered"), 1);
-        } else {
-            let old = paused.unwrap();
-            let id: String = w.c.query_one(
-                "SELECT n.id FROM ot.net_incoming n JOIN ot.net_received m USING(org_id,net_id)
-                 JOIN ot.net_downloads d ON d.incoming_id=n.id
-                 JOIN ot.net_transfer_failures f ON f.message_key=n.id AND NOT f.resolved
-                 WHERE n.org_id=$1 AND n.net_id=$2 AND n.hub='h2' AND m.anchor=n.hub
-                   AND n.state='cancelled' AND n.cancelled_by=$3 AND f.detail->>'transfer_id'=n.id
-                   AND d.route->>2='corrupt-1' AND d.confirmed=0 AND NOT d.complete",
-                &[&w.org, &mid, &format!("agent:{}",w.front)],
-            ).await.unwrap().get(0);
-            assert_ne!(old, id);
-            assert!(incoming::claim(&w.engine, &HashSet::new()).await.unwrap().is_none());
-            control::change(&w.engine, w.org, None, &id, "retry").await.unwrap();
-            assert!(w.c.query_one("SELECT resolved FROM ot.net_transfer_failures WHERE message_key=$1",
-                &[&id]).await.unwrap().get::<_,bool>(0));
-            let (job, p) = incoming::claim(&w.engine, &HashSet::new())
-                .await
-                .unwrap()
-                .unwrap();
-            let err = incoming::run(&w.engine, &p, &job).await.unwrap_err();
-            assert!(err.to_string().contains("file differs"), "{err}");
-            incoming::settle(&w.engine, &job, Err(err)).await.unwrap();
-            assert_eq!(count(&w, mid).await, (0, 0));
-            assert!(w.front_rx.try_recv().is_err());
-            assert_eq!(job.id, id);
-            assert!(w.c.query_one(
-                "SELECT NOT complete AND processed=0 AND confirmed=0 AND validator IS NULL AND total=3
-                   FROM ot.net_downloads WHERE incoming_id=$1", &[&id],
-            ).await.unwrap().get::<_,bool>(0));
-            // The bad three-byte file is still on disk. A complete shortcut
-            // or stale resume will fail to publish the corrected bytes.
-            h[1].state.lock().unwrap().attachments.insert("corrupt-1".into(), b"abc".to_vec());
-            control::change(&w.engine, w.org, None, &id, "retry").await.unwrap();
-            publish(&w).await;
-            assert_eq!(count(&w, mid).await, (1, 1));
-            assert!(w.front_rx.try_recv().is_ok());
-            assert!(w.front_rx.try_recv().is_err());
-            flush_receipts_for_test(&w.engine, &w.part).await;
-            assert_eq!(sent(&h[0], mid, "delivered"), 0);
-            assert_eq!(sent(&h[1], mid, "delivered"), 1);
-        }
     }
+    let id: String = w.c.query_one("SELECT id FROM ot.net_incoming WHERE org_id=$1 AND net_id='paused'", &[&w.org]).await.unwrap().get(0);
+    control::change(&w.engine, w.org, Some(w.front), &id, "cancel").await.unwrap();
+    cancel_news(&w, &cancel_request(&w).await, &["paused"]).await;
+    assert_eq!(left(&w, "paused").await, (0, 0, 0, 0));
+    give(b"xyz");
+    let (job, p) = incoming::claim(&w.engine, &HashSet::new()).await.unwrap().unwrap();
+    let err = incoming::run(&w.engine, &p, &job).await.unwrap_err();
+    assert!(err.to_string().contains("file differs"), "{err}");
+    incoming::settle(&w.engine, &job, Err(err)).await.unwrap();
+    assert_eq!(count(&w, "corrupt").await, (0, 0));
+    assert!(w.front_rx.try_recv().is_err());
+    assert!(w.c.query_one(
+        "SELECT NOT complete AND processed=0 AND confirmed=0 AND validator IS NULL AND total=3
+           FROM ot.net_downloads WHERE incoming_id=$1", &[&job.id],
+    ).await.unwrap().get::<_,bool>(0));
+    // The bad three-byte file is still on disk. A complete shortcut
+    // or stale resume will fail to publish the corrected bytes.
+    give(b"abc");
+    control::change(&w.engine, w.org, None, &job.id, "retry").await.unwrap();
+    publish(&w).await;
+    assert_eq!(count(&w, "corrupt").await, (1, 1));
+    assert!(w.front_rx.try_recv().is_ok());
+    assert!(w.front_rx.try_recv().is_err());
+    flush_receipts_for_test(&w.engine, &w.part).await;
+    assert_eq!((sent(&h[0], "corrupt", "delivered"), sent(&h[1], "corrupt", "delivered")), (1, 1));
 }
 
 #[tokio::test]
@@ -722,9 +661,13 @@ async fn signed_cancellation_session(w: &World, h: &FakeHub290) {
     assert_eq!(payload::receive(&w.engine, &w.part, &first, &poll, &m).await.unwrap().as_deref(), Some(mid));
     assert_eq!(w.c.query_one("SELECT count(*) FROM ot.net_received WHERE org_id=$1 AND net_id=$2",
         &[&w.org, &mid]).await.unwrap().get::<_,i64>(0), 0);
-    // Same identity and key, different session. Neither a delayed poll
-    // nor its old cursor and marker may suppress this copy.
+    // It counts in a later session too, though that one reads the unsends from the start again.
     let second = bind();
+    assert_eq!(payload::receive(&w.engine, &w.part, &second, &poll, &m).await.unwrap().as_deref(), Some(mid));
+    assert_eq!(left(w, mid).await, (0, 0, 0, 0));
+    // Same identity and key, different session: a delayed poll of the old
+    // one says nothing any more. Without it, the copy is taken.
+    w.c.execute("DELETE FROM ot.net_unsent", &[]).await.unwrap();
     assert_ne!(first.epoch, second.epoch);
     cancel_news(w, &early, &[mid]).await;
     let (now, cursor) = cancel_page(w).await;
@@ -1283,68 +1226,6 @@ async fn a_connection_lost_while_a_message_is_claimed_still_delivers_it() {
 #[tokio::test]
 #[ignore = "requires an isolated orginbox_queue_fixture database"]
 #[nolog]
-async fn held_back_mail_wakes_its_agent_once_for_each_connection() {
-    let (mut w, h, poll) = signed_pair().await;
-    configured(&w, &w.part.hubs).await;
-    arrives(&w, &h[0], &poll, "held").await;
-    receive_file(&w, &poll, 1, "held", b"abc").await;
-    cancel_news(&w, &cancel_request(&w).await, &["held"]).await;
-    assert_eq!(count(&w, "held").await, (1, 1), "the other hub's copy still stands");
-    while w.front_rx.try_recv().is_ok() {}
-    w.engine.net.payload.close_for_test(w.org, "h2");
-    receiver::held_back(&w.engine).await.unwrap();
-    assert!(w.front_rx.try_recv().is_err(), "nobody to ask yet");
-    let key = HubKey::new(2, 1);
-    payload::live::observe(&w.engine, w.org, "h2", &h[1].addr, &health_of(UUIDS[1], &[key.wire()]), None).await;
-    for _ in 0..3 {
-        receiver::held_back(&w.engine).await.unwrap();
-    }
-    assert!(w.front_rx.try_recv().is_ok());
-    assert!(w.front_rx.try_recv().is_err(), "once");
-}
-
-#[tokio::test]
-#[ignore = "requires an isolated orginbox_queue_fixture database"]
-#[nolog]
-async fn a_message_taken_back_on_one_hub_is_not_asked_for_as_soon_as_the_other_is_back() {
-    let (mut w, h, poll) = signed_pair().await;
-    configured(&w, &w.part.hubs).await;
-    for (n, mid) in ["heard", "never"].into_iter().enumerate() {
-        assert_eq!(sender_send(&h[1].addr, json!({"id": mid, "to": RECIPIENT_SLUG, "body": "x"})).await.0, 200);
-        arrives(&w, &h[0], &poll, mid).await;
-        receive_file(&w, &poll, 1, mid, b"abc").await;
-        cancel_news(&w, &cancel_request(&w).await, &[mid]).await;
-        // the other hub was down and is back
-        set_status(&w.engine, w.org, "h2", false, Some("unreachable".into()));
-        presence::hub_features_known(&w.engine, w.org, "h2", &h[1].addr).await.unwrap();
-        payload::live::observe(&w.engine, w.org, "h2", &h[1].addr, &health_of(UUIDS[1], &[HubKey::new(2, 1).wire()]), None).await;
-        set_status(&w.engine, w.org, "h2", true, None);
-        assert!(payload::capture(&w.engine, &w.part, "h2", &h[1].addr).is_some());
-        while w.front_rx.try_recv().is_ok() {}
-        receiver::held_back(&w.engine).await.unwrap();
-        assert!(w.front_rx.try_recv().is_err(), "nobody is started for it yet");
-        let batch = claim(&w, mid).await;
-        assert_eq!((batch.approved_ids.len(), batch.cancelled_ids.len()), (0, 1), "{mid}: the agent does not get the text");
-        assert_eq!(h[1].state.lock().unwrap().claim_calls, 0, "the hub is not asked");
-        assert_eq!(count(&w, mid).await, (1, 1));
-        if n == 0 {
-            // the sender's app passes the unsend on there too
-            let s = payload::capture(&w.engine, &w.part, "h2", &h[1].addr).unwrap();
-            let origin = cancels::CancelOrigin { instance: UUIDS[1].parse().unwrap(), recipient: receiver::owner(&w.part), epoch: Some(s.epoch) };
-            crate::domain::orginbox::cancel_inbound_from(&w.engine, w.org, "h2", mid, Some(&origin)).await.unwrap();
-            assert_eq!(count(&w, mid).await, (0, 0));
-        }
-    }
-    // POSITIVE CONTROL: the hub never hears of the unsend, and its copy is delivered after the wait
-    receiver::long_connected(&w.engine, w.org, "h2");
-    receiver::held_back(&w.engine).await.unwrap();
-    assert!(w.front_rx.try_recv().is_ok());
-    assert_eq!(claim(&w, "never").await.approved_ids.len(), 1);
-}
-
-#[tokio::test]
-#[ignore = "requires an isolated orginbox_queue_fixture database"]
-#[nolog]
 async fn a_poller_pauses_while_an_answer_leaves_a_message_behind() {
     let hub = spawn_hub_290(&["poll", "threads", "client_kinds", "cancel_send"]).await;
     let w = setup_world(&hub.addr).await;
@@ -1376,4 +1257,128 @@ async fn a_poller_pauses_while_an_answer_leaves_a_message_behind() {
     wait_for("the message is taken", Duration::from_secs(8), || async { hub.state.lock().unwrap().acked.iter().any(|x| x == "twice") }).await;
     stop.cancel();
     task.await.unwrap();
+}
+
+// ---------------------------------------------------------------- one hub's unsend counts for every hub (USER 2026-12-23 m45c0c25e3600)
+
+/// What is left of a message: inbox rows, agent mail, downloads, copies that still count.
+#[nolog]
+async fn left(w: &World, mid: &str) -> (i64, i64, i64, i64) {
+    let r = w.c.query_one("SELECT (SELECT count(*) FROM ot.net_incoming WHERE org_id=$1 AND net_id=$2 AND state<>'complete'),
+        (SELECT count(*) FROM ot.net_received_holders WHERE org_id=$1 AND net_id=$2 AND NOT cancelled)", &[&w.org, &mid]).await.unwrap();
+    let (inbox, mail) = count(w, mid).await;
+    (inbox, mail, r.get(0), r.get(1))
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn one_hubs_unsend_removes_the_message_and_every_later_copy() {
+    let (w, h, poll) = signed_pair().await;
+    for hub in 0..2 {
+        for mid in ["both", "download", "one"] {
+            h[hub].state.lock().unwrap().attachments.insert(file_id(mid, hub), b"abc".to_vec());
+        }
+    }
+    // unread, with a copy from each hub
+    arrives(&w, &h[0], &poll, "both").await;
+    receive_file(&w, &poll, 1, "both", b"abc").await;
+    // unread, the other hub's copy comes later
+    arrives(&w, &h[0], &poll, "one").await;
+    // still to be downloaded, with a copy from each hub
+    receive_file(&w, &poll, 0, "download", b"abc").await;
+    receive_file(&w, &poll, 1, "download", b"abc").await;
+    cancel_news(&w, &cancel_request(&w).await, &["both", "one", "download", "never"]).await;
+    for mid in ["both", "one", "download"] {
+        assert_eq!(left(&w, mid).await, (0, 0, 0, 0), "{mid}");
+    }
+    // after a restart too, and from the hub that said so as well; the hub is told that it needn't give it again
+    new_session(&w).await;
+    for (mid, hub) in [("one", 1), ("never", 1), ("never", 0)] {
+        assert_eq!(receive_file(&w, &poll, hub, mid, b"abc").await.as_deref(), Some(mid));
+        assert!(download(&w).await.is_none());
+        assert_eq!(left(&w, mid).await, (0, 0, 0, 0), "{mid} from hub {hub}");
+    }
+    // a hub whose key was refused is polled as an ordinary one
+    super::deliver_inbound(&w.engine, &w.part, "h2", &h[1].addr, &message("never")).await.unwrap();
+    assert_eq!(left(&w, "never").await, (0, 0, 0, 0));
+    // POSITIVE CONTROL: other mail comes both ways
+    receive_file(&w, &poll, 1, "wanted", b"abc").await;
+    h[1].state.lock().unwrap().attachments.insert(file_id("wanted", 1), b"abc".to_vec());
+    download(&w).await;
+    super::deliver_inbound(&w.engine, &w.part, "h2", &h[1].addr, &message("ordinary")).await.unwrap();
+    assert_eq!((count(&w, "wanted").await, count(&w, "ordinary").await), ((1, 1), (1, 1)));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_message_already_read_stays_and_a_later_hub_is_told_it_was_read() {
+    let (w, h, poll) = signed_pair().await;
+    arrives(&w, &h[0], &poll, "read").await;
+    assert_eq!(claim(&w, "read").await.approved_ids.len(), 1);
+    cancel_news(&w, &cancel_request(&w).await, &["read"]).await;
+    assert_eq!(count(&w, "read").await, (1, 1));
+    // the sender's app asks this hub as well, and must hear "Already read"
+    assert_eq!(receive_file(&w, &poll, 1, "read", b"abc").await.as_deref(), Some("read"));
+    flush_receipts_for_test(&w.engine, &w.part).await;
+    assert_eq!((count(&w, "read").await, sent(&h[1], "read", "read")), ((1, 1), 1));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_agent_is_not_given_a_message_when_one_of_two_hubs_says_unsent() {
+    let (w, h, poll) = signed_pair().await;
+    for mid in ["asked", "control"] {
+        for hub in &h {
+            assert_eq!(sender_send(&hub.addr, json!({"id": mid, "to": RECIPIENT_SLUG, "body": "x"})).await.0, 200);
+        }
+        arrives(&w, &h[0], &poll, mid).await;
+        receive_file(&w, &poll, 1, mid, b"abc").await;
+    }
+    // the news of it has not come yet
+    assert_eq!(sender_cancel(&h[1].addr, "asked").await.0, 200);
+    let batch = claim(&w, "asked").await;
+    assert_eq!((batch.approved_ids.len(), batch.cancelled_ids.len()), (0, 1));
+    assert_eq!(left(&w, "asked").await, (0, 0, 0, 0));
+    // POSITIVE CONTROL
+    assert_eq!(claim(&w, "control").await.approved_ids.len(), 1);
+}
+
+/// Somebody else's message under the same ID isn't a copy, so its sender can't take ours back.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_unsend_of_a_different_message_under_the_same_id_changes_nothing() {
+    let (w, h, poll) = signed_pair().await;
+    h[1].state.lock().unwrap().attachments.insert(file_id("same", 1), b"abc".to_vec());
+    receive_file(&w, &poll, 1, "same", b"abc").await;
+    download(&w).await;
+    receive_file(&w, &poll, 0, "same", b"other").await;
+    cancel_news(&w, &cancel_request(&w).await, &["same"]).await;
+    assert_eq!(left(&w, "same").await, (1, 1, 0, 1));
+}
+
+/// 4.15 kept an unread message that one of two hubs said was taken back; the update removes it.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_update_removes_what_waited_for_a_second_hub() {
+    let (w, h, poll) = signed_pair().await;
+    for mid in ["waits", "was-read", "wanted"] {
+        arrives(&w, &h[0], &poll, mid).await;
+        receive_file(&w, &poll, 1, mid, b"abc").await;
+    }
+    assert_eq!(claim(&w, "was-read").await.approved_ids.len(), 1);
+    for i in 0..2 {
+        receive_file(&w, &poll, i, "download", b"abc").await;
+    }
+    w.c.execute("UPDATE ot.net_received_holders SET cancelled=true WHERE hub='h1' AND net_id<>'wanted'", &[]).await.unwrap();
+    let sql = include_str!("../../migrations/0118_net_unsent.sql");
+    w.c.batch_execute(&sql[sql.find("-- it replaces").unwrap()..]).await.unwrap();
+    assert_eq!((left(&w, "waits").await, left(&w, "download").await), ((0, 0, 0, 0), (0, 0, 0, 0)));
+    assert_eq!((left(&w, "was-read").await, left(&w, "wanted").await), ((1, 1, 0, 1), (1, 1, 0, 2)));
+    assert_eq!(receive_file(&w, &poll, 1, "waits", b"abc").await.as_deref(), Some("waits"));
+    assert_eq!(left(&w, "waits").await, (0, 0, 0, 0));
 }
