@@ -38,8 +38,9 @@ sent ACP frame may hold 24 MiB; Antigravity 1.6.1 reads a line of 22 MB (measure
 Mail to an agent of the same organization shares paths, never copies, so it has no attachments. Whatever the file, the
 mail is refused when the receiving agent can't access it (`domain/mail_files.rs`; the rule is `docs::attachable`, as for
 its own attachments; USER 2026-12-23 ma40910232566). `mail::send` checks after its reach rules and before it stores
-anything, each recipient on its own. For a project it checks the live agents directly under it, and for a reply to a job
-also the agent that holds the job. The reply that finishes a job is not checked, because no agent receives it: it is only
+anything, each recipient on its own. For a project it checks the live agents directly under it. A follow-up to a job
+someone holds is checked for that agent alone, and one to a job relayed to another project where it goes
+(`orginbox::jobs::receiving`). The reply that finishes a job is not checked, because no agent receives it: it is only
 a record in the project's mailbox. The refusal names the agent, the file and a folder the sender may write to and every
 receiving agent can access. If access changes after the mail was sent, the delivery isn't refused. For each recording or
 picture `orgtree_message` also stores the path, size and change time in the mail's `extra.shared_files`

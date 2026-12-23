@@ -21,9 +21,10 @@ const NAMED: usize = 10;
 #[derive(Debug)]
 pub(crate) enum To<'a> {
     Agent { id: i64, name: &'a str },
-    /// The live agents directly under it, and the agent that holds the answered job (`follow_up_plain` hands it over).
-    /// Not for the reply that finishes a job, which no agent receives.
-    Project { id: i64, name: &'a str, reply: Option<&'a str> },
+    /// `holder`: the agent that gets a follow-up to its unfinished job alone. Otherwise the live agents directly under
+    /// project `id` (`project`), which may hand the mail to any of them. `name`: the project the sender wrote to, another
+    /// one when the job was relayed. Not for the reply that finishes a job, which no agent receives.
+    Project { id: i64, project: &'a str, name: &'a str, holder: Option<i64> },
 }
 
 /// Refuse unless every receiving agent can access every file. `sender`: whose folders the refusal may name.
@@ -32,11 +33,10 @@ pub(crate) async fn require_access(engine: &Engine, org: &OrgHandle, sender: Opt
     if files.is_empty() { return Ok(()); }
     let ids: Vec<i64> = match &to {
         To::Agent { id, .. } => vec![*id],
-        To::Project { id, reply, .. } => engine.db.get().await?.query(
-            "SELECT a.id FROM ot.agents a WHERE a.org_id = $1 AND a.kind <> 'project' AND a.state = 'live'
-                AND (a.parent_id = $2 OR a.id = (SELECT (m.extra->'claimed'->>'by_id')::bigint FROM ot.mail m
-                      WHERE m.org_id = $1 AND m.uid = $3 AND m.recipient_agent_id = $2))
-              ORDER BY a.parent_id IS DISTINCT FROM $2, a.sibling_order, a.id", &[&org.id, id, reply]).await?.iter().map(|r| r.get(0)).collect(),
+        To::Project { id, holder, .. } => engine.db.get().await?.query(
+            "SELECT id FROM ot.agents WHERE org_id = $1 AND kind <> 'project' AND state = 'live'
+                AND CASE WHEN $3::bigint IS NULL THEN parent_id = $2 ELSE id = $3 END
+              ORDER BY sibling_order, id", &[&org.id, id, holder]).await?.iter().map(|r| r.get(0)).collect(),
     };
     let mut readers = Vec::with_capacity(ids.len());
     for id in ids { readers.push(docs::presenter(engine, org, id).await?); }
@@ -47,8 +47,12 @@ pub(crate) async fn require_access(engine: &Engine, org: &OrgHandle, sender: Opt
     if blocked.is_empty() { return Ok(()); }
     let folders = match sender { Some(s) => writable(engine, org, s, &to).await?, None => Vec::new() };
     let folder = tokio::task::spawn_blocking(move || shared(&readers, folders)).await?;
-    let (project, name) = match to { To::Agent { name, .. } => (false, name), To::Project { name, .. } => (true, name) };
-    refuse!(Forbidden, "{}", refusal(project, name, &blocked, folder.as_deref()));
+    let (group, whose, name) = match to {
+        To::Agent { name, .. } => (false, String::new(), name),
+        To::Project { holder: Some(_), name, .. } => (false, ", who holds the job,".into(), name),
+        To::Project { project, name, .. } => (true, format!(" in project {project}"), name),
+    };
+    refuse!(Forbidden, "{}", refusal(group, &whose, name, &blocked, folder.as_deref()));
 }
 
 /// Each reader that can't access some of the files, with those files. BLOCKING (canonicalizes paths).
@@ -61,6 +65,8 @@ fn blocked(readers: &[Presenter], files: &[PathBuf]) -> Result<Vec<(String, Vec<
             match docs::attachable(r, &f.to_string_lossy()) {
                 Ok(_) => {}
                 Err(e) if matches!(e.downcast_ref::<UserError>(), Some(UserError::Forbidden(_))) => closed.push(f.clone()),
+                // its own text would name the recipient's working folder
+                Err(e) if matches!(e.downcast_ref::<UserError>(), Some(UserError::NotFound(_))) => refuse!(NotFound, "{} no longer exists, so nothing was sent to {}", f.display(), r.name),
                 Err(e) => return Err(e),
             }
         }
@@ -106,22 +112,22 @@ fn listed(names: Vec<String>) -> String {
     }
 }
 
+/// `group`: the readers are a project's agents. `whose`: what follows their names.
 #[nolog]
-fn refusal(project: bool, to: &str, blocked: &[(String, Vec<PathBuf>)], folder: Option<&Path>) -> String {
+fn refusal(group: bool, whose: &str, to: &str, blocked: &[(String, Vec<PathBuf>)], folder: Option<&Path>) -> String {
     let mut files: Vec<String> = Vec::new();
     for f in blocked.iter().flat_map(|(_, f)| f) {
         let f = f.display().to_string();
         if !files.contains(&f) { files.push(f); }
     }
-    let (them, it) = (if project { "they" } else { "it" }, if files.len() == 1 { "it" } else { "them" });
+    let (them, it) = (if group { "they" } else { "it" }, if files.len() == 1 { "it" } else { "them" });
     let who = listed(blocked.iter().map(|(n, _)| format!("@{n}")).collect());
-    let who = if project { format!("{who} in project {to}") } else { who };
     let next = match folder {
         Some(f) => format!("Put {it} in {}, which you share, and send this again.", f.display()),
         None => format!("You share no folder you can write to: write what {them} need{} to know in the message, or ask your superior for a shared folder.",
-            if project { "" } else { "s" }),
+            if group { "" } else { "s" }),
     };
-    format!("{who} can't access {}, so nothing was sent to {to}. {next}", listed(files))
+    format!("{who}{whose} can't access {}, so nothing was sent to {to}. {next}", listed(files))
 }
 
 #[cfg(test)]

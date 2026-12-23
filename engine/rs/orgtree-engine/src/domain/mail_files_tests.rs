@@ -37,6 +37,14 @@ fn only_who_cant_access_a_file_is_named_with_that_file() {
 }
 
 #[test]
+fn a_file_gone_since_the_senders_check_says_nothing_about_the_readers_folder() {
+    let root = folder(&["peer"]);
+    let gone = root.0.join("gone.txt");
+    let why = format!("{:#}", blocked(&[reader(&root.0, "peer", &[], &[])], &[gone.clone()]).unwrap_err());
+    assert_eq!(why, format!("{} no longer exists, so nothing was sent to peer", gone.display()));
+}
+
+#[test]
 fn a_folder_is_named_only_when_the_sender_can_write_there_the_nearest_team_first() {
     let dirs = json!([{ "path": "g", "mode": "rw" }, { "path": "r", "mode": "ro" }, { "path": "all", "mode": "rw", "org_notes": true },
         { "path": "mine", "mode": "rw", "team_id": 3 }, { "path": "up", "mode": "rw", "team_id": 2 }]);
@@ -50,11 +58,11 @@ fn a_folder_is_named_only_when_the_sender_can_write_there_the_nearest_team_first
 #[test]
 fn the_refusal_says_who_what_and_what_next() {
     let f = |n: &str| PathBuf::from(n);
-    assert_eq!(refusal(false, "bob", &[("bob".into(), vec![f("a.txt")])], Some(Path::new("shared"))),
+    assert_eq!(refusal(false, "", "bob", &[("bob".into(), vec![f("a.txt")])], Some(Path::new("shared"))),
         "@bob can't access a.txt, so nothing was sent to bob. Put it in shared, which you share, and send this again.");
-    assert_eq!(refusal(false, "bob", &[("bob".into(), vec![f("a.txt"), f("b.txt")])], None),
+    assert_eq!(refusal(false, "", "bob", &[("bob".into(), vec![f("a.txt"), f("b.txt")])], None),
         "@bob can't access a.txt and b.txt, so nothing was sent to bob. You share no folder you can write to: write what it needs to know in the message, or ask your superior for a shared folder.");
-    assert_eq!(refusal(true, "build", &[("x".into(), vec![f("a.txt")]), ("y".into(), vec![f("a.txt")])], Some(Path::new("shared"))),
+    assert_eq!(refusal(true, " in project build", "build", &[("x".into(), vec![f("a.txt")]), ("y".into(), vec![f("a.txt")])], Some(Path::new("shared"))),
         "@x and @y in project build can't access a.txt, so nothing was sent to build. Put it in shared, which you share, and send this again.");
     let many = listed((0..12).map(|n| n.to_string()).collect());
     assert!(many.ends_with("9 and 2 more"), "{many}");
@@ -191,11 +199,59 @@ async fn a_follow_up_to_a_job_is_refused_while_its_holder_cant_access_the_file()
     let (project, team) = (w.team("court").await, w.team("C").await);
     let before = w.mails().await;
     let why = format!("{:#}", w.reply("C", "court", &project, Some(&job)).await.expect_err("refused"));
-    assert!(why.starts_with("@crm ") && why.contains(&format!("Put it in {}", team.display())), "{why}");
+    assert!(why.starts_with("@crm, who holds the job, can't access") && why.contains(&format!("Put it in {}", team.display())), "{why}");
     assert_eq!(w.mails().await, before, "nothing is stored");
     let sent = w.reply("C", "court", &team, Some(&job)).await.unwrap();
     let to: String = w.e.db.get().await.unwrap().query_one("SELECT recipient_name FROM ot.mail WHERE uid=$1", &[&sent.uid]).await.unwrap().get(0);
     assert_eq!(to, "crm");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable audience_fixture DB/role; never an ambient DB"]
+async fn a_follow_up_to_a_job_is_checked_for_its_holder_alone() {
+    let w = world().await;
+    let (job, _) = handed(&w, "arch").await;
+    let own = w.own("arch");
+    let why = w.refused("C", "court", &own).await;
+    assert!(why.starts_with("@mia in project court can't access"), "a new job may go to mia: {why}");
+    w.reply("C", "court", &own, Some(&job)).await.expect("mia doesn't get the follow-up");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable audience_fixture DB/role; never an ambient DB"]
+async fn a_reply_to_a_finished_job_is_a_new_job_for_the_projects_agents() {
+    let w = world().await;
+    let (job, _) = handed(&w, "crm").await;
+    w.e.db.get().await.unwrap().execute("UPDATE ot.mail SET extra = jsonb_set(extra, '{claimed,acked_at}', '\"2026-12-23T00:00:00Z\"') WHERE uid=$1", &[&job]).await.unwrap();
+    w.reply("C", "court", &w.team("court").await, Some(&job)).await.expect("crm, which held it, gets nothing");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable audience_fixture DB/role; never an ambient DB"]
+async fn a_follow_up_to_a_relayed_job_is_checked_where_it_goes() {
+    let w = world().await;
+    let c = w.e.db.get().await.unwrap();
+    let q: i64 = c.query_one("INSERT INTO ot.agents(org_id,name,kind,parent_id,tier,state,born) VALUES($1,'yard','project',$2,'project','live','2026-11-03') RETURNING id",
+        &[&w.org.id, &w.id("C").await]).await.unwrap().get(0);
+    c.execute("INSERT INTO ot.agents(org_id,name,kind,parent_id,tier,state,born) VALUES($1,'zed','agent',$2,'sol','live','2026-11-03')", &[&w.org.id, &q]).await.unwrap();
+    std::fs::create_dir_all(w.own("zed")).unwrap();
+    std::fs::create_dir_all(w.team("yard").await).unwrap();
+    // `C`'s job for `court`, relayed into `yard`: the child is `C`'s mail there
+    let (court, yard) = (w.team("court").await, w.team("yard").await);
+    let (job, child) = (w.send("C", "court", &court).await.unwrap().uid, w.send("C", "yard", &yard).await.unwrap().uid);
+    c.execute("UPDATE ot.mail SET state='read', extra = extra || $2 WHERE uid=$1",
+        &[&job, &json!({ "claimed": { "by_project": q, "ack": true }, "relayed_to": { "project": q, "job": child } })]).await.unwrap();
+    // while the child waits, any agent of `yard` may get it
+    let why = format!("{:#}", w.reply("C", "court", &court, Some(&job)).await.expect_err("refused"));
+    assert!(why.starts_with("@zed in project yard can't access") && why.contains("nothing was sent to court"), "{why}");
+    w.reply("C", "court", &yard, Some(&job)).await.unwrap();
+    // then its holder alone
+    c.execute("UPDATE ot.mail SET state='read', extra = extra || $2 WHERE uid=$1", &[&child, &json!({ "claimed": { "by_id": w.id("zed").await, "ack": true } })]).await.unwrap();
+    let why = format!("{:#}", w.reply("C", "court", &court, Some(&job)).await.expect_err("refused"));
+    assert!(why.starts_with("@zed, who holds the job, can't access"), "{why}");
+    let sent = w.reply("C", "court", &w.own("zed"), Some(&job)).await.unwrap();
+    let to: String = c.query_one("SELECT recipient_name FROM ot.mail WHERE uid=$1", &[&sent.uid]).await.unwrap().get(0);
+    assert_eq!(to, "zed");
 }
 
 #[tokio::test]

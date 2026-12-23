@@ -801,17 +801,16 @@ async fn send_project(engine: &Arc<Engine>, org: &crate::orgs::OrgHandle, mut cl
     if !out.shared_paths.is_empty() {
         let reply = out.reply_to.as_ref().and_then(|q| q["id"].as_str()).or_else(|| out.replies.first().and_then(|q| q["id"].as_str()));
         // the reply that finishes a job is only a record in the project's mailbox: no agent receives it, so nobody is checked
-        let finishes = match (sender_agent, reply) {
-            (Some(a), Some(r)) => {
-                let tx = client.transaction().await?;
-                let ack = crate::domain::projects::ack_of(&*tx, project.id, a, r).await?.is_some();
-                tx.rollback().await?;
-                ack
-            }
-            _ => false,
-        };
+        let (mut finishes, mut at) = (false, (project.id, project.name.clone(), None));
+        if let Some(r) = reply {
+            let tx = client.transaction().await?;
+            if let Some(a) = sender_agent { finishes = crate::domain::projects::ack_of(&*tx, project.id, a, r).await?.is_some(); }
+            // a follow-up goes where `follow_up_plain` below sends it: to the job's holder alone, or into the project it was relayed to
+            if !finishes { at = super::orginbox::jobs::receiving(&tx, org.id, project.id, &project.name, sender_agent, r).await?; }
+            tx.rollback().await?;
+        }
         if !finishes {
-            let to = super::mail_files::To::Project { id: project.id, name: &project.name, reply };
+            let to = super::mail_files::To::Project { id: at.0, project: &at.1, name: &project.name, holder: at.2 };
             drop(client);
             crate::util::boxed(|| super::mail_files::require_access(engine, org, sender_agent, to, &out.shared_paths)).await?;
             client = engine.db.get().await?;

@@ -969,6 +969,46 @@ pub(crate) async fn job_route(client: &impl tokio_postgres::GenericClient, org: 
     Ok(None)
 }
 
+/// The job `job` in project `project` as `sender`'s own mail there: its state and `extra`. None: not a job a follow-up can
+/// belong to (someone else's mail, outside mail, revoked, or bundled with another job).
+#[logged]
+async fn own_job(tx: &Transaction<'_>, org: i64, project: i64, sender: Option<i64>, job: &str, lock: bool) -> Result<Option<(String, Value)>> {
+    let sql = format!(
+        "SELECT state, extra FROM ot.mail
+          WHERE org_id=$1 AND uid=$2 AND sender_agent_id IS NOT DISTINCT FROM $3 AND ($3::bigint IS NOT NULL OR sender='@user')
+            AND recipient_agent_id=$4 AND NOT (extra ? 'bundled_with') AND NOT (extra ? 'org_inbox')
+            AND coalesce(extra->>'revoked', '') <> 'true'{}",
+        if lock { " FOR UPDATE" } else { "" }
+    );
+    Ok(tx.query_opt(&sql, &[&org, &job, &sender, &project]).await?.map(|r| (r.get(0), r.get(1))))
+}
+
+/// The agent that holds a job (its `state` and `extra`) it hasn't finished, in ACK mode.
+#[nolog]
+fn open_holder(state: &str, extra: &Value) -> Option<i64> {
+    let claim = &extra["claimed"];
+    claim["by_id"].as_i64().filter(|_| state == "read" && claim["ack"] == true && claim["acked_at"].is_null())
+}
+
+/// Who gets `sender`'s mail to `project` that answers `job`, as `follow_up_plain` will decide: the project whose agents
+/// get it, and the one agent there that holds the job and gets it alone. Reads only.
+#[logged]
+pub(crate) async fn receiving(tx: &Transaction<'_>, org: i64, project: i64, name: &str, sender: Option<i64>, job: &str) -> Result<(i64, String, Option<i64>)> {
+    let (mut at, mut at_name, mut job) = (project, name.to_string(), job.to_string());
+    while let Some((state, extra)) = own_job(tx, org, at, sender, &job, false).await? {
+        if let Some((q, qname)) = relayed_to(tx, &extra).await? {
+            job = extra["relayed_to"]["job"].as_str().unwrap_or_default().to_string();
+            (at, at_name) = (q, qname);
+            continue;
+        }
+        let holder = open_holder(&state, &extra);
+        if state == "pending" || holder.is_some() { return Ok((at, at_name, holder)); }
+        break;
+    }
+    // no follow-up: a new job where it was sent
+    Ok((project, name.to_string(), None))
+}
+
 /// G3 (relay spec 2b): `sender` mails project `project` naming its OWN earlier mail there. While that job waits the
 /// follow-up is bundled with it; while a holder has it un-ACKed (ACK mode) it goes straight to the holder, stamped so G1
 /// holds; otherwise None (a new job, as before). Runs in the send's transaction; the caller commits.
@@ -979,30 +1019,13 @@ pub(crate) async fn follow_up_plain(tx: &Transaction<'_>, org: i64, project: &cr
                                     sender: Option<i64>, generation: Option<i32>, job: &str) -> Result<Option<FollowedUp>> {
     // decided under the project row lock, as the queue's hand-out does, so a hand-out or an ACK cannot interleave
     tx.query_opt("SELECT 1 FROM ot.agents WHERE id=$1 AND kind='project' FOR NO KEY UPDATE", &[&project.id]).await?;
-    let Some(j) = tx
-        .query_opt(
-            "SELECT state, extra->'claimed', extra->>'revoked', extra ? 'org_inbox' FROM ot.mail
-              WHERE org_id=$1 AND uid=$2 AND sender_agent_id IS NOT DISTINCT FROM $3 AND ($3::bigint IS NOT NULL OR sender='@user')
-                AND recipient_agent_id=$4 AND NOT (extra ? 'bundled_with') FOR UPDATE",
-            &[&org, &job, &sender, &project.id],
-        )
-        .await?
-    else {
-        return Ok(None);
-    };
-    let (state, claim, revoked, outside): (String, Option<Value>, Option<String>, bool) = (j.get(0), j.get(1), j.get(2), j.get(3));
-    if outside || revoked.as_deref() == Some("true") {
-        return Ok(None);
-    }
-    let claim = claim.unwrap_or(Value::Null);
+    // `receiving` answers the same question for the check of attached files: keep the two alike
+    let Some((state, extra)) = own_job(tx, org, project.id, sender, job, true).await? else { return Ok(None) };
     // R9/GR6: a relayed job's follow-up follows the child into the relaying project, the sender's own mail there
-    if let Some(rt) = tx.query_opt("SELECT extra FROM ot.mail WHERE org_id=$1 AND uid=$2", &[&org, &job]).await? {
-        let extra: Value = rt.get(0);
-        if let Some((q, qname)) = relayed_to(tx, &extra).await? {
-            let child = extra["relayed_to"]["job"].as_str().unwrap_or_default().to_string();
-            let qp = crate::domain::projects::Project { id: q, name: qname, state: "live".into() };
-            return Box::pin(follow_up_plain(tx, org, &qp, out, mail_uid, sender, generation, &child)).await;
-        }
+    if let Some((q, qname)) = relayed_to(tx, &extra).await? {
+        let child = extra["relayed_to"]["job"].as_str().unwrap_or_default().to_string();
+        let qp = crate::domain::projects::Project { id: q, name: qname, state: "live".into() };
+        return Box::pin(follow_up_plain(tx, org, &qp, out, mail_uid, sender, generation, &child)).await;
     }
     let name = out.from.name();
     if state == "pending" {
@@ -1016,8 +1039,7 @@ pub(crate) async fn follow_up_plain(tx: &Transaction<'_>, org: i64, project: &cr
         .await?;
         return Ok(Some(FollowedUp { holder: None, note: format!("Bundled with your pending job in project {}; its holder gets both together.", project.name) }));
     }
-    let holder = claim["by_id"].as_i64();
-    if let (true, Some(h), true) = (state == "read", holder, claim["ack"] == true && claim["acked_at"].is_null()) {
+    if let Some(h) = open_holder(&state, &extra) {
         let hname: String = tx.query_one("SELECT name FROM ot.agents WHERE id=$1", &[&h]).await?.get(0);
         let via = json!({ "via_project": { "id": project.id, "name": project.name, "mail": job, "job": job, "ack": false, "followup": true } });
         tx.execute(
