@@ -1031,6 +1031,147 @@ async fn after_a_restart_a_hub_that_is_down_is_still_owed_the_copy_for_its_devic
     assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![]));
 }
 
+/// Orgtree starts again, and no hub has said anything yet.
+#[nolog]
+async fn blind_restart(w: &World) {
+    for (id, addr) in &w.part.hubs {
+        w.engine.net.payload.close_for_test(w.org, id);
+        w.engine.net.presence.forget(w.org, id);
+        w.engine.net.status.pin().remove(&(w.org, id.clone()));
+        w.engine.net.rosters.pin().remove(addr);
+    }
+    payload::routes::restarted(&w.engine);
+    payload::routes::recall(&w.engine).await.unwrap();
+}
+
+/// This hub's first answer: who is registered there. `peer`: the contact is among them. The poll also asked who has
+/// a device there; what the answer says of that is still to be taken, as in the poller.
+#[nolog]
+async fn first_answer(w: &World, i: usize, peer: bool) {
+    let mut roster = vec![json!({"slug": RECIPIENT_SLUG, "picture_owner": receiver::owner(&w.part)})];
+    if peer {
+        roster.push(json!({"slug": PEER, "picture_owner": OWNER}));
+    }
+    w.engine.net.rosters.pin().insert(w.part.hubs[i].1.clone(), Arc::new(roster));
+    comes_back(w, i).await;
+    let (id, addr) = &w.part.hubs[i];
+    let session = payload::capture(&w.engine, &w.part, id, addr);
+    payload::routes::attach_poll(&w.engine, &[(w.part.clone(), id.clone())], &[session], &mut None);
+}
+
+/// The contact's desk is on the first hub, the phone on the second, and that is stored.
+#[nolog]
+async fn stored_on_two() -> (World, [Hub; 2]) {
+    let (w, h) = two().await;
+    payload::routes::recall(&w.engine).await.unwrap();
+    reach(&w, [&[1], &[2]], [false, false]);
+    stored(&w).await;
+    (w, h)
+}
+
+/// A third hub of the organization.
+#[nolog]
+async fn third(w: &mut World) -> Hub {
+    let h = hub("0b0e7c1e-9a53-4d0f-8f5e-2f7f3f9f1a11").await;
+    w.part.hubs.push(("h3".into(), h.addr.clone()));
+    w.part.registered.insert("h3".into());
+    configured(w, &w.part.hubs).await;
+    w.engine.net.parts.store(Arc::new(vec![w.part.clone()]));
+    h
+}
+
+#[nolog]
+async fn unbound(w: &World, h: &[&Hub]) {
+    assert!(h.iter().all(|h| h.sends().is_empty() && in_threads(h).is_empty() && h.uploaded().is_empty()), "nothing is sent blindly");
+    let n: i64 = w.c.query_one("SELECT (SELECT count(*) FROM ot.net_sent_legs)+(SELECT count(*) FROM ot.net_transfers WHERE hub<>'')", &[]).await.unwrap().get(0);
+    assert_eq!(n, 0, "and nothing is bound to a hub");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_message_right_after_a_start_waits_for_a_hub_of_its_contact_and_misses_no_device() {
+    let (w, h) = stored_on_two().await;
+    let address: String = w.c.query_one("SELECT address FROM ot.net_contact_hubs WHERE hub='h2' AND owner=$1", &[&OWNER]).await.unwrap().get(0);
+    assert_eq!(address, PEER);
+    blind_restart(&w).await;
+    let row = write(&w, "at once").await;
+    pass(&w).await;
+    unbound(&w, &[&h[0], &h[1]]).await;
+    let why: Option<String> = w.c.query_one("SELECT last_err FROM ot.org_inbox WHERE id=$1", &[&row]).await.unwrap().get(0);
+    assert_eq!(why.as_deref(), Some("no mail hub can be reached now; retrying"));
+    goes_down(&w, 1);
+    first_answer(&w, 0, true).await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "queued")]));
+    // the session is open and the hub's list still to come
+    blind_restart(&w).await;
+    goes_down(&w, 1);
+    comes_back(&w, 0).await;
+    let row = write(&w, "before the list").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "queued")]));
+    // POSITIVE CONTROL: a contact nothing is stored of is sent to as before
+    w.c.batch_execute("DELETE FROM ot.net_sent_legs; DELETE FROM ot.org_inbox; DELETE FROM ot.net_contact_hubs").await.unwrap();
+    h.iter().for_each(Hub::clear);
+    blind_restart(&w).await;
+    write(&w, "to a stranger").await;
+    pass(&w).await;
+    assert_eq!(h[0].sends().len() + h[1].sends().len(), 1);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn threads_and_files_right_after_a_start_wait_as_well() {
+    let (mut w, h) = stored_on_two().await;
+    told(&w, "early", "open", 1).await;
+    let thread = write_in(&mut w, "early").await;
+    let file = write_files(&mut w, "with a file", &[("a.txt", 3)]).await;
+    blind_restart(&w).await;
+    thread_pass(&w).await;
+    unbound(&w, &[&h[0], &h[1]]).await;
+    goes_down(&w, 1);
+    first_answer(&w, 0, true).await;
+    thread_pass(&w).await;
+    assert_eq!(state(&w, thread).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "queued")]));
+    planned(&w, file).await;
+    assert_eq!(state(&w, file).await.2, vec![leg("h1", "queued"), leg("h2", "queued")]);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_hub_that_answers_first_and_does_not_know_the_contact_takes_no_message_for_them() {
+    let (mut w, h) = stored_on_two().await;
+    let c = third(&mut w).await;
+    let text = write(&w, "text").await;
+    blind_restart(&w).await;
+    goes_down(&w, 1);
+    first_answer(&w, 2, false).await;
+    pass(&w).await;
+    unbound(&w, &[&h[0], &h[1], &c]).await;
+    w.c.execute("UPDATE ot.org_inbox SET state='sent' WHERE id=$1", &[&text]).await.unwrap();
+    let file = write_files(&mut w, "file", &[("a.txt", 3)]).await;
+    pass(&w).await;
+    unbound(&w, &[&h[0], &h[1], &c]).await;
+    w.c.execute("UPDATE ot.org_inbox SET state='queued' WHERE id=$1", &[&text]).await.unwrap();
+    first_answer(&w, 0, true).await;
+    pass(&w).await;
+    assert_eq!(state(&w, text).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "queued")]));
+    planned(&w, file).await;
+    assert_eq!(state(&w, file).await.2, vec![leg("h1", "queued"), leg("h2", "queued")]);
+    // the contact joined that hub meanwhile: it takes the message, and the stored ones are owed theirs
+    blind_restart(&w).await;
+    goes_down(&w, 0);
+    goes_down(&w, 1);
+    first_answer(&w, 2, true).await;
+    w.c.execute("UPDATE ot.org_inbox SET state='sent' WHERE id=$1", &[&file]).await.unwrap();
+    let row = write(&w, "joined").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h3".into()), vec![leg("h1", "queued"), leg("h2", "queued"), leg("h3", "accepted")]));
+}
+
 #[tokio::test]
 #[ignore = "requires an isolated orginbox_queue_fixture database"]
 #[nolog]

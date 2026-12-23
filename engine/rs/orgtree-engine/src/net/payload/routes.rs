@@ -39,6 +39,8 @@ struct Saved {
     instance: uuid::Uuid,
     /// owner: whether one of the devices is an old app
     owners: std::collections::BTreeMap<String, bool>,
+    /// address: its owner
+    names: std::collections::BTreeMap<String, String>,
     /// when the rows were last written
     at: Option<Instant>,
 }
@@ -121,7 +123,7 @@ pub(in crate::net) async fn recall(e: &Engine) -> Result<()> {
     }
     let c = e.db.get().await?;
     c.execute(&format!("DELETE FROM ot.net_contact_hubs WHERE seen_at < now() - interval '{KEEP_DAYS}'"), &[]).await?;
-    let rows = c.query("SELECT org_id, hub, instance, owner, old_app FROM ot.net_contact_hubs", &[]).await?;
+    let rows = c.query("SELECT org_id, hub, instance, owner, old_app, address FROM ot.net_contact_hubs", &[]).await?;
     drop(c);
     let mut book = book(e);
     if book.saved.is_some() {
@@ -131,11 +133,11 @@ pub(in crate::net) async fn recall(e: &Engine) -> Result<()> {
     for r in rows {
         let (org, hub, owner): (i64, String, String) = (r.get(0), r.get(1), r.get(3));
         book.orgs.entry(org).or_default().restore(&hub, &owner, r.get(4), now_ms());
-        saved
-            .entry((org, hub))
-            .or_insert_with(|| Saved { instance: r.get(2), owners: Default::default(), at: None })
-            .owners
-            .insert(owner, r.get(4));
+        let s = saved.entry((org, hub)).or_insert_with(|| Saved { instance: r.get(2), owners: Default::default(), names: Default::default(), at: None });
+        if let Some(address) = r.get::<_, Option<String>>(5) {
+            s.names.insert(address, owner.clone());
+        }
+        s.owners.insert(owner, r.get(4));
     }
     book.saved = Some(saved);
     Ok(())
@@ -149,23 +151,31 @@ pub(in crate::net) async fn save(e: &Engine, members: &[(Part, String)], session
         let now = {
             let book = book(e);
             let (Some(saved), Some(seen)) = (&book.saved, book.orgs.get(&p.org_id)) else { continue };
-            let now = Saved { instance: session.keys.instance, owners: seen.people(hub, day_of(e, p), now_ms()).into_iter().collect(), at: Some(Instant::now()) };
-            let same = saved
-                .get(&(p.org_id, hub.clone()))
-                .map_or(now.owners.is_empty(), |s| s.instance == now.instance && s.owners == now.owners && s.at.is_some_and(|at| at.elapsed() < REFRESH));
+            let owners: std::collections::BTreeMap<_, _> = seen.people(hub, day_of(e, p), now_ms()).into_iter().collect();
+            let last = saved.get(&(p.org_id, hub.clone()));
+            let mut names = last.map(|s| s.names.clone()).unwrap_or_default();
+            if let Some(roster) = e.net.rosters.pin().get(&session.address) {
+                names.extend(roster.iter().filter_map(|x| Some((x["slug"].as_str()?.to_owned(), x["picture_owner"].as_str()?.to_owned()))));
+            }
+            names.retain(|_, o| owners.contains_key(o));
+            let now = Saved { instance: session.keys.instance, owners, names, at: Some(Instant::now()) };
+            let same = last
+                .map_or(now.owners.is_empty(), |s| s.instance == now.instance && s.owners == now.owners && s.names == now.names && s.at.is_some_and(|at| at.elapsed() < REFRESH));
             if same {
                 continue;
             }
             now
         };
         let (owners, old): (Vec<&String>, Vec<bool>) = now.owners.iter().map(|(o, old)| (o, *old)).unzip();
+        let name_of: HashMap<&String, &String> = now.names.iter().map(|(name, o)| (o, name)).collect();
+        let addresses: Vec<Option<&String>> = owners.iter().map(|o| name_of.get(o).copied()).collect();
         let mut c = e.db.get().await?;
         let tx = c.transaction().await?;
         tx.execute("DELETE FROM ot.net_contact_hubs WHERE org_id=$1 AND hub=$2 AND NOT (owner=ANY($3) AND instance=$4)", &[&p.org_id, &hub, &owners, &now.instance]).await?;
         tx.execute(
-            "INSERT INTO ot.net_contact_hubs (org_id,hub,instance,owner,old_app) SELECT $1,$2,$3,o,x FROM unnest($4::text[],$5::boolean[]) AS t(o,x)
-             ON CONFLICT (org_id,hub,owner) DO UPDATE SET old_app=EXCLUDED.old_app, seen_at=now()",
-            &[&p.org_id, &hub, &now.instance, &owners, &old],
+            "INSERT INTO ot.net_contact_hubs (org_id,hub,instance,owner,old_app,address) SELECT $1,$2,$3,o,x,a FROM unnest($4::text[],$5::boolean[],$6::text[]) AS t(o,x,a)
+             ON CONFLICT (org_id,hub,owner) DO UPDATE SET old_app=EXCLUDED.old_app, address=EXCLUDED.address, seen_at=now()",
+            &[&p.org_id, &hub, &now.instance, &owners, &old, &addresses],
         )
         .await?;
         tx.commit().await?;
@@ -200,15 +210,37 @@ pub(in crate::net) fn restarted(e: &Engine) {
     *book(e) = Book::default();
 }
 
-/// Did this contact have a device on this hub before the restart? Asked while the hub hasn't said
-/// anything yet, so its own list of addresses is unknown: the other hubs say who the contact is.
+/// Who the contact at this address is: as a hub says it, else as stored before a restart.
 #[nolog]
-pub(in crate::net) fn was_there(e: &Engine, p: &Part, hub: &str, address: &str, peer: &str) -> bool {
-    if e.net.rosters.pin().contains_key(address) {
-        return false;
+fn contact(e: &Engine, book: &Book, p: &Part, peer: &str) -> Option<String> {
+    p.hubs.iter().find_map(|(_, a)| owner_at(e, a, peer)).or_else(|| {
+        let saved = book.saved.as_ref()?;
+        p.hubs.iter().find_map(|(hub, _)| saved.get(&(p.org_id, hub.clone()))?.names.get(peer).cloned())
+    })
+}
+
+/// Is this contact stored with a device on one of the organization's hubs? Then a message to them never goes to a
+/// hub picked blindly: it waits until one that reaches them is connected (`net::drain`). With one hub there is
+/// nothing to miss, and it is sent as ever.
+#[nolog]
+pub(in crate::net) fn known(e: &Engine, p: &Part, peer: &str) -> bool {
+    let book = book(e);
+    p.hubs.len() > 1
+        && book.saved.as_ref().is_some_and(|s| p.hubs.iter().any(|(hub, _)| s.get(&(p.org_id, hub.clone())).is_some_and(|s| s.names.contains_key(peer))))
+}
+
+/// Can this hub reach the contact? As its own list of addresses says; while it has said nothing since a restart, as
+/// stored before. The list is read once, so its first arrival can't fall between two questions.
+#[nolog]
+pub(in crate::net) fn reaches(e: &Engine, p: &Part, hub: &str, address: &str, peer: &str) -> bool {
+    let roster = e.net.rosters.pin().get(address).cloned();
+    match roster {
+        Some(r) => r.iter().any(|x| x["slug"].as_str() == Some(peer)),
+        None => {
+            let book = book(e);
+            contact(e, &book, p, peer).is_some_and(|o| book.saved.as_ref().and_then(|s| s.get(&(p.org_id, hub.to_owned()))).is_some_and(|s| s.owners.contains_key(&o)))
+        }
     }
-    let owner = p.hubs.iter().find_map(|(_, a)| owner_at(e, a, peer));
-    owner.is_some_and(|o| book(e).saved.as_ref().and_then(|s| s.get(&(p.org_id, hub.to_owned()))).is_some_and(|s| s.owners.contains_key(&o)))
 }
 
 /// Did this hub ever offer copies, as far as is known here? Also before a restart.
@@ -314,16 +346,17 @@ fn hubs<'a>(e: &Engine, book: &mut Book, p: &Part, peer: &str, ways: &'a [Way]) 
     let mut taken = HashSet::new();
     let mut hubs: Vec<Hub<'_>> = Vec::new();
     // who the contact is, for a hub that hasn't been heard since a restart
-    let contact = ways.iter().find_map(|w| owner_at(e, &w.address, peer));
+    let contact = contact(e, book, p, peer);
     for up in [true, false] {
         for w in ways.iter().filter(|w| w.up == up) {
             let live = capture(e, p, &w.hub, &w.address).filter(|s| w.up && s.route.is_some());
             let session = live.clone().or_else(|| remembered(e, p, &w.hub, &w.address));
             let key = (p.org_id, w.hub.clone());
-            let saved = match (&session, &contact) {
-                (None, Some(o)) => book.saved.as_ref().and_then(|s| s.get(&key)).filter(|s| s.owners.contains_key(o)).map(|s| s.instance),
-                _ => None,
-            };
+            let there = contact.as_ref().and_then(|o| book.saved.as_ref()?.get(&key).filter(|s| s.owners.contains_key(o))).map(|s| s.instance);
+            let saved = there.filter(|_| session.is_none());
+            // the session is open, and its first answer still to come
+            let roster = e.net.rosters.pin().get(&w.address).cloned();
+            let unheard = roster.is_none() && session.as_ref().is_some_and(|s| there == Some(s.keys.instance));
             let known = session.is_some() || saved.is_some();
             if live.is_some() || !w.up || !known {
                 wait |= w.away && known;
@@ -347,7 +380,7 @@ fn hubs<'a>(e: &Engine, book: &mut Book, p: &Part, peer: &str, ways: &'a [Way]) 
             }
             let owner = match known {
                 false => None,
-                true => match owner_at(e, &w.address, peer).or_else(|| saved.and(contact.clone())) {
+                true => match roster.and_then(|r| envelope::owner(&r, peer).ok().map(str::to_owned)).or_else(|| contact.clone().filter(|_| saved.is_some() || unheard)) {
                     Some(owner) => Some(owner),
                     None => continue,
                 },

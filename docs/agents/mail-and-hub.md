@@ -104,6 +104,14 @@ sends and receives exactly as before.
   seen. It replaces the earlier rule that this stays in memory only: 32 of 120
   messages missed a device that way. [decided: @coordinator-opus 2026-12-22
   m4b7290eb4130, md80cba4b906f]
+  The contact's address is stored too (migration 0117), so a message right
+  after a start knows who it is for before any hub has given its list
+  (`routes::contact`). A message to a contact stored there waits while no
+  connected hub reaches them, without a limit, and is never sent through a hub
+  picked blindly (`net::drain`). A connected hub whose list names them takes it,
+  also one that wasn't stored; the stored ones are owed theirs. With one hub, or
+  a contact nothing is stored of, it goes as ever. [decided: @coordinator-opus
+  2026-12-23 me82868166b36]
 - **A hub that is connected without a valid session** for more than 30 seconds
   counts as one that is down: it is owed a copy.
 - **Every organization has its session before it is polled for**

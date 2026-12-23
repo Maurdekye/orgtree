@@ -1618,8 +1618,8 @@ async fn apply_receipts(engine: &Engine, org_ids: &[i64], recs: &[Value]) -> Res
 /// primordial-hub's laptop restarted for an update and the org's mail waited on it).
 #[logged]
 fn pick_hub(engine: &Engine, p: &Part, peer: &str) -> Option<(String, String)> {
-    let rosters = engine.net.rosters.pin();
-    let holds = |addr: &str| rosters.get(addr).map(|r| r.iter().any(|x| x["slug"].as_str() == Some(peer))).unwrap_or(false);
+    // as its list says, or as stored before a restart while it has said nothing
+    let holds = |addr: &str| p.hubs.iter().any(|(id, a)| a == addr && payload::routes::reaches(engine, p, id, a, peer));
     let status = engine.net.status.pin();
     let connected = |hid: &str| status.get(&(p.org_id, hid.to_string())).map(|s| s.connected).unwrap_or(false);
     choose_hub(&p.hubs, holds, connected)
@@ -1734,6 +1734,14 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 None => Vec::new(),
             };
             let ways = ways(engine, p, &peer, thread.is_some().then_some(&refs), &coming, reply_hub.as_deref(), last_in_hub.as_deref().or(main_hub.as_deref()));
+            // No connected hub can reach a contact who is known to have a device somewhere: right after a start, or
+            // when another hub answers first. Sent now it would go to a hub picked blindly, and nothing would be owed
+            // to the others (@coordinator-opus 2026-12-23 me82868166b36). No limit: nobody could take it anyway.
+            if !ways.iter().any(|w| w.up) && payload::routes::known(engine, p, &peer) {
+                let held = p.hubs.iter().find_map(|(_, a)| engine.net.tokens.hold_for(a)).map(|(_, detail)| detail);
+                stamp(engine, org_id, row_id, last_err.as_deref(), held.as_deref().unwrap_or("no mail hub can be reached now; retrying"), false).await?;
+                continue;
+            }
             let base = outgoing_payload(&r, &net_id, &p.net_slug, Vec::new(), None)?;
             let size = base["body"].as_str().map_or(0, |b| b.len() as u64) + atts.iter().filter(|a| a["transfer_removed"] != true).filter_map(|a| a["bytes"].as_u64()).sum::<u64>();
             match payload::routes::choose(engine, p, &peer, &ways, size) {
@@ -1906,7 +1914,7 @@ fn ways(engine: &Engine, p: &Part, peer: &str, refs: Option<&serde_json::Map<Str
     p.hubs
         .iter()
         // a hub that is down is owed a copy when only it reached one of the contact's devices
-        .filter(|(id, addr)| (holds(id) || coming.contains(id)) && (threads::lists(engine, addr, peer) || payload::routes::was_there(engine, p, id, addr, peer)))
+        .filter(|(id, addr)| (holds(id) || coming.contains(id)) && payload::routes::reaches(engine, p, id, addr, peer))
         .map(|(id, addr)| payload::routes::Way {
             hub: id.clone(),
             address: addr.clone(),
