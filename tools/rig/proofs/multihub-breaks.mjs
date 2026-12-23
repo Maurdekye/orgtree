@@ -16,9 +16,11 @@
 //      once when everything has been sent and once while messages are still queued. The
 //      tablet, on hub B alone, gets all of them when B is back
 //   5  hub B takes connections and never answers: Rob's mail goes out promptly
-//   6  a copied message waits for a busy agent; B goes off, it's unsent on A: there's at
-//      most one try to start her. B is back and hears of the unsend 5 s later: she never
-//      gets it. Control: B never hears of it, and she gets it a minute after B is back
+//   6  a copied message waits for a busy agent; B goes off, it's unsent on A: it's gone at
+//      once. B is back and hears of the unsend 5 s later: she never gets it. Nor when B
+//      never hears of it and still has its copy, also after Orgtree was restarted, and also
+//      when Orgtree hears of the unsend before it gets any copy. Control: a message on B
+//      that isn't unsent reaches her
 //   7  a copied message is unsent, its sender leaves hub B, Orgtree restarts: no endless
 //      polling. And a file whose sender leaves before it's downloaded still arrives
 //   8  the hub goes away while the agent's claim of a message is on its way: she gets it
@@ -250,10 +252,11 @@ async function proof(rig, p, flags) {
     await sleep(5000)
     B.stop()
     await wait('the org to lose hub B', 60000, async () => !await seen(rig.org, orgB) || null)
+    const waiting = mail(body), told0 = told(body), log0 = rig.engineLog().length
     const r = await unsend(A, zoe, id)
-    await sleep(3000)
-    const waiting = mail(body), before = turnsTried(), told0 = told(body), log0 = rig.engineLog().length
-    p.check('6: it waited unread, hub B is off, and hub A took the unsend', r.status === 200 && r.json?.cancelled === true && waiting.length === 1 && told0 === 0, { answer: r, waiting })
+    const atOnce = await wait('the mail to be withdrawn', 10000, () => !mail(body).length || null, 250)
+    const before = turnsTried()
+    p.check('6: it waited unread, hub B is off, and hub A took the unsend: the mail is gone at once', r.status === 200 && r.json?.cancelled === true && waiting.length === 1 && told0 === 0 && !!atOnce, { answer: r, waiting, left: mail(body) })
     await wait('rhea to be free', 90000, () => rig.turns('rhea').every(t => t.ended_at) || null, 1000)
     const free = turnsTried()
     await sleep(30000)
@@ -268,7 +271,7 @@ async function proof(rig, p, flags) {
     await sleep(75000)
     p.check('6: hub B is back and hears of the unsend 5 s later: the mail is gone, and she never got it', !!gone && told(body) === 0, { hub_b: r2nd, mail: mail(body), told: told(body) })
 
-    const half = 'SIX: unsent on hub A alone'
+    const half = 'SIX: unsent on hub A alone', early = 'SIX: unsent on hub A before Orgtree got a copy', wanted = 'SIX: not unsent'
     await everyone()
     await busy()
     const other = await copies(zoe, [A, B], half)
@@ -276,14 +279,27 @@ async function proof(rig, p, flags) {
     await sleep(5000)
     B.stop()
     await wait('the org to lose hub B', 60000, async () => !await seen(rig.org, orgB) || null)
-    await unsend(A, zoe, other)
+    const taken = [await unsend(A, zoe, other)]
+    await wait('the mail to be withdrawn', 10000, () => !mail(half).length || null, 250)
     await wait('rhea to be free', 90000, () => rig.turns('rhea').every(t => t.ended_at) || null, 1000)
+    // Orgtree is off while both hubs get this one; then it hears of the unsend from A, and B comes later
+    await rig.crash()
+    await B.start()
+    const never = await copies(zoe, [A, B], early)
+    await copies(zoe, [B], wanted)
+    taken.push(await unsend(A, zoe, never))
+    B.stop()
+    await rig.restart()
+    await wait('the org to be on hub A', 180000, () => seen(rig.org, A), 1000)
+    await sleep(10000)
     await B.start()
     await orgOn(rig.org)
-    const t0 = Date.now()
-    await wait('rhea to get it', 150000, () => told(half) || null, 500)
-    const took = Date.now() - t0
-    p.check('6: control: hub B still has a good copy and never hears of the unsend: she gets it about a minute after B is back', told(half) > 0 && took > 45000 && took < 100000, { after_ms: took, told: told(half), mail: mail(half) })
+    const got = await wait('rhea to get the control', 150000, () => told(wanted) || null, 500)
+    await sleep(75000)
+    // POSITIVE CONTROL: hub B, which nobody told, would still have given them
+    const still = [await unsend(B, zoe, other), await unsend(B, zoe, never)]
+    p.check('6: hub B never hears of the unsend and still had its copy: she never gets either message, nor after a restart', taken.every(x => x.status === 200) && still.every(x => x.json?.cancelled === true && !x.json?.already_cancelled) && told(half) === 0 && told(early) === 0 && !mail(half).length && !mail(early).length, { taken, hub_b: still, told: [told(half), told(early)], mail: [mail(half), mail(early)] })
+    p.check('6: control: a message on hub B alone that was not unsent reached her, once', !!got && mail(wanted).length === 1, { told: told(wanted), mail: mail(wanted) })
   }
 
   // ---- 7
