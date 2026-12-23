@@ -53,7 +53,10 @@ journal): the members are watched as usual again, and the desktop that registers
 may complete its start and announce the next transition. While it stayed, the
 engine refused every later desktop until its own restart, which is what an update
 of more than three minutes led to on 2026-12-23. A desktop that is refused at its
-start asks again: by Retry in its error box, or when the user opens Orgtree.
+start asks again: by Retry in its error box, or when the user opens Orgtree. It
+looks up the engine again first, since another one may run by then. The check of
+the previous session before that (`core-control begin`, 5 s) is asked up to three
+times when it only ran out of time, and then waits at the same error box.
 Desktop completion can precede replacement helper registration. Its completion
 request therefore remains pending within the original deadline until all required
 native identities are alive. Member registration can finish that pending request.

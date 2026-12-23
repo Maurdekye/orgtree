@@ -2893,6 +2893,24 @@ else {
         app.quit()
         return
       }
+      // A start that failed waits here, visibly: Retry and Quit in its box, and
+      // the tray, a second launch or native recovery (resumeEngineStartup) try
+      // again too and close the box.
+      const startupRetry = async (detail: string): Promise<'retry' | 'quit'> => {
+        console.error(`background engine startup failed: ${detail}`)
+        void recordStartupFailure(engineOptions.dataRoot, detail)
+        const abort = new AbortController()
+        const resumed = new Promise<'retry'>(resolve => { resumeEngineStartup = () => resolve('retry') })
+        try {
+          return await Promise.race([resumed, dialog.showMessageBox({ type: 'error',
+            message: 'Orgtree could not start its background engine.', detail,
+            buttons: ['Retry', 'Quit'], defaultId: 0, cancelId: 1, signal: abort.signal,
+          }).then(({ response }) => response === 0 ? 'retry' as const : 'quit' as const)])
+        } finally {
+          resumeEngineStartup = undefined
+          abort.abort()
+        }
+      }
       // The tray's restart entry restarts THIS engine, with the runtime,
       // data root and UI directory it was started with - never a set of its own.
       engineRestartOptions = engineOptions
@@ -2901,8 +2919,17 @@ else {
         coreLifecycle = new CoreLifecycle(engineOptions.binary, engineOptions.dataRoot, credentialBridge,
           () => ({origin: engine.origin, token: engine.token}), stopCoreApplication,
           failure => { if (!dataMoveInFlight) recordCoreControlFailure(engineOptions.dataRoot, failure) })
-        if (await coreLifecycle.begin(process.argv.includes('--background') || process.argv.includes('--core-recovered'))) {
-          stopCoreApplication(); return
+        const automatic = process.argv.includes('--background') || process.argv.includes('--core-recovered')
+        for (;;) {
+          try {
+            if (await coreLifecycle.begin(automatic)) { stopCoreApplication(); return }
+            break
+          } catch (error) {
+            if (quitting) throw error
+            const answer = await startupRetry(error instanceof Error ? error.message : String(error))
+            if (quitting) return
+            if (answer === 'quit') { app.quit(); return }
+          }
         }
         coreLifecycle.start()
       }
@@ -2991,6 +3018,8 @@ else {
       for (;;) {
         try {
           if (!engineFound) { await initialEngine(); engineFound = true }
+          // asked again: the engine may have been replaced meanwhile, and the new one has another address and token
+          else await engine.recoverUnexpected(engineOptions, true, () => launchBackground(engineOptions, app.isPackaged))
           // an engine that refuses this desktop is waited for like one that did not start: a refusal can pass
           await coreLifecycle?.complete()
           break
@@ -3002,25 +3031,9 @@ else {
           // same initializer, closing its outstanding dialog without quitting.
           automaticStartupRetry = !(error instanceof Error && error.message.startsWith(CONVERSION_FAILED))
           const detail = error instanceof Error ? error.message : String(error)
-          console.error(`background engine startup failed: ${detail}`)
-          void recordStartupFailure(engineOptions.dataRoot, detail)
-          const abort = new AbortController()
-          let cancelled = false
-          const resumed = new Promise<void>(resolve => { resumeEngineStartup = resolve })
-          try {
-            await Promise.race([resumed, dialog.showMessageBox({ type: 'error',
-              message: 'Orgtree could not start its background engine.', detail,
-              buttons: ['Retry', 'Quit'], defaultId: 0, cancelId: 1, signal: abort.signal,
-            }).then(({ response }) => {
-              if (abort.signal.aborted) return
-              cancelled = response !== 0
-            })])
-          } finally {
-            resumeEngineStartup = undefined
-            abort.abort()
-          }
+          const answer = await startupRetry(detail)
           if (quitting) return
-          if (cancelled) { app.quit(); return }
+          if (answer === 'quit') { app.quit(); return }
         }
       }
       coreLifecycle?.start()

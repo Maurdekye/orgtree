@@ -45,6 +45,10 @@ export function controlFailure(command: CoreControlFailure['command'], action: s
     refusal: command === 'core-control' && action === 'begin' ? refusalOf(stderr) : null}
 }
 
+/** The program was stopped at its time limit: it says nothing about the previous session. */
+class ProbeTimeout extends Error {}
+const BEGIN_ATTEMPTS = 3
+
 export class CoreLifecycle {
   private busy = false
   private timer?: ReturnType<typeof setInterval>
@@ -100,7 +104,8 @@ export class CoreLifecycle {
         (error, stdout, stderr) => {
           if (error) {
             this.note('core-control', action, started, error, stderr)
-            reject(new Error('The previous Orgtree session has not finished stopping. Wait, then reopen Orgtree.')); return
+            const message = 'The previous Orgtree session has not finished stopping. Wait, then reopen Orgtree.'
+            reject((error as {killed?: boolean}).killed ? new ProbeTimeout(message) : new Error(message)); return
           }
           try { resolve(action === 'begin' ? {} : JSON.parse(stdout)) } catch { reject(new Error('Invalid lifecycle reply')) }
         })
@@ -109,8 +114,13 @@ export class CoreLifecycle {
   async begin(automatic = false): Promise<boolean> {
     // A late login launch is another automatic retry, not the user's explicit
     // request to open a fresh application after a failed cohort.
-    if (automatic) return (await this.native('status')).stopped === true
-    await this.native('begin'); return false
+    // A busy computer can keep the program from answering in time (first start after an update): asked again, a refusal is not.
+    for (let attempt = 1; ; attempt++) {
+      try {
+        if (automatic) return (await this.native('status')).stopped === true
+        await this.native('begin'); return false
+      } catch (error) { if (!(error instanceof ProbeTimeout) || attempt >= BEGIN_ATTEMPTS) throw error }
+    }
   }
   async transition(installing = false): Promise<void> {
     const e = this.endpoint()

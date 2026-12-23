@@ -40,6 +40,13 @@ ${script}`
   }
 })
 
+// the box a failed start waits at, as main/index.ts has it
+const retryBox=(()=>{
+  const start=main.indexOf('      const startupRetry = async ('), end=main.indexOf("      // The tray's restart entry restarts THIS engine",start)
+  assert.ok(start>=0 && end>start)
+  return main.slice(start,end)
+})()
+
 test('fully disabled boot task refuses before schtasks and never becomes a managed launch', async () => {
   const calls=[]
   const runner=async(file,args)=>{calls.push([file,...args]);return reading({boot:false,helper:false,bootEnabled:false,helperEnabled:false,bootTriggers:true,helperTriggers:true})}
@@ -63,7 +70,7 @@ test('actual startup initializer shows launch refusal and Retry settles it witho
     coreLifecycle:{configureRecovery(){},start(){},async complete(){}},console,engineOptions:{dataRoot:'x'},recordStartupFailure:async()=>{},
     initialEngine:async()=>{if(++attempts===1)throw new Error('The boot task is disabled')},
     dialog:{showMessageBox:async options=>{messages.push(options);return {response:0}}}}
-  const code=transformSync(`(async()=>{${main.slice(start,end)};return 'ready'})()`,{loader:'ts'}).code
+  const code=transformSync(`(async()=>{${retryBox}${main.slice(start,end)};return 'ready'})()`,{loader:'ts'}).code
   const outcome=vm.runInNewContext(code,context)
   const settled=await Promise.race([outcome,new Promise(resolve=>setTimeout(()=>resolve('hung'),50))])
   assert.equal(messages.length,1,'failure must be visible before recovery waits')
@@ -80,20 +87,43 @@ test('an engine that refuses the new desktop is asked again: by Retry, and when 
   const openEnd=main.indexOf('  // Taskbar navigation can arrive',open)
   assert.ok(start>=0 && end>start && open>=0 && openEnd>open)
   for (const way of ['retry','open']) {
-    const recorded=[];let started=0,asked=0,shown=0,aborted=false
+    const recorded=[],looked=[];let started=0,asked=0,shown=0,aborted=false
     const context={Error,AbortController,CONVERSION_FAILED:'conversion failed:',quitting:false,app:{isPackaged:true},resumeEngineStartup:undefined,
       coreLifecycle:{configureRecovery(){},start(){},async complete(){if(++asked===1)throw new Error('not confirmed')}},console:{error(){}},
       engineOptions:{dataRoot:'root'},recordStartupFailure:async(root,message)=>{recorded.push([root,message])},
-      initialEngine:async()=>{started++},lastUsed:()=>undefined,createMainWindow:undefined,revealWindow(){},
+      initialEngine:async()=>{started++},engine:{recoverUnexpected:async(options,spawn)=>{looked.push([options.dataRoot,spawn])}},launchBackground:async()=>'managed',lastUsed:()=>undefined,createMainWindow:undefined,revealWindow(){},
       dialog:{showMessageBox:options=>{shown++;options.signal.addEventListener('abort',()=>{aborted=true})
         return way==='retry'?Promise.resolve({response:0}):new Promise(()=>{})}}}
-    const code=transformSync(`${main.slice(open,openEnd)};globalThis.open=showLastUsedOrHomepage;(async()=>{${main.slice(start,end)};return 'ready'})()`,{loader:'ts'}).code
+    const code=transformSync(`${main.slice(open,openEnd)};globalThis.open=showLastUsedOrHomepage;(async()=>{${retryBox}${main.slice(start,end)};return 'ready'})()`,{loader:'ts'}).code
     const outcome=vm.runInNewContext(code,context)
     await new Promise(resolve=>setTimeout(resolve,10))
     if(way==='open') await context.open()
     assert.equal(await Promise.race([outcome,new Promise(resolve=>setTimeout(()=>resolve('hung'),50))]),'ready',way)
     assert.deepEqual([started,asked,shown,aborted],[1,2,1,true],'the found engine is only asked again, and the box closes')
     assert.deepEqual(recorded,[['root','not confirmed']])
+    assert.deepEqual(JSON.parse(JSON.stringify(looked)),[['root',true]],'the engine is looked up again: it may be another one by now')
+  }
+})
+
+test('a failed check of the previous session waits at Retry and Quit too, and opening Orgtree asks again', async () => {
+  const start=main.indexOf('        for (;;) {',main.indexOf("const automatic = process.argv.includes('--background')"))
+  const end=main.indexOf('        coreLifecycle.start()',start)
+  const open=main.indexOf('  const showLastUsedOrHomepage = async () => {')
+  const openEnd=main.indexOf('  // Taskbar navigation can arrive',open)
+  assert.ok(start>=0 && end>start && open>=0 && openEnd>open)
+  for (const [way,want] of [['retry','ready'],['open','ready'],['quit','left'],['stopped','left']]) {
+    let asked=0,shown=0,quits=0,stops=0
+    const context={Error,AbortController,quitting:false,resumeEngineStartup:undefined,automatic:way==='stopped',
+      app:{quit(){quits++}},stopCoreApplication(){stops++},console:{error(){}},engineOptions:{dataRoot:'root'},recordStartupFailure:async()=>{},
+      coreLifecycle:{async begin(automatic){if(++asked===1)throw new Error('not finished stopping');return automatic}},
+      lastUsed:()=>undefined,createMainWindow:undefined,revealWindow(){},
+      dialog:{showMessageBox:()=>{shown++;return way==='open'?new Promise(()=>{}):Promise.resolve({response:way==='quit'?1:0})}}}
+    const code=transformSync(`${main.slice(open,openEnd)};globalThis.open=showLastUsedOrHomepage;(async()=>{${retryBox}${main.slice(start,end)};return 'ready'})()`,{loader:'ts'}).code
+    const outcome=vm.runInNewContext(code,context)
+    await new Promise(resolve=>setTimeout(resolve,10))
+    if(way==='open') await context.open()
+    assert.equal(await Promise.race([outcome.then(v=>v??'left'),new Promise(resolve=>setTimeout(()=>resolve('hung'),50))]),want,way)
+    assert.deepEqual([shown,asked,quits,stops],[1,way==='quit'?1:2,way==='quit'?1:0,way==='stopped'?1:0],way)
   }
 })
 

@@ -145,6 +145,23 @@ test('a timed-out or unstartable lifecycle command records how it failed',async(
   assert.equal(missing.stopped(),0,'an uncertain status is still not process death')
   assert.deepEqual([missing.records[0].action,missing.records[0].errno,missing.records[0].exit],['status','ENOENT',null])
 })
+test('a check of the previous session that is only slow is asked again, a refusal is not, and Quit still holds',async()=>{
+  const slow=failed({killed:true,signal:'SIGTERM',code:null})
+  let n=0
+  const busy=fixture({nativeError:()=>++n<3?slow:null})
+  assert.equal(await busy.core.begin(false),false)
+  assert.deepEqual(busy.calls.map(c=>c.args[1]),['begin','begin','begin'])
+  n=0
+  const stopped=fixture({native:{stopped:true},nativeError:()=>++n<2?slow:null})
+  assert.equal(await stopped.core.begin(true),true,'an automatic start after a manual Quit stays out')
+  assert.deepEqual(stopped.calls.map(c=>c.args[1]),['status','status'],'and never clears the Quit')
+  const always=fixture({nativeError:slow})
+  await assert.rejects(always.core.begin(false),/previous Orgtree session/)
+  assert.equal(always.calls.length,3,'bounded')
+  const refused=fixture({nativeError:failed({code:1})})
+  await assert.rejects(refused.core.begin(false))
+  assert.equal(refused.calls.length,1)
+})
 test('a repeating status failure is recorded at most once a minute',async()=>{
   const f=fixture({nativeError:failed({code:1})})
   await f.core.tick();await f.core.tick();assert.equal(f.records.length,1)
