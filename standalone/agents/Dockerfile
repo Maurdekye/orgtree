@@ -27,9 +27,11 @@ USER root
 ARG CLAUDE_CODE_VERSION=2.1.322
 ARG CODEX_VERSION=0.167.1
 ARG CLAUDE_CODE_INSTALL=first-start
-# agy 1.5.9, agy_cli_linux_x64.tar.gz (glibc), sha256 from the GitHub release's digest
-ARG AGY_VERSION=1.5.9
-ARG AGY_SHA256=8b1f5e56779f2434a0af36f1b715a8392a084de550f8c68bc79821f95fabf3fa
+# agy 1.6.1, agy_cli_linux_x64.tar.gz (glibc), sha256 from the GitHub release's digest.
+# Never below the engine's MIN_AGY_ACP_VERSION: older ones give Gemini agents no sound,
+# no pictures and no compacting (tests/standalone-agents-antigravity.test.mjs)
+ARG AGY_VERSION=1.6.1
+ARG AGY_SHA256=773d7e6bdcd48d5d522e09ffa100b56d3247a95d570f41ad72fe4ce4dd2f963b
 ARG AGY_INSTALL=first-start
 # Node.js and npm from the official image (Debian's nodejs is 20; Claude Code needs 22+)
 COPY --from=node /usr/local/bin/node /usr/local/bin/node

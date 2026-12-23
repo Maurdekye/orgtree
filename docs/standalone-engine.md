@@ -335,7 +335,7 @@ newest stable release) is the same image with what agents need to run inside it
 | python3, curl, the Docker CLI | for a Docker daemon, mount its socket (below) |
 
 The versions of each release are its image labels (`dev.orgtree.claude-code.version`,
-`dev.orgtree.codex.version`) and `tools` in the release's
+`dev.orgtree.codex.version`, `dev.orgtree.agy.version`) and `tools` in the release's
 `build-info-standalone-agents.json`.
 
 **Claude Code is installed on the first start.** Claude Code's licence reserves
@@ -351,11 +351,18 @@ version on its first start.
 **The Antigravity CLI is installed on the first start too.** Its terms grant no
 redistribution, so the image carries only the pinned version and the SHA-256 of
 Google's Linux x64 release tarball (image label `dev.orgtree.agy.version`). The
-first start downloads that tarball from the CLI's GitHub release (about 100 MB),
+first start downloads that tarball from the CLI's GitHub release (about 130 MB),
 checks the SHA-256 and unpacks `agy` into `/data/agent-tools/agy` on the data
 volume; later starts and new containers on the same volume reuse it. A failed
 download is reported, the engine starts without Antigravity and the next start
 tries again. To skip it, start the container with `-e AGY_INSTALL=off`.
+
+The pinned version is never below the one the engine needs for its ACP connection
+(1.5.30). Images up to 4.15.0 carried 1.5.9, so their Gemini agents ran without
+ACP: recordings and pictures came only as files, and normal compacting was
+refused. From 4.15.1 the image pins 1.6.1. The first start of a newer image
+replaces the older CLI on the volume and leaves the sign-in file as it is; don't
+replace the program in `/data/agent-tools/agy` yourself.
 
 **HOME is `/data/home`**, on the data volume, so the default `~/.claude`,
 `~/.codex`, `~/.ssh` and `~/.gitconfig` survive a new container. Put SSH keys in

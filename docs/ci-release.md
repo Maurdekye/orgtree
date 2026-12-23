@@ -244,12 +244,16 @@ toolchain and release settings as the Linux desktop's engine:
    `standalone/agents/Dockerfile` on the plain image just built (`BASE=<image>:<v>`),
    with Claude Code and Codex pinned to their newest npm versions at that moment
    (recorded in the image's labels and in `build-info-standalone-agents.json`).
-   The engine must hash the same as the plain image's. `smoke.sh image` runs on it,
+   Antigravity is pinned by hand in the Dockerfile (`AGY_VERSION`, `AGY_SHA256`);
+   `tests/standalone-agents-antigravity.test.mjs` fails when it is below the
+   engine's `MIN_AGY_ACP_VERSION`. The engine must hash the same as the plain image's. `smoke.sh image` runs on it,
    then `smoke-agents.sh`: Claude Code's package is not in the image (only its
    integrity-pinned lockfile), a fresh volume's first start installs it and the
    container turns healthy through its own HEALTHCHECK, both CLIs report their
    pinned versions, auto-update is off, the tools are there, HOME is on the volume,
-   and a second container on that volume reuses the install. It saves
+   and a second container on that volume reuses the install. The Antigravity CLI is
+   checked the same way, and its `agy acp` must offer resume, close, pictures and
+   sound. It saves
    `orgtree-engine-standalone-<v>-agents-docker-amd64.tar.gz` and writes
    `build-info-standalone-agents.json` (its config digest, the engine's SHA-256 and
    the plain image's config digest it was built on).

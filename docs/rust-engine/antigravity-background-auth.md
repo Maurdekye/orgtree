@@ -69,6 +69,11 @@ Fresh processes are signed in from it, and AGY refreshes it in place hourly
 never opens that file (strace): it exits 1 with no output, the measured
 signed-out answer, so the guard refused every hire and turn.
 
+AGY 1.6.1 (the image's pin from 4.15.1) opens the same file for `agy models`,
+`agy login --status` and `agy acp` (strace with a made-up file, 2026-12-23). Signed
+out, `agy models` prints the line below but exits 1, on 1.5.9 as on 1.6.1
+(measured the same day), so the verdict is `untrusted`, not `refused`.
+
 For the default sign-in off Windows (and in the rig's fake home on any
 platform), when that file exists (`uses_file_token`):
 
