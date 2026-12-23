@@ -18,6 +18,7 @@ pub mod hire_requirements;
 pub mod holdings;
 pub mod mail;
 pub mod mail_attention;
+pub(crate) mod mail_files;
 pub mod mail_history;
 pub mod replies;
 pub mod selections;

@@ -35,7 +35,12 @@ sent ACP frame may hold 24 MiB; Antigravity 1.6.1 reads a line of 22 MB (measure
 
 ## Mail between agents
 
-Mail to an agent of the same organization shares paths, never copies, so it has no attachments. For each recording or
+Mail to an agent of the same organization shares paths, never copies, so it has no attachments. Whatever the file, the
+mail is refused when the receiving agent can't access it (`domain/mail_files.rs`; the rule is `docs::attachable`, as for
+its own attachments; USER 2026-12-23 ma40910232566). `mail::send` checks after its reach rules and before it stores
+anything, each recipient on its own. For a project it checks the live agents directly under it, and for a reply to a job
+also the agent that holds the job. The refusal names the agent, the file and a folder the sender may write to and every
+receiving agent can access. If access changes after the mail was sent, the delivery isn't refused. For each recording or
 picture `orgtree_message` also stores the path, size and change time in the mail's `extra.shared_files`
 (`runtime/shared_files.rs`); a project's queue passes them on. When the mail is delivered, a file that the recipient may
 read itself (`docs::attachable`) and that hasn't changed since becomes an attachment of that delivery, with the same
@@ -69,6 +74,7 @@ ordinary single resume, as without a recording.
 
 `attached_sound_tests.rs` (marks, limits, lines, Codex input), the recovery's database test in `runtime/actor.rs`, and
 `shared_files_tests.rs`, `tools/rig/proofs/agy-acp-sound.mjs` with the fake Antigravity and
-`tools/rig/proofs/heard-recordings.mjs` with the fake Codex: start of a turn, during one, limits, a model that can't
+`tools/rig/proofs/heard-recordings.mjs` with the fake Codex; `mail_files_tests.rs` and `tools/rig/proofs/refused-files.mjs`
+for refused files. The recordings proofs cover: start of a turn, during one, limits, a model that can't
 hear, a model switch, a refusal at the start and in the middle, and mail between agents through `orgtree_message`. `agy-acp-image.mjs` covers a picture during an
 Antigravity turn. None of them calls a provider.

@@ -19,7 +19,7 @@ Before replying after a fresh session or compaction, recover your conversation w
 
 For an agent question, use message's `kind: question`; otherwise send a plain `message` (`kind: request` is retired). End your turn when you need an answer; do not poll or wait inside the turn for mail to appear. Continue independent work if there is any, then stop at a natural milestone. A send response reports the send outcome; the answer arrives separately as mail.
 
-Preset options for Hubchat questions and the `reply_to`/`replies` formats belong to [the message tool](../tool-message/SKILL.md). Use those structured reply references so the recipient can see what you answered. In a multi-recipient send, each recipient gets only references from its conversation. Quoted prose alone is not a reply reference. A reply to mail in a hub thread stays in that thread. Attachments to local agents become authorized path references; `user` and `@net:` attachments remain uploaded copies.
+Preset options for Hubchat questions and the `reply_to`/`replies` formats belong to [the message tool](../tool-message/SKILL.md). Use those structured reply references so the recipient can see what you answered. In a multi-recipient send, each recipient gets only references from its conversation. Quoted prose alone is not a reply reference. A reply to mail in a hub thread stays in that thread. Attachments to local agents become authorized path references, and the mail is refused if the recipient can't access a file: put it in a folder you both hold first; `user` and `@net:` attachments remain uploaded copies.
 
 ## Mail while you work
 

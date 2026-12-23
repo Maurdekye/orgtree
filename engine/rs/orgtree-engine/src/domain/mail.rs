@@ -393,6 +393,9 @@ pub struct Outgoing {
     /// Recordings and pictures shared by path with a local agent (`runtime/shared_files.rs`): stored as
     /// `extra.shared_files`, read when the mail is delivered.
     pub shared_files: Vec<Value>,
+    /// Every file shared by path with a local agent; not stored. `mail_files` refuses the mail when the receiving agent
+    /// can't access one of them (USER 2026-12-23 ma40910232566).
+    pub shared_paths: Vec<std::path::PathBuf>,
 }
 
 #[logged]
@@ -425,6 +428,7 @@ impl Outgoing {
             thread: None,
             answers: Vec::new(),
             shared_files: Vec::new(),
+            shared_paths: Vec::new(),
         }
     }
 
@@ -681,6 +685,12 @@ pub(crate) async fn send_with_notices(engine: &Arc<Engine>, org_id: i64, mut out
             }
         }
     }
+    // after the reach rules, so a refusal about folders tells only someone who may write to this agent
+    if !out.shared_paths.is_empty() {
+        drop(client);
+        crate::util::boxed(|| super::mail_files::require_access(engine, &org, sender_agent, super::mail_files::To::Agent { id: target_id, name: &to }, &out.shared_paths)).await?;
+        client = engine.db.get().await?;
+    }
     let tx = client.transaction().await?;
     // the route was found before this transaction: it must still hold now, with the job row locked FOR SHARE, so an
     // ACK, reclaim or move between the early check and this insert cannot slip through
@@ -787,6 +797,13 @@ async fn send_project(engine: &Arc<Engine>, org: &crate::orgs::OrgHandle, mut cl
     };
     if project.state != "live" {
         refuse!(Conflict, "project {} is retired: nothing was sent", project.name);
+    }
+    if !out.shared_paths.is_empty() {
+        let reply = out.reply_to.as_ref().and_then(|q| q["id"].as_str()).or_else(|| out.replies.first().and_then(|q| q["id"].as_str()));
+        let to = super::mail_files::To::Project { id: project.id, name: &project.name, reply };
+        drop(client);
+        crate::util::boxed(|| super::mail_files::require_access(engine, org, sender_agent, to, &out.shared_paths)).await?;
+        client = engine.db.get().await?;
     }
     let tx = client.transaction().await?;
     // ack mode: an agent's reply to mail the project handed it is its ack

@@ -133,10 +133,9 @@ export default async function (rig) {
   await idle('reader')
   p.check("a superior hears a recording in its report's folder", below.sounds.length === 1, below)
 
-  await share('peer', 'PRIVATE file', [put('peer', 'own.m4a', m4a(5))])
-  const closed = await given('reader', 'turn/start', 'PRIVATE file')
-  await idle('reader')
-  p.check('a file the recipient may not read stays a path', closed.sounds.length === 0 && closed.text.includes('own.m4a') && !closed.text.includes('RECORDING'), closed)
+  const closed = await rig.tool('peer', 'orgtree_message', { metadata: { to: 'reader', attachments: [put('peer', 'own.m4a', m4a(5))] }, body: 'PRIVATE file' })
+  p.check("a recording the recipient can't access is refused (refused-files.mjs)", !closed.ok && /@reader can't access .*own\.m4a/.test(closed.text)
+    && rig.sql("SELECT 1 FROM ot.mail WHERE body LIKE 'PRIVATE file%'").length === 0, closed)
 
   await share('peer', 'CHANGED since', [voice, photo], { notice: true })
   put('_shared', 'shared voice.m4a', m4a(6)); fs.rmSync(photo)

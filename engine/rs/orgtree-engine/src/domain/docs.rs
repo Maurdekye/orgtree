@@ -92,6 +92,26 @@ pub(crate) async fn presenter_in<C: tokio_postgres::GenericClient + Sync>(engine
     Ok(Presenter { id: agent_id, name, may_present: r.get(4), org_headless, scratch, dirs, reports })
 }
 
+/// The agent's effective scope with the shared folders it holds by position, each folder with its mode (`rw` or `ro`):
+/// what a launch gives it, but for its reports' folders. The org's instruction workspace is readable context in
+/// `Presenter`, not a folder here.
+#[logged]
+pub(crate) async fn folder_scope(engine: &Engine, org: &OrgHandle, agent_id: i64) -> Result<Value> {
+    let client = engine.db.get().await?;
+    let settings: Value = client.query_one("SELECT settings FROM ot.orgs WHERE id=$1", &[&org.id]).await?.get(0);
+    let settings = crate::feed::groups::effective_settings(&settings, &engine.settings.defaults());
+    let chain = crate::domain::projects::scope_ancestor_rows(&**client, agent_id, org.id).await?;
+    drop(client);
+    if chain.first().is_none_or(|r| r.get::<_, Option<i64>>(1).is_some()) { refuse!(Forbidden, "agent scope ancestry is incomplete"); }
+    let mut effective = scope::org_ceiling(&settings["dirs"]);
+    for row in chain {
+        if row.get::<_, &str>(3) != "project" { effective = scope::clamp(&row.get::<_, Value>(0), &effective); }
+    }
+    effective = scope::with_org_notes(&effective, &engine.cfg.org_notes_dir(&org.slug).to_string_lossy());
+    effective = scope::with_team_workspaces(&effective, &crate::domain::teams::held(engine, &org.slug, agent_id).await?);
+    Ok(scope::with_team_workspaces(&effective, &crate::domain::teams::projects_below(engine, &org.slug, agent_id).await?))
+}
+
 /// Is the canonical path `c` inside one of `roots` (each canonicalized; a missing root holds nothing)?
 fn inside_any<'a>(c: &str, roots: impl IntoIterator<Item = &'a Path>) -> bool {
     roots.into_iter().any(|root| {

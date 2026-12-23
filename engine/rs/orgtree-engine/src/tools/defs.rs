@@ -354,7 +354,7 @@ const KINDS: &[&str] = &["message", "question"];
 /// and still the flat shape (`tools::mailtools::flat_args`).
 const META_FIRST: &str = "Write this FIRST, before body: who the message is for and how it is sent";
 const BODY_LAST: &str = "Write this LAST, after metadata: the message text";
-const MESSAGE_DESC: &str = "Send mail to superior, descendants, peers or audience grantors; user requires top-level/user audience, outside @org/@net requires org-mailbox audience. Peers share a physical parent; OFF or other parents need audiences. Up to 10 recipients; inspect each outcome. Wakes unless notice=true. Replies arrive in later turns; never wait for them. Attachments to local agents are shared as authorized path references; user, @net and @org receive copies. Reply references are filtered per conversation. @feed:<hub>/<slug> posts to a feed everyone on that hub reads (create=true makes a new one; return_unread=true brings back your unread posts there).";
+const MESSAGE_DESC: &str = "Send mail to superior, descendants, peers or audience grantors; user requires top-level/user audience, outside @org/@net requires org-mailbox audience. Peers share a physical parent; OFF or other parents need audiences. Up to 10 recipients; inspect each outcome. Wakes unless notice=true. Replies arrive in later turns; never wait for them. Attachments to local agents are shared as authorized path references, refused if the recipient can't read them; user, @net and @org receive copies. Reply references are filtered per conversation. @feed:<hub>/<slug> posts to a feed everyone on that hub reads (create=true makes a new one; return_unread=true brings back your unread posts there).";
 const MESSAGE_ORDER: &str = "Always write metadata (`to` and the other fields saying how it is sent) before body: metadata first, \
      body last.";
 const NOTICE_DESC: &str = "Store passive mail for the recipient's next turn; wakes nobody. Accepts to, one_time and body; use orgtree_message notice=true for attachments, kind or replies.";
@@ -2579,6 +2579,10 @@ mod builder_stack_tests {
         let old="user/@net receive uploaded copies; @org attachments unsupported.";
         assert!(message["description"].as_str().unwrap().contains(old));
         message["description"]=serde_json::json!(message["description"].as_str().unwrap().replace(old,"user, @net and @org receive copies."));
+        // USER 2026-12-23 ma40910232566 (docket mail-between-agents-refuse-a-file-the-recipient-c)
+        let old="shared as authorized path references;";
+        assert_eq!(message["description"].as_str().unwrap().matches(old).count(), 1);
+        message["description"]=json!(message["description"].as_str().unwrap().replace(old,"shared as authorized path references, refused if the recipient can't read them;"));
         let files=&mut message["inputSchema"]["properties"]["metadata"]["properties"]["attachments"]["description"];
         let old="`user` and `@net:` receive uploaded copies, and `@org:` attachments are unsupported";
         assert!(files.as_str().unwrap().contains(old));

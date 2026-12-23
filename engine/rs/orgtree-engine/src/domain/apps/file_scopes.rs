@@ -270,16 +270,8 @@ impl Registry{
         if std::iter::once(p.scratch).chain(p.dirs.into_iter().map(PathBuf::from)).any(|root|within(path,&root)){return Ok(());}crate::refuse!(Forbidden,"app permission does not extend the calling agent's folders");
     }
     super::super::storage::file_authority(engine,org,caller).await?;
-    let p=crate::domain::docs::presenter(engine,org,caller.agent_id).await?;let client=engine.db.get().await?;
-    let settings:Value=client.query_one("SELECT settings FROM ot.orgs WHERE id=$1",&[&org.id]).await?.get(0);
-    let settings=crate::feed::groups::effective_settings(&settings,&engine.settings.defaults());
-    let chain=crate::domain::projects::scope_ancestor_rows(&**client,caller.agent_id,org.id).await?;drop(client);
-    if chain.first().is_none_or(|r|r.get::<_,Option<i64>>(1).is_some()){crate::refuse!(Forbidden,"agent scope ancestry is incomplete");}
-    let mut effective=crate::domain::scope::org_ceiling(&settings["dirs"]);for row in chain{if row.get::<_,&str>(3)!="project"{effective=crate::domain::scope::clamp(&row.get::<_,Value>(0),&effective);}}
+    let p=crate::domain::docs::presenter(engine,org,caller.agent_id).await?;let effective=crate::domain::docs::folder_scope(engine,org,caller.agent_id).await?;
     if effective["tools"]["edit"]==false||effective["permission_mode"]=="plan"{crate::refuse!(Forbidden,"the calling agent cannot edit files");}
-    effective=crate::domain::scope::with_org_notes(&effective,&engine.cfg.org_notes_dir(&org.slug).to_string_lossy());
-    effective=crate::domain::scope::with_team_workspaces(&effective,&crate::domain::teams::held(engine,&org.slug,caller.agent_id).await?);
-    effective=crate::domain::scope::with_team_workspaces(&effective,&crate::domain::teams::projects_below(engine,&org.slug,caller.agent_id).await?);
     // The org instruction workspace is readable context in Presenter; it is
     // not an implicit writable folder. Only scratch and actual RW grants count.
     if within(path,&p.scratch)||effective["add_dirs"].as_array().into_iter().flatten().any(|r|r["mode"]=="rw"&&r["path"].as_str().is_some_and(|root|within(path,Path::new(root)))){return Ok(());}
