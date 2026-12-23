@@ -35,6 +35,10 @@ and clean-shutdown checks. Real provider login remains unverified.
 
 Docker (from the repository root):
 
+The engine builds against the Mail hub's routing crate, so in a fresh clone run
+`git submodule update --init engine/mailhub` first (for a Linux build outside
+Docker too).
+
 ```sh
 docker build -f standalone/Dockerfile -t orgtree-engine-standalone .
 # or

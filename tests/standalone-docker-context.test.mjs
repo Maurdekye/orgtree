@@ -16,11 +16,15 @@ import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 const read = file => fs.readFileSync(path.join(root, file), 'utf8')
-// The tracked files; a submodule (engine/mailhub) is a folder, not a file.
-const tracked = execFileSync('git', ['ls-files', '-z', '--stage'], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20 })
-  .split('\0')
-  .filter(entry => entry && !entry.startsWith('160000 '))
-  .map(entry => entry.slice(entry.indexOf('\t') + 1))
+const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 << 20 }).split('\0').filter(Boolean)
+// The tracked files; a submodule (engine/mailhub) is listed by its own files,
+// so it must be checked out: the engine compiles against its routing crate.
+const tracked = git(root, ['ls-files', '-z', '--stage']).flatMap(entry => {
+  const file = entry.slice(entry.indexOf('\t') + 1)
+  if (!entry.startsWith('160000 ')) return [file]
+  assert.ok(fs.existsSync(path.join(root, file, '.git')), `check out the submodule first: git submodule update --init ${file}`)
+  return git(path.join(root, file), ['ls-files', '-z']).map(inner => `${file}/${inner}`)
+})
 
 // A path pattern as a regular expression: `*` and `?` stay within one path
 // segment and, in a .dockerignore pattern, `**` spans any number of them.
@@ -128,6 +132,19 @@ function compileInputs(files) {
       }
     }
     if (file.startsWith('docs/skills/') || /^docs\/release-notes-\d+\.\d+\.\d+\.md$/.test(file)) inputs.add(file)
+  }
+  // Path dependencies outside the engine workspace (the Mail hub's routing
+  // crate): the crate's manifest and sources, and the workspace manifest its
+  // own manifest inherits from.
+  for (const member of members) {
+    for (const [, dependency] of read(`${member}/Cargo.toml`).matchAll(/\bpath\s*=\s*"(\.\.[^"]*)"/g)) {
+      const crate = path.posix.join(member, dependency)
+      if (crate.startsWith('engine/rs/')) continue
+      for (const file of files) if (file === `${crate}/Cargo.toml` || file.startsWith(`${crate}/src/`)) inputs.add(file)
+      let folder = path.posix.dirname(crate)
+      while (folder !== '.' && !(files.includes(`${folder}/Cargo.toml`) && /^\[workspace\]/m.test(read(`${folder}/Cargo.toml`)))) folder = path.posix.dirname(folder)
+      if (folder !== '.') inputs.add(`${folder}/Cargo.toml`)
+    }
   }
   return inputs
 }

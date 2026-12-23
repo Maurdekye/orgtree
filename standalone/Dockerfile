@@ -22,6 +22,12 @@ COPY engine/rs/orgtree-engine engine/rs/orgtree-engine
 # A workspace member (the Windows relaunch helper, not built here): cargo
 # loads every member to build any one of them.
 COPY engine/rs/orgtree-installer-relaunch engine/rs/orgtree-installer-relaunch
+# The Mail hub's routing crate, a path dependency in the engine/mailhub
+# submodule (fetch it with `git submodule update --init engine/mailhub`). Its
+# manifest inherits from the submodule's workspace manifest.
+COPY engine/mailhub/Cargo.toml engine/mailhub/
+COPY engine/mailhub/client/routing/Cargo.toml engine/mailhub/client/routing/
+COPY engine/mailhub/client/routing/src engine/mailhub/client/routing/src
 # Rust embeds templates/charters and the Changelog's release list with
 # include_str!, and build.rs embeds the complete glossary and each stable
 # release's notes. These are build inputs even though no UI is bundled.

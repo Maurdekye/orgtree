@@ -12,6 +12,14 @@
 # A workspace member: cargo loads every member to build any one of them.
 !engine/rs/orgtree-installer-relaunch/
 !engine/rs/orgtree-installer-relaunch/**
+# The Mail hub's routing crate (engine/mailhub submodule), a path dependency.
+!engine/mailhub/
+!engine/mailhub/Cargo.toml
+!engine/mailhub/client/
+!engine/mailhub/client/routing/
+!engine/mailhub/client/routing/Cargo.toml
+!engine/mailhub/client/routing/src/
+!engine/mailhub/client/routing/src/**
 !engine/docs/
 !engine/docs/charters/
 !engine/docs/charters/**
