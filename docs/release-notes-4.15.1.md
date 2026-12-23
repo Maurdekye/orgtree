@@ -6,6 +6,11 @@
   hub that reaches the contact, or waits until one is connected, and the messages behind it follow. Messages that were
   already stuck are sent too, once that hub answers again. 4.15.0 did this for plain texts only.
 
+## Mail hub 2.12.1
+
+- The mail hub inside Orgtree is now 2.12.1. It lets Hubchat Web open, post to and download from feeds on your hub; in
+  2.12.0 a feed opened in the browser stayed empty. Nothing to set, and the database doesn't change.
+
 ## Docker image with the agent programs
 
 - **Gemini agents in the `-agents` image can hear voice notes and see pictures.** The image installed Antigravity
