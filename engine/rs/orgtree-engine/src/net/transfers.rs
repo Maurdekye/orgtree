@@ -92,8 +92,29 @@ pub(super) async fn ready(engine: &Engine, org: i64, inbox: i64, hub: &str, addr
     ready_for(engine, org, inbox, hub, address, files, false).await
 }
 
+/// The files of a message that a hub refused because it doesn't know the contact, and that may go through several
+/// hubs now: each of those gets its own upload.
+#[logged]
+pub(super) async fn unbind(engine: &Engine, inbox: i64) -> Result<()> {
+    engine
+        .db
+        .get()
+        .await?
+        .execute(
+            "UPDATE ot.net_transfers t
+                SET hub='', address='', state='queued', result_id=NULL, session_id=NULL,
+                    confirmed=0, processed=0, attempt=0, error=NULL, next_at=now(), updated_at=now()
+               FROM ot.org_inbox i
+              WHERE t.inbox_id=$1 AND t.hub<>'' AND t.state='complete' AND i.id=t.inbox_id AND i.state='queued' AND i.hub IS NULL",
+            &[&inbox],
+        )
+        .await?;
+    Ok(())
+}
+
 /// Like [`ready`], optionally re-targeting existing transfers onto a different hub when `allow_retarget`
-/// is true (used for hub threads whose outbound hub moved; same-hub URL edits keep the permanent error).
+/// is true (a message tied to no hub, and hub threads whose outbound hub moved; same-hub URL edits keep the
+/// permanent error).
 #[logged]
 pub(super) async fn ready_for(
     engine: &Engine,

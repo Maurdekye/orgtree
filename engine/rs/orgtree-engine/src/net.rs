@@ -1731,20 +1731,34 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         let mut only: Option<String> = None;
         let atts = r.get::<_, Value>(5).as_array().cloned().unwrap_or_default();
         // a file that is only on a hub stays with that hub
-        if pinned.is_none() && !r.get::<_, bool>("tried_copies") && atts.iter().all(|a| a["hub_id"].is_null()) {
+        let here = atts.iter().all(|a| a["hub_id"].is_null());
+        let plan = pinned.is_none() && !r.get::<_, bool>("tried_copies") && here;
+        // a hub refused it because it doesn't know the contact (below)
+        let refused = pinned.is_none() && last_err.as_deref().is_some_and(|e| e.starts_with(NOT_THERE));
+        let mut ways = Vec::new();
+        if plan || refused {
             let coming = match &thread {
                 Some(name) => thread_owed::coming(engine, org_id, &format!("@net:{peer}"), name).await?,
                 None => Vec::new(),
             };
-            let ways = ways(engine, p, &peer, thread.is_some().then_some(&refs), &coming, reply_hub.as_deref(), last_in_hub.as_deref().or(main_hub.as_deref()));
+            ways = self::ways(engine, p, &peer, thread.is_some().then_some(&refs), &coming, reply_hub.as_deref(), last_in_hub.as_deref().or(main_hub.as_deref()));
+            // It is not asked again and again: the message waits for a connected hub that lists the contact.
+            if refused && !ways.iter().any(|w| w.up) {
+                // a thread message goes only where its thread is, so the contact's hub gets the thread first
+                let lacks = |(id, addr): &(String, String)| !refs.contains_key(id) && !coming.contains(id) && connected(engine, org_id, id) && threads::lists(engine, addr, &peer);
+                if let Some(name) = thread.as_ref().filter(|_| p.hubs.iter().any(lacks)) {
+                    let mut c = engine.db.get().await?;
+                    let tx = c.transaction().await?;
+                    thread_owed::written(&tx, engine, org_id, &format!("@net:{peer}"), name).await?;
+                    tx.commit().await?;
+                }
+                continue;
+            }
+        }
+        if plan {
             // No connected hub can reach a contact who is known to have a device somewhere: right after a start, or
             // when another hub answers first. Sent now it would go to a hub picked blindly, and nothing would be owed
             // to the others (@coordinator-opus 2026-12-23 me82868166b36). No limit: nobody could take it anyway.
-            // The same for one a hub refused because it doesn't know the contact: it is not asked again and again.
-            let refused = thread.is_none() && last_err.as_deref().is_some_and(|e| e.starts_with(NOT_THERE));
-            if refused && !ways.iter().any(|w| w.up) {
-                continue;
-            }
             if !ways.iter().any(|w| w.up) && payload::routes::known(engine, p, &peer) {
                 let held = p.hubs.iter().find_map(|(_, a)| engine.net.tokens.hold_for(a)).map(|(_, detail)| detail);
                 stamp(engine, org_id, row_id, last_err.as_deref(), held.as_deref().unwrap_or("no mail hub can be reached now; retrying"), false).await?;
@@ -1767,20 +1781,25 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                     }
                 }
                 payload::routes::Choice::One(hub, _) => only = Some(hub),
-                payload::routes::Choice::Several(chosen) => match legs::files(engine, row_id, atts.len()).await? {
-                    legs::Files::Wait => continue,
-                    legs::Files::Held(why) => {
-                        stamp(engine, org_id, row_id, last_err.as_deref(), &why, false).await?;
-                        continue;
+                payload::routes::Choice::Several(chosen) => {
+                    if !atts.is_empty() {
+                        transfers::unbind(engine, row_id).await?;
                     }
-                    legs::Files::Ready(files) => {
-                        if legs::queue(engine, org_id, row_id, &base, &chosen, thread.as_deref(), &refs, &files).await? {
-                            // the transfer worker has the uploads now; without files the legs go with this pass
+                    match legs::files(engine, row_id, atts.len()).await? {
+                        legs::Files::Wait => continue,
+                        legs::Files::Held(why) => {
+                            stamp(engine, org_id, row_id, last_err.as_deref(), &why, false).await?;
                             continue;
                         }
+                        legs::Files::Ready(files) => {
+                            if legs::queue(engine, org_id, row_id, &base, &chosen, thread.as_deref(), &refs, &files).await? {
+                                // the transfer worker has the uploads now; without files the legs go with this pass
+                                continue;
+                            }
+                        }
+                        legs::Files::No => {}
                     }
-                    legs::Files::No => {}
-                },
+                }
             }
         }
         let only = only.and_then(|id| p.hubs.iter().find(|(h, _)| *h == id).cloned());
@@ -1822,7 +1841,7 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         }
         // Durable workers own the file I/O. Control mail and receipts never
         // await a large upload, and a missing file holds the whole message.
-        let att_ids = match transfers::ready_for(engine,org_id,row_id,&hid,&addr,&atts,thread.is_some()).await {
+        let att_ids = match transfers::ready_for(engine,org_id,row_id,&hid,&addr,&atts,thread.is_some() || pinned.is_none()).await {
             Ok(Some(ids)) => ids,
             Ok(None) => continue,
             Err(err) => {
@@ -1897,8 +1916,9 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                     _ => {
                         let detail = answer["detail"].as_str().map(str::to_string).unwrap_or_else(|| "unknown recipient".into());
                         // A hub that doesn't know the contact can't have taken the message, so it is no longer tied
-                        // to that hub. Tied for good, it would also hold up everything after it.
-                        if thread.is_none() && atts.is_empty() && detail.starts_with(NOT_THERE) {
+                        // to that hub. Tied for good, it would also hold up everything after it. Files uploaded
+                        // there are uploaded again once another hub takes the message.
+                        if here && detail.starts_with(NOT_THERE) {
                             engine.db.get().await?.execute("UPDATE ot.org_inbox SET hub=NULL WHERE id=$1 AND state='queued'", &[&row_id]).await?;
                         }
                         stamp(engine, org_id, row_id, last_err.as_deref(), &detail, true).await?;

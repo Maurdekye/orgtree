@@ -61,7 +61,7 @@ async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::ht
     }
     let code = {
         let mut left = codes.lock().unwrap();
-        if uri.path() == "/api/send" && !left.is_empty() { left.remove(0) } else { 200 }
+        if matches!(uri.path(), "/api/send" | "/api/threads/send") && !left.is_empty() { left.remove(0) } else { 200 }
     };
     if code == 0 {
         // it has the message, and says nothing
@@ -493,9 +493,14 @@ async fn a_text_moves_on_when_its_hub_is_gone_and_waits_where_somebody_could_see
 /// The first hub says this of the thread.
 #[nolog]
 async fn told(w: &World, name: &str, state: &str, rev: i64) {
+    told_by(w, "h1", UUIDS[0], name, state, rev).await;
+}
+
+#[nolog]
+async fn told_by(w: &World, hub: &str, id: &str, name: &str, state: &str, rev: i64) {
     use crate::domain::hub_threads::{hear_news, News};
-    let t = threads::parse(&thread(UUIDS[0], &json!(name), state, rev)).unwrap();
-    hear_news(&w.engine, w.org, "h1", RECIPIENT_SLUG, &[News::Is(t)], None).await.unwrap();
+    let t = threads::parse(&thread(id, &json!(name), state, rev)).unwrap();
+    hear_news(&w.engine, w.org, hub, RECIPIENT_SLUG, &[News::Is(t)], None).await.unwrap();
 }
 
 /// A message in the thread, queued as `queue_row` does.
@@ -1073,10 +1078,12 @@ async fn stored_on_two() -> (World, [Hub; 2]) {
     (w, h)
 }
 
+const THIRD: &str = "0b0e7c1e-9a53-4d0f-8f5e-2f7f3f9f1a11";
+
 /// A third hub of the organization.
 #[nolog]
 async fn third(w: &mut World) -> Hub {
-    let h = hub("0b0e7c1e-9a53-4d0f-8f5e-2f7f3f9f1a11").await;
+    let h = hub(THIRD).await;
     w.part.hubs.push(("h3".into(), h.addr.clone()));
     w.part.registered.insert("h3".into());
     configured(w, &w.part.hubs).await;
@@ -1225,6 +1232,177 @@ async fn a_message_a_hub_refuses_because_it_does_not_know_the_contact_is_not_tie
         assert_eq!((state(&w, row).await.0.as_str(), hub_of(row).await.as_deref()), ("queued", Some("h3")), "{code}");
         w.c.execute("DELETE FROM ot.org_inbox WHERE id=$1", &[&row]).await.unwrap();
     }
+}
+
+/// Tied to the third hub, its files uploaded there, as an earlier version leaves it.
+#[nolog]
+async fn tie(w: &World, row: i64) {
+    w.c.execute("UPDATE ot.org_inbox SET hub='h3', last_err='no org registered as x' WHERE id=$1", &[&row]).await.unwrap();
+    w.c.execute(
+        "UPDATE ot.net_transfers SET hub='h3', address=$2, state='complete', result_id='old', processed=total, confirmed=total WHERE inbox_id=$1",
+        &[&row, &w.part.hubs[2].1],
+    )
+    .await
+    .unwrap();
+}
+
+/// Pass and upload until the message is sent.
+#[nolog]
+async fn arrives(w: &World, row: i64) {
+    for _ in 0..200 {
+        thread_pass(w).await;
+        while transfers::upload_one(&w.engine).await.unwrap().is_some() {}
+        if state(w, row).await.0 == "sent" {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let r = w.c.query_one("SELECT state, hub, last_err FROM ot.org_inbox WHERE id=$1", &[&row]).await.unwrap();
+    panic!("not sent: {:?} {:?} {:?}", r.get::<_, String>(0), r.get::<_, Option<String>>(1), r.get::<_, Option<String>>(2));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_message_with_a_file_is_not_tied_to_a_hub_that_does_not_know_the_contact() {
+    // nothing is stored of anybody
+    let (mut w, h) = two().await;
+    let c = third(&mut w).await;
+    blind_restart(&w).await;
+    goes_down(&w, 0);
+    goes_down(&w, 1);
+    first_answer(&w, 2, false).await;
+    *c.codes.lock().unwrap() = vec![NOBODY; 100];
+    let row = write_files(&mut w, "with a file", &[("a.txt", 3)]).await;
+    let next = write(&w, "behind it").await;
+    pass(&w).await;
+    assert_eq!(transfers::upload_one(&w.engine).await.unwrap().as_deref(), Some("h3"));
+    for _ in 0..4 {
+        pass(&w).await;
+    }
+    assert_eq!((c.sends().len(), c.uploaded().len(), state(&w, row).await.1), (1, 1, None), "asked once, and not tied to it");
+    first_answer(&w, 0, true).await;
+    arrives(&w, row).await;
+    arrives(&w, next).await;
+    let sent = h[0].sends();
+    assert_eq!(sent.iter().map(|m| m["body"].as_str().unwrap()).collect::<Vec<_>>(), ["with a file", "behind it"]);
+    assert_eq!((h[0].uploaded().len(), &sent[0]["attachments"]), (1, &json!([h[0].uploaded()[0]["id"]])), "the hub that takes it has the file");
+    assert_eq!((c.sends().len(), c.uploaded().len()), (1, 1));
+    // tied already, as an earlier version leaves it
+    let tied = write_files(&mut w, "tied", &[("b.txt", 4)]).await;
+    tie(&w, tied).await;
+    let next = write(&w, "behind that").await;
+    arrives(&w, tied).await;
+    arrives(&w, next).await;
+    assert_eq!(h[0].sends()[2]["attachments"], json!([h[0].uploaded()[1]["id"]]));
+    assert_eq!((c.sends().len(), h[0].sends().len()), (2, 4));
+    // the contact registers there after all: the file it has is used
+    goes_down(&w, 0);
+    let row = write_files(&mut w, "there after all", &[("c.txt", 5)]).await;
+    tie(&w, row).await;
+    pass(&w).await;
+    first_answer(&w, 2, true).await;
+    c.codes.lock().unwrap().clear();
+    arrives(&w, row).await;
+    assert_eq!((c.sends().last().unwrap()["attachments"].clone(), c.uploaded().len()), (json!(["old"]), 1));
+    // POSITIVE CONTROL: any other answer keeps the tie and the file, because the hub may have the message
+    first_answer(&w, 0, true).await;
+    for code in [422, 503] {
+        *c.codes.lock().unwrap() = vec![code];
+        let row = write_files(&mut w, "maybe there", &[("d.txt", 6)]).await;
+        tie(&w, row).await;
+        pass(&w).await;
+        let kept: String = w.c.query_one("SELECT hub||' '||state FROM ot.net_transfers WHERE inbox_id=$1", &[&row]).await.unwrap().get(0);
+        assert_eq!((state(&w, row).await.1.as_deref(), kept.as_str()), (Some("h3"), "h3 complete"), "{code}");
+        w.c.execute("DELETE FROM ot.org_inbox WHERE id=$1", &[&row]).await.unwrap();
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_file_freed_from_the_wrong_hub_goes_to_every_hub_its_message_takes() {
+    let (mut w, h) = stored_on_two().await;
+    let c = third(&mut w).await;
+    first_answer(&w, 2, false).await;
+    *c.codes.lock().unwrap() = vec![NOBODY];
+    goes_down(&w, 1);
+    let row = write_files(&mut w, "for both", &[("a.txt", 3)]).await;
+    tie(&w, row).await;
+    planned(&w, row).await;
+    arrives(&w, row).await;
+    assert_eq!(state(&w, row).await, ("sent".into(), Some("h1".into()), vec![leg("h1", "accepted"), leg("h2", "queued")]));
+    comes_back(&w, 1).await;
+    for _ in 0..3 {
+        while transfers::upload_one(&w.engine).await.unwrap().is_some() {}
+        pass(&w).await;
+    }
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    for hub in &h {
+        assert_eq!((hub.sends().len(), &hub.sends()[0]["attachments"]), (1, &json!([hub.uploaded()[0]["id"]])));
+    }
+    assert_eq!(h[0].sends()[0]["id"], h[1].sends()[0]["id"]);
+    assert_eq!((c.sends().len(), c.uploaded().len()), (1, 0));
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_thread_message_is_not_tied_to_a_hub_that_does_not_know_the_contact() {
+    let (mut w, h) = two().await;
+    let c = third(&mut w).await;
+    blind_restart(&w).await;
+    goes_down(&w, 0);
+    goes_down(&w, 1);
+    first_answer(&w, 2, false).await;
+    *c.codes.lock().unwrap() = vec![NOBODY; 100];
+    // the hub that is away has the thread too
+    told(&w, "both", "open", 1).await;
+    told_by(&w, "h3", THIRD, "both", "open", 1).await;
+    let (one, two) = (write_in(&mut w, "both").await, write_in(&mut w, "both").await);
+    for _ in 0..4 {
+        thread_pass(&w).await;
+    }
+    assert_eq!((in_threads(&c).len(), state(&w, one).await.1), (1, None), "asked once, and not tied to it");
+    first_answer(&w, 0, true).await;
+    arrives(&w, one).await;
+    arrives(&w, two).await;
+    let ids = |rows: Vec<tokio_postgres::Row>| rows.iter().map(|r| json!(r.get::<_, String>(0))).collect::<Vec<_>>();
+    let want = ids(w.c.query("SELECT net_id FROM ot.org_inbox WHERE id=ANY($1) ORDER BY id", &[&vec![one, two]]).await.unwrap());
+    let sent = in_threads(&h[0]);
+    assert_eq!(sent.iter().map(|m| m["id"].clone()).collect::<Vec<_>>(), want, "once each, in order");
+    assert!(sent.iter().all(|m| m["thread_ref"] == "95ab-both" && m["thread_id"] == "both"), "{sent:?}");
+    // only that hub has the thread, as an earlier version leaves it: the contact's hub gets the thread first
+    h[0].clear();
+    c.clear();
+    told_by(&w, "h3", THIRD, "there", "open", 1).await;
+    let row = write_in(&mut w, "there").await;
+    let list = {
+        let path = w.engine.cfg.path(&crate::util::uid("file"));
+        std::fs::write(&path, b"abc").unwrap();
+        vec![json!({"path": path.to_string_lossy(), "name": "a.txt", "bytes": 3})]
+    };
+    let tx = w.c.transaction().await.unwrap();
+    tx.execute("UPDATE ot.org_inbox SET attachments=$2 WHERE id=$1", &[&row, &json!(list)]).await.unwrap();
+    transfers::plan(&tx, w.org, row, "", "", &list).await.unwrap();
+    tx.execute("DELETE FROM ot.hub_thread_owed", &[]).await.unwrap();
+    tx.commit().await.unwrap();
+    tie(&w, row).await;
+    arrives(&w, row).await;
+    let sent = in_threads(&h[0]);
+    assert_eq!((sent.len(), &sent[0]["thread_ref"], &sent[0]["attachments"]), (1, &json!("95ab-there"), &json!([h[0].uploaded()[0]["id"]])));
+    assert_eq!(in_threads(&c).len(), 1);
+    // the contact's hub takes no copy of the thread: the message waits, and never goes outside its thread
+    h[0].clear();
+    c.clear();
+    told_by(&w, "h3", THIRD, "refused", "open", 1).await;
+    *h[0].uploads.lock().unwrap() = vec![422; 100];
+    let row = write_in(&mut w, "refused").await;
+    tie(&w, row).await;
+    for _ in 0..4 {
+        thread_pass(&w).await;
+    }
+    assert_eq!((state(&w, row).await.0.as_str(), in_threads(&c).len(), in_threads(&h[0]).len(), h[0].sends().len()), ("queued", 1, 0, 0));
 }
 
 #[tokio::test]

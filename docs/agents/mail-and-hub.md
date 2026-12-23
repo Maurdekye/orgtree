@@ -113,9 +113,15 @@ sends and receives exactly as before.
   a contact nothing is stored of, it goes as ever. [decided: @coordinator-opus
   2026-12-23 me82868166b36]
   A hub that answers that it doesn't know the contact (422, "no org registered
-  as") can't have the message, so a text is no longer tied to it. It then waits
-  for a connected hub that lists them. A message with a file, or in a thread,
-  stays tied. [decided: @coordinator-opus 2026-12-23 m816fe6db49f8]
+  as") can't have the message, so the message is no longer tied to it. It then
+  waits for a connected hub that lists them, and is planned again. Its files are
+  uploaded to the hubs it takes then (`transfers::unbind`, `ready_for`). A thread
+  message still goes only where its thread is: if a hub that lists the contact
+  doesn't have the thread, it is owed a copy of it first
+  (`thread_owed::written`). If that hub can't take one, the message waits. Only
+  a file that is on a hub and not here stays tied. [decided: @coordinator-opus
+  2026-12-23 m816fe6db49f8; files and threads 4.15.1, USER 2026-12-23
+  m45c0c25e3600]
 - **A hub that is connected without a valid session** for more than 30 seconds
   counts as one that is down: it is owed a copy.
 - **Every organization has its session before it is polled for**
