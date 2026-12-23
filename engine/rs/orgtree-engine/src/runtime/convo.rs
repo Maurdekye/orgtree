@@ -170,6 +170,56 @@ mod agy_thinking_pg_tests {
     }
 }
 
+#[cfg(test)]
+mod open_compactions_tests {
+    use super::*;
+    /// A synthetic database only (`mail_overflow_fixture`), never an ambient one.
+    #[tokio::test]
+    #[ignore = "requires isolated mail_overflow_fixture cluster; never an ambient DB"]
+    async fn only_rows_the_last_engine_left_running_are_closed() {
+        let url = std::env::var("ORGTREE_MAIL_OVERFLOW_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!((cfg.get_dbname(), cfg.get_user()), (Some("mail_overflow_fixture"), Some("mail_overflow_fixture")));
+        let (client, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        let connection = tokio::spawn(async move { connection.await.unwrap(); });
+        client.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; CREATE SCHEMA ot;
+            CREATE TABLE ot.agents(id bigint PRIMARY KEY, state text);
+            INSERT INTO ot.agents VALUES (1,'live'),(2,'archived'),(3,'live'),(4,'live');
+            CREATE TABLE ot.convo(agent_id bigint,seq bigint,ver bigint,body jsonb,tool_inputs jsonb,PRIMARY KEY(agent_id,seq));").await.unwrap();
+        let running = || json!({"role":"system","kind":"compact","text":"Compacting context","compact_state":"running","compact_started_at":"then"});
+        let state = async |agent: i64, seq: i64| -> (String, String, bool) {
+            let b: Value = client.query_one("SELECT body FROM ot.convo WHERE agent_id=$1 AND seq=$2", &[&agent, &seq]).await.unwrap().get(0);
+            (b["compact_state"].as_str().unwrap_or("").into(), b["text"].as_str().unwrap_or("").into(), b.get("compact_ended_at").is_some())
+        };
+        let mut live = ConvoWriter::load(&client, 1).await.unwrap();
+        let old = live.append(&client, running()).await.unwrap(); // further back than the rows looked at first
+        for _ in 0..RECENT_ROWS { live.append(&client, json!({"role":"assistant","text":"x".repeat(5000)})).await.unwrap(); }
+        let recent = live.append(&client, running()).await.unwrap();
+        let done = live.append(&client, json!({"kind":"compact","text":"Context compacted","compact_state":"done"})).await.unwrap();
+        let quoted = live.append(&client, json!({"role":"user","text":"\"kind\":\"compact\",\"compact_state\":\"running\""})).await.unwrap();
+        let archived = ConvoWriter::load(&client, 2).await.unwrap().append(&client, running()).await.unwrap();
+
+        assert_eq!(close_recent_compactions(&client).await.unwrap(), 1, "what a desk shows is right before the engine is ready");
+        let closed = ("interrupted".to_string(), "Context compaction interrupted".to_string(), false);
+        assert_eq!(state(1, recent).await, closed);
+        assert_eq!(state(1, old).await.0, "running");
+        let newest = newest_rows(&client).await.unwrap();
+        // this engine compacts now, one agent with a history and one that had none
+        let mine = live.append(&client, running()).await.unwrap();
+        let first = ConvoWriter::load(&client, 3).await.unwrap().append(&client, running()).await.unwrap();
+        assert_eq!(close_compactions_up_to(&client, &newest).await.unwrap(), 2);
+        assert_eq!(state(1, old).await, closed);
+        assert_eq!(state(2, archived).await, closed);
+        for (agent, seq) in [(1, mine), (3, first)] {
+            assert_eq!(state(agent, seq).await.0, "running", "a compaction of this engine was closed");
+        }
+        assert_eq!(state(1, done).await.0, "done");
+        assert_eq!(state(1, quoted).await.0, "");
+        client.batch_execute("DROP SCHEMA ot CASCADE").await.unwrap();
+        drop(client); connection.await.unwrap();
+    }
+}
+
 #[logged]
 impl ConvoWriter {
     pub async fn load(client: &Client, agent_id: i64) -> Result<Self> {
@@ -2697,27 +2747,67 @@ pub async fn repair_old_args(engine: std::sync::Arc<crate::engine::Engine>) {
     }
 }
 
+/// What a compaction row left `running` becomes. The size comes first: such a row is a few hundred bytes, and a long
+/// body, which is stored apart, is then never read. CASE because PostgreSQL may order an AND as it likes.
+const CLOSE_RUNNING: &str = r#"SET body = c.body || '{"text":"Context compaction interrupted","compact_state":"interrupted"}'::jsonb"#;
+const IS_RUNNING: &str = r#"CASE WHEN pg_column_size(c.body) < 2000 THEN c.body @> '{"kind":"compact","compact_state":"running"}' ELSE false END"#;
+/// Where the last engine's open row is: at the end of its agent's transcript, or a few rows before it.
+const RECENT_ROWS: i64 = 50;
+
 /// At start, before any harness runs: a compaction row the engine left
 /// `running` (it crashed or was killed mid-compaction) becomes `interrupted`,
 /// with no end time, so no desk row ticks for a compaction nobody is running.
+///
+/// Now, for the newest rows of the live agents; the rest of the history, which can take minutes to search, in the
+/// background. That search ends at each agent's newest row of this moment, so a compaction this engine starts is
+/// never touched. Call it before anything can start a turn.
 #[logged]
 pub async fn close_open_compactions(engine: &std::sync::Arc<crate::engine::Engine>) {
     let run = async {
         let client = engine.db.get().await?;
-        let n = client
-            .execute(
-                r#"UPDATE ot.convo SET body = body || '{"text":"Context compaction interrupted","compact_state":"interrupted"}'::jsonb
-                    WHERE body @> '{"kind":"compact","compact_state":"running"}'"#,
-                &[],
-            )
-            .await?;
-        anyhow::Ok(n)
+        let closed = close_recent_compactions(&client).await?;
+        anyhow::Ok((closed, newest_rows(&client).await?))
     };
-    match run.await {
-        Ok(0) => {}
-        Ok(n) => tracing::info!(rows = n, "compaction rows left running by the last engine closed as interrupted"),
-        Err(e) => tracing::warn!(error = %format!("{e:#}"), "open compaction rows could not be closed"),
-    }
+    let newest = match run.await {
+        Ok((closed, newest)) => { closed_note(closed); newest }
+        Err(e) => { tracing::warn!(error = %format!("{e:#}"), "open compaction rows could not be closed"); return; }
+    };
+    let engine = engine.clone();
+    tokio::spawn(async move {
+        let run = async { close_compactions_up_to(&*engine.db.get().await?, &newest).await };
+        match run.await {
+            Ok(closed) => closed_note(closed),
+            Err(e) => tracing::warn!(error = %format!("{e:#}"), "older open compaction rows could not be closed (retried next start)"),
+        }
+    });
+}
+
+#[nolog]
+fn closed_note(rows: u64) {
+    if rows > 0 { tracing::info!(rows, "compaction rows left running by the last engine closed as interrupted"); }
+}
+
+#[logged]
+async fn close_recent_compactions(client: &Client) -> Result<u64> {
+    Ok(client.execute(&format!(
+        "UPDATE ot.convo c {CLOSE_RUNNING}
+          FROM ot.agents a CROSS JOIN LATERAL (SELECT seq FROM ot.convo r WHERE r.agent_id = a.id ORDER BY seq DESC LIMIT {RECENT_ROWS}) r
+          WHERE a.state = 'live' AND c.agent_id = a.id AND c.seq = r.seq AND {IS_RUNNING}"), &[]).await?)
+}
+
+/// Each agent's newest row: (agents, seqs), from the primary key alone.
+#[logged]
+async fn newest_rows(client: &Client) -> Result<(Vec<i64>, Vec<i64>)> {
+    Ok(client.query(
+        "SELECT a.id, r.seq FROM ot.agents a CROSS JOIN LATERAL (SELECT seq FROM ot.convo c WHERE c.agent_id = a.id ORDER BY seq DESC LIMIT 1) r", &[],
+    ).await?.iter().map(|r| (r.get::<_, i64>(0), r.get::<_, i64>(1))).unzip())
+}
+
+#[logged]
+async fn close_compactions_up_to(client: &Client, newest: &(Vec<i64>, Vec<i64>)) -> Result<u64> {
+    Ok(client.execute(&format!(
+        "UPDATE ot.convo c {CLOSE_RUNNING} FROM unnest($1::bigint[], $2::bigint[]) AS n(agent, seq)
+          WHERE c.agent_id = n.agent AND c.seq <= n.seq AND {IS_RUNNING}"), &[&newest.0, &newest.1]).await?)
 }
 
 /// Text of a tool_result's content (string, or text blocks); counts images.

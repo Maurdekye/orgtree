@@ -364,6 +364,8 @@ async fn run_with_cluster(
         }
     });
     usage::start(&engine);
+    // before the scheduler: what is open now was left by the last engine
+    runtime::convo::close_open_compactions(&engine).await;
     runtime::sched::start(&engine, sched_inbox);
     mailhub::prepare_database(&engine, cluster).await;
     mailhub::start(&engine).await;
@@ -423,7 +425,6 @@ async fn run_with_cluster(
     let app = http::router(engine.clone());
     let listener = tokio::net::TcpListener::from_std(listener)?;
     let shutdown = engine.shutdown.clone();
-    runtime::convo::close_open_compactions(&engine).await;
     tokio::spawn(runtime::convo::repair_old_args(engine.clone()));
     // Missing members cannot register until control is available. Keep the
     // stamped-identity startup watcher until this point, then hand off once.

@@ -993,7 +993,10 @@ Original section: Turns, mail and notices. Source lines 4771–4783.
   receipt time) and its end closes the same row (`done`/`failed`, `compact_ended_at`); an end
   with no start adds the old finished row with no times. A CLI exit or a turn ending
   mid-compaction closes it `interrupted` with no end time, and `convo::close_open_compactions`
-  does the same at engine start for rows a killed engine left `running`. No start or duration
+  does the same at engine start for rows a killed engine left `running`: before the scheduler
+  starts, for the newest 50 rows of each live agent, and in the background for the rest of the
+  history, up to each agent's newest row at the start (it held a start back for 58 to 104 s
+  while it searched everything first, 2026-12-23). No start or duration
   is ever invented, and harnesses that report no start (Antigravity, OpenCode, OpenRouter,
   language model servers) show nothing. Transcript only; cheap compact is a different thing. The
   desk counts up with `CompactingLine` (`toolclock.tsx`). [decided: user 2026-10-15; verified:
