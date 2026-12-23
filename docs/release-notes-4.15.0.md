@@ -30,6 +30,12 @@ it still arrives if one is down. The contact sees it once and the agent is woken
 - New threads go on every shared hub that has this on. A thread you already had goes on the others when somebody in the
   organization next writes in it; its older messages stay on the hub they are on.
 - A message with files waits for its hub if that hub is running but doesn't answer.
+- A hub that's connected but doesn't answer can delay messages to other people by about 10 seconds.
+- Unsending while a shared hub is off: an agent that hasn't read the message yet can still get it, if the sender's app is
+  closed when that hub comes back.
+- Right after updating from 4.14.4, messages that were still waiting go through one hub only, so they can miss a device
+  that's only on another hub.
+- A message with a file, or one in a thread, can still get stuck on a hub its contact isn't on.
 - Reading a message on one device clears it on another only when the two share a hub.
 - A device whose only hub is down gets what was sent meanwhile when that hub is back, for up to seven days.
 - If a hub refuses a copy and takes the message as an ordinary one, another hub still gets its copy, so someone who uses
