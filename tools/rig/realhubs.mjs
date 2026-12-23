@@ -150,7 +150,7 @@ class RealHub {
  * Connections stay open and new ones are taken without an answer, as with a hub that
  * hangs. `go()` ends it: the app has to connect again. */
 class Way {
-  constructor(hub) { Object.assign(this, { hub, how: null, since: null, pairs: new Set() }) }
+  constructor(hub) { Object.assign(this, { hub, how: null, since: null, pairs: new Set(), traps: [], asked: 0 }) }
 
   listen() {
     this.server = net.createServer(c => this.take(c))
@@ -170,6 +170,9 @@ class Way {
     const h = pair.h = net.connect(this.hub.port, '127.0.0.1')
     h.on('error', end); h.on('close', () => { if (!this.since || this.how === 'down') end() })
     c.on('data', d => {
+      this.asked++
+      const text = this.traps.length ? d.toString('latin1') : ''
+      for (const t of [...this.traps]) if (t.sees(text, pair)) { t.held.push([pair, d]); return }
       if (this.how && !this.since && /POST \/api\/(threads\/)?send /.test(d.toString('latin1'))) {
         this.since = Date.now()
         pair.sending = true
@@ -183,6 +186,18 @@ class Way {
   drop() { for (const p of [...this.pairs]) { p.c.destroy(); p.h?.destroy() } this.pairs.clear() }
 
   quiet(how) { this.how = how; this.since = null }
+
+  /** Hold what the app sends when `sees(text, pair)` says so: `held` fills. `cut()` breaks
+   * those connections and ends the trap. */
+  trap(sees) {
+    const t = { sees, held: [] }
+    t.cut = () => { this.traps = this.traps.filter(x => x !== t); for (const [p] of t.held) { p.c.destroy(); p.h?.destroy() } }
+    this.traps.push(t)
+    return t
+  }
+
+  /** From now on nothing is answered, whatever is asked: connections stay open and new ones are taken. */
+  hang() { this.how = 'never'; this.since = Date.now() }
 
   go() { this.how = null; this.since = null; this.drop() }
 
