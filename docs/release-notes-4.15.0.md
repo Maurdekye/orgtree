@@ -101,6 +101,8 @@ Gemini Helium takes Hydrogen's place at the same seat cost and price. Hydrogen i
 
 - Agents on Astra 6.3 and on every Gemini model are given voice notes and other recordings as sound, in chats and
   threads, also while they are working. It works for M4A, MP3, WAV and Ogg up to 5 MB and 10 minutes.
+- In the Docker image with the agent programs (`-agents`), Gemini agents get recordings and pictures only as
+  files, because the Antigravity in that image is too old. This will be fixed in the next version.
 - The same goes for recordings and pictures that one agent attaches for another, if the recipient may read the file.
 - Other models can't hear them through Orgtree yet. Those agents get the file and are told that it is a recording, so
   they can transcribe it with something they already have, or say that they can't listen to it. Orgtree makes no
