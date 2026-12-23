@@ -98,11 +98,13 @@ impl World {
     }
     async fn team(&self, name: &str) -> PathBuf { self.e.cfg.teams_dir("files").join(self.id(name).await.to_string()) }
     fn own(&self, name: &str) -> PathBuf { self.e.cfg.scratch_root("files").join(name) }
-    async fn send(&self, from: &str, to: &str, folder: &Path) -> Result<mail::Sent> {
+    async fn send(&self, from: &str, to: &str, folder: &Path) -> Result<mail::Sent> { self.reply(from, to, folder, None).await }
+    async fn reply(&self, from: &str, to: &str, folder: &Path, reply_to: Option<&str>) -> Result<mail::Sent> {
         let file = folder.join("report.txt");
         std::fs::write(&file, b"x").unwrap();
         let mut out = Outgoing::new(From::Agent { id: self.id(from).await, name: from.into(), generation: 1 }, to, "see the file");
         out.wake = false;
+        out.reply_to = reply_to.map(|id| json!({ "id": id }));
         out.shared_paths = vec![crate::config::strip_verbatim(&std::fs::canonicalize(file).unwrap())];
         mail::send(&self.e, self.org.id, out).await
     }
@@ -155,6 +157,47 @@ async fn mail_to_a_project_is_refused_while_an_agent_under_it_cant_access_the_fi
     w.send("C", "court", &w.own("arch")).await.unwrap();
 }
 
+/// `C`'s job for `court`, handed to `holder` as the queue does in ACK mode: the job's id and the holder's copy.
+#[nolog]
+async fn handed(w: &World, holder: &str) -> (String, String) {
+    let (court, by) = (w.id("court").await, w.id(holder).await);
+    let job = w.send("C", "court", &w.team("court").await).await.unwrap().uid;
+    let copy = crate::util::uid("m");
+    let c = w.e.db.get().await.unwrap();
+    c.execute("INSERT INTO ot.mail(uid,org_id,sender,sender_agent_id,recipient_kind,recipient_agent_id,recipient_name,body,state,extra) VALUES($1,$2,'C',$3,'agent',$4,$5,'the job','read',$6)",
+        &[&copy, &w.org.id, &w.id("C").await, &by, &holder, &json!({ "via_project": { "id": court, "name": "court", "mail": job, "ack": true } })]).await.unwrap();
+    c.execute("UPDATE ot.mail SET state='read', extra = extra || $2 WHERE uid=$1", &[&job, &json!({ "claimed": { "by_id": by, "ack": true, "copy": copy } })]).await.unwrap();
+    (job, copy)
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable audience_fixture DB/role; never an ambient DB"]
+async fn the_reply_that_finishes_a_job_takes_any_file_the_worker_has() {
+    let w = world().await;
+    let (job, copy) = handed(&w, "arch").await;
+    let own = w.own("arch");
+    assert!(w.refused("arch", "court", &own).await.starts_with("@mia in project court can't access"), "other mail of the worker to the project is checked");
+    let sent = w.reply("arch", "court", &own, Some(&copy)).await.expect("mia can't access the file, and doesn't receive it");
+    let done: Option<String> = w.e.db.get().await.unwrap().query_one("SELECT extra->'claimed'->>'ack_mail' FROM ot.mail WHERE uid=$1", &[&job]).await.unwrap().get(0);
+    assert_eq!(done, Some(sent.uid), "the job is finished");
+}
+
+#[tokio::test]
+#[ignore = "requires the disposable audience_fixture DB/role; never an ambient DB"]
+async fn a_follow_up_to_a_job_is_refused_while_its_holder_cant_access_the_file() {
+    let w = world().await;
+    // the holder may be outside the project: here `crm`, which doesn't hold the project's folder
+    let (job, _) = handed(&w, "crm").await;
+    let (project, team) = (w.team("court").await, w.team("C").await);
+    let before = w.mails().await;
+    let why = format!("{:#}", w.reply("C", "court", &project, Some(&job)).await.expect_err("refused"));
+    assert!(why.starts_with("@crm ") && why.contains(&format!("Put it in {}", team.display())), "{why}");
+    assert_eq!(w.mails().await, before, "nothing is stored");
+    let sent = w.reply("C", "court", &team, Some(&job)).await.unwrap();
+    let to: String = w.e.db.get().await.unwrap().query_one("SELECT recipient_name FROM ot.mail WHERE uid=$1", &[&sent.uid]).await.unwrap().get(0);
+    assert_eq!(to, "crm");
+}
+
 #[tokio::test]
 #[ignore = "requires the disposable audience_fixture DB/role; never an ambient DB"]
 async fn a_sender_that_cant_write_is_told_no_folder() {
@@ -162,4 +205,26 @@ async fn a_sender_that_cant_write_is_told_no_folder() {
     w.e.db.get().await.unwrap().execute("UPDATE ot.agents SET scope='{\"tools\":{\"edit\":false}}' WHERE org_id=$1 AND name='crm'", &[&w.org.id]).await.unwrap();
     let why = w.refused("crm", "S", &w.own("crm")).await;
     assert!(why.contains("You share no folder you can write to"), "{why}");
+}
+
+/// Custom apps use the same answer for what an agent may change (`apps/file_scopes.rs::agent_mode`).
+#[tokio::test]
+#[ignore = "requires the disposable audience_fixture DB/role; never an ambient DB"]
+async fn an_agents_folders_are_its_grants_within_its_superiors_and_what_it_shares() {
+    let w = world().await;
+    let c = w.e.db.get().await.unwrap();
+    c.execute("UPDATE ot.orgs SET settings = settings || '{\"dirs\":[{\"path\":\"D:/a\",\"mode\":\"rw\"},{\"path\":\"D:/b\",\"mode\":\"rw\"}]}' WHERE id=$1", &[&w.org.id]).await.unwrap();
+    for (name, scope) in [("C", json!({ "add_dirs": [{ "path": "D:/a", "mode": "ro" }] })),
+        ("S", json!({ "add_dirs": [{ "path": "D:/a", "mode": "rw" }, { "path": "D:/b", "mode": "rw" }] }))] {
+        c.execute("UPDATE ot.agents SET scope=$3 WHERE org_id=$1 AND name=$2", &[&w.org.id, &name, &scope]).await.unwrap();
+    }
+    drop(c);
+    let held = |scope: Value| scope["add_dirs"].as_array().unwrap().iter()
+        .map(|d| (PathBuf::from(d["path"].as_str().unwrap().replace('/', "\\")), d["mode"].as_str().unwrap().to_string())).collect::<Vec<_>>();
+    let rw = |p: PathBuf| (PathBuf::from(p.to_string_lossy().replace('/', "\\")), "rw".to_string());
+    let (a, notes) = ((PathBuf::from(r"D:\a"), "ro".to_string()), rw(w.e.cfg.org_notes_dir("files")));
+    let s = held(docs::folder_scope(&w.e, &w.org, w.id("S").await).await.unwrap());
+    assert_eq!(s, [a.clone(), notes.clone(), rw(w.team("S").await), rw(w.team("C").await)], "no more than its superior holds");
+    let top = held(docs::folder_scope(&w.e, &w.org, w.id("C").await).await.unwrap());
+    assert_eq!(top, [a, notes, rw(w.team("C").await), rw(w.team("court").await)], "a project below it too");
 }

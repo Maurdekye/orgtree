@@ -22,6 +22,7 @@ const NAMED: usize = 10;
 pub(crate) enum To<'a> {
     Agent { id: i64, name: &'a str },
     /// The live agents directly under it, and the agent that holds the answered job (`follow_up_plain` hands it over).
+    /// Not for the reply that finishes a job, which no agent receives.
     Project { id: i64, name: &'a str, reply: Option<&'a str> },
 }
 
