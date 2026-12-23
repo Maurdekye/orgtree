@@ -42,7 +42,7 @@ ${script}`
 
 // the box a failed start waits at, as main/index.ts has it
 const retryBox=(()=>{
-  const start=main.indexOf('      const startupRetry = async ('), end=main.indexOf("      // The tray's restart entry restarts THIS engine",start)
+  const start=main.indexOf('      const quitUnderWay = async ('), end=main.indexOf("      // The tray's restart entry restarts THIS engine",start)
   assert.ok(start>=0 && end>start)
   return main.slice(start,end)
 })()
@@ -66,7 +66,7 @@ test('actual startup initializer shows launch refusal and Retry settles it witho
   const end=main.indexOf('      const browserSession = session.fromPartition',start)
   assert.ok(start>=0 && end>start)
   const messages=[];let attempts=0
-  const context={Error,AbortController,CONVERSION_FAILED:'conversion failed:',quitting:false,app:{isPackaged:true},resumeEngineStartup:undefined,
+  const context={Error,AbortController,CONVERSION_FAILED:'conversion failed:',quitting:false,quitPrompting:false,setTimeout,app:{isPackaged:true},resumeEngineStartup:undefined,
     coreLifecycle:{configureRecovery(){},start(){},async complete(){}},console,engineOptions:{dataRoot:'x'},recordStartupFailure:async()=>{},
     initialEngine:async()=>{if(++attempts===1)throw new Error('The boot task is disabled')},
     dialog:{showMessageBox:async options=>{messages.push(options);return {response:0}}}}
@@ -88,7 +88,7 @@ test('an engine that refuses the new desktop is asked again: by Retry, and when 
   assert.ok(start>=0 && end>start && open>=0 && openEnd>open)
   for (const way of ['retry','open']) {
     const recorded=[],looked=[];let started=0,asked=0,shown=0,aborted=false
-    const context={Error,AbortController,CONVERSION_FAILED:'conversion failed:',quitting:false,app:{isPackaged:true},resumeEngineStartup:undefined,
+    const context={Error,AbortController,CONVERSION_FAILED:'conversion failed:',quitting:false,quitPrompting:false,setTimeout,app:{isPackaged:true},resumeEngineStartup:undefined,
       coreLifecycle:{configureRecovery(){},start(){},async complete(){if(++asked===1)throw new Error('not confirmed')}},console:{error(){}},
       engineOptions:{dataRoot:'root'},recordStartupFailure:async(root,message)=>{recorded.push([root,message])},
       initialEngine:async()=>{started++},engine:{recoverUnexpected:async(options,spawn)=>{looked.push([options.dataRoot,spawn])}},launchBackground:async()=>'managed',lastUsed:()=>undefined,createMainWindow:undefined,revealWindow(){},
@@ -113,8 +113,8 @@ test('a failed check of the previous session waits at Retry and Quit too, and op
   assert.ok(start>=0 && end>start && open>=0 && openEnd>open)
   for (const [way,want] of [['retry','ready'],['open','ready'],['quit','left'],['stopped','left']]) {
     let asked=0,shown=0,quits=0,stops=0
-    const context={Error,AbortController,quitting:false,resumeEngineStartup:undefined,automatic:way==='stopped',
-      app:{quit(){quits++}},stopCoreApplication(){stops++},console:{error(){}},engineOptions:{dataRoot:'root'},recordStartupFailure:async()=>{},
+    const context={Error,AbortController,quitting:false,quitPrompting:false,setTimeout,resumeEngineStartup:undefined,automatic:way==='stopped',
+      app:{quit(){quits++;context.quitting=true}},stopCoreApplication(){stops++},console:{error(){}},engineOptions:{dataRoot:'root'},recordStartupFailure:async()=>{},
       coreLifecycle:{async begin(automatic){if(++asked===1)throw new Error('not finished stopping');return automatic}},
       lastUsed:()=>undefined,createMainWindow:undefined,revealWindow(){},
       dialog:{showMessageBox:()=>{shown++;return way==='open'?new Promise(()=>{}):Promise.resolve({response:way==='quit'?1:0})}}}
@@ -125,6 +125,28 @@ test('a failed check of the previous session waits at Retry and Quit too, and op
     assert.equal(await Promise.race([outcome.then(v=>v??'left'),new Promise(resolve=>setTimeout(()=>resolve('hung'),50))]),want,way)
     assert.deepEqual([shown,asked,quits,stops],[1,way==='quit'?1:2,way==='quit'?1:0,way==='stopped'?1:0],way)
   }
+})
+
+test('a Quit that fails comes back to the error box, and one under way is waited for', async () => {
+  let shown=0,quits=0
+  const answers=[1,1]
+  const context={Error,AbortController,setTimeout,quitting:false,quitPrompting:false,resumeEngineStartup:undefined,console:{error(){}},
+    engineOptions:{dataRoot:'root'},recordStartupFailure:async()=>{},
+    app:{quit(){quits++;context.quitPrompting=true;const works=quits===2;setTimeout(()=>{context.quitPrompting=false;context.quitting=works},20)}},
+    dialog:{showMessageBox:async()=>{shown++;return {response:answers.shift()}}}}
+  const ask=()=>vm.runInNewContext(transformSync(`(async()=>{${retryBox};return startupRetry('why')})()`,{loader:'ts'}).code,context)
+  assert.equal(await ask(),'quit')
+  assert.deepEqual([shown,quits],[2,2],'the first Quit failed: the box is back')
+  // Quit from the tray while a check still runs: no box, and no further try
+  Object.assign(context,{quitting:false,quitPrompting:true}); setTimeout(()=>{context.quitting=true},20)
+  assert.equal(await ask(),'quit')
+  assert.equal(shown,2)
+  // the same when Orgtree is opened while Quit is being recorded
+  Object.assign(context,{quitting:false,quitPrompting:false})
+  context.dialog.showMessageBox=()=>{shown++;return new Promise(()=>{})}
+  const waiting=ask(); await new Promise(resolve=>setTimeout(resolve,5))
+  context.quitPrompting=true; context.resumeEngineStartup(); setTimeout(()=>{context.quitting=true},20)
+  assert.equal(await waiting,'quit')
 })
 
 test('reconciliation retains Run on boot while the task itself is damaged', async () => {

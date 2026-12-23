@@ -162,6 +162,24 @@ test('a check of the previous session that is only slow is asked again, a refusa
   await assert.rejects(refused.core.begin(false))
   assert.equal(refused.calls.length,1)
 })
+test('once Quit was chosen, the previous session is not checked again: that would erase the Quit',async()=>{
+  const slow=failed({killed:true,signal:'SIGTERM',code:null})
+  let quitting
+  const f=fixture({nativeError:args=>{
+    if(args[0]==='core-recovery') return null
+    quitting??=f.core.cancelRecovery(); return slow
+  }})
+  const begins=()=>f.calls.filter(c=>c.args?.[1]==='begin').length
+  await assert.rejects(f.core.begin(false),/stopping/)
+  await quitting
+  assert.equal(begins(),1,'no second try after Quit')
+  await assert.rejects(f.core.begin(false),/stopping/)
+  await assert.rejects(f.core.begin(true),/stopping/)
+  assert.equal(begins(),1,'nor by Retry')
+  const g=fixture({nativeError:args=>args[0]==='core-recovery'?failed({code:1}):null})
+  await assert.rejects(g.core.cancelRecovery())
+  assert.equal(await g.core.begin(false),false,'a Quit that could not be recorded leaves Retry working')
+})
 test('a repeating status failure is recorded at most once a minute',async()=>{
   const f=fixture({nativeError:failed({code:1})})
   await f.core.tick();await f.core.tick();assert.equal(f.records.length,1)

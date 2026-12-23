@@ -115,7 +115,9 @@ export class CoreLifecycle {
     // A late login launch is another automatic retry, not the user's explicit
     // request to open a fresh application after a failed cohort.
     // A busy computer can keep the program from answering in time (first start after an update): asked again, a refusal is not.
+    // Never once Quit was chosen: `begin` would take away the record that keeps automatic starts out.
     for (let attempt = 1; ; attempt++) {
+      if (this.cancelled) throw new Error('Orgtree is stopping.')
       try {
         if (automatic) return (await this.native('status')).stopped === true
         await this.native('begin'); return false

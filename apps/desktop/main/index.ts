@@ -2896,19 +2896,32 @@ else {
       // A start that failed waits here, visibly: Retry and Quit in its box, and
       // the tray, a second launch or native recovery (resumeEngineStartup) try
       // again too and close the box.
+      // 'quit' only when Orgtree really quits: a Quit still being recorded is
+      // waited for, and one that failed or was declined comes back to the box.
+      const quitUnderWay = async (): Promise<boolean> => {
+        while (quitPrompting && !quitting) await new Promise(resolve => setTimeout(resolve, 50))
+        return quitting
+      }
       const startupRetry = async (detail: string): Promise<'retry' | 'quit'> => {
+        if (await quitUnderWay()) return 'quit'
         console.error(`background engine startup failed: ${detail}`)
         void recordStartupFailure(engineOptions.dataRoot, detail)
-        const abort = new AbortController()
-        const resumed = new Promise<'retry'>(resolve => { resumeEngineStartup = () => resolve('retry') })
-        try {
-          return await Promise.race([resumed, dialog.showMessageBox({ type: 'error',
-            message: 'Orgtree could not start its background engine.', detail,
-            buttons: ['Retry', 'Quit'], defaultId: 0, cancelId: 1, signal: abort.signal,
-          }).then(({ response }) => response === 0 ? 'retry' as const : 'quit' as const)])
-        } finally {
-          resumeEngineStartup = undefined
-          abort.abort()
+        for (;;) {
+          const abort = new AbortController()
+          const resumed = new Promise<'retry'>(resolve => { resumeEngineStartup = () => resolve('retry') })
+          let answer: 'retry' | 'quit'
+          try {
+            answer = await Promise.race([resumed, dialog.showMessageBox({ type: 'error',
+              message: 'Orgtree could not start its background engine.', detail,
+              buttons: ['Retry', 'Quit'], defaultId: 0, cancelId: 1, signal: abort.signal,
+            }).then(({ response }) => response === 0 ? 'retry' as const : 'quit' as const)])
+          } finally {
+            resumeEngineStartup = undefined
+            abort.abort()
+          }
+          if (answer === 'quit' && !quitting) app.quit()
+          if (await quitUnderWay()) return 'quit'
+          if (answer === 'retry') return 'retry'
         }
       }
       // The tray's restart entry restarts THIS engine, with the runtime,
@@ -2925,10 +2938,7 @@ else {
             if (await coreLifecycle.begin(automatic)) { stopCoreApplication(); return }
             break
           } catch (error) {
-            if (quitting) throw error
-            const answer = await startupRetry(error instanceof Error ? error.message : String(error))
-            if (quitting) return
-            if (answer === 'quit') { app.quit(); return }
+            if (await startupRetry(error instanceof Error ? error.message : String(error)) === 'quit') return
           }
         }
         coreLifecycle.start()
@@ -3031,9 +3041,7 @@ else {
           // same initializer, closing its outstanding dialog without quitting.
           automaticStartupRetry = !(error instanceof Error && error.message.startsWith(CONVERSION_FAILED))
           const detail = error instanceof Error ? error.message : String(error)
-          const answer = await startupRetry(detail)
-          if (quitting) return
-          if (answer === 'quit') { app.quit(); return }
+          if (await startupRetry(detail) === 'quit') return
         }
       }
       coreLifecycle?.start()
