@@ -32,7 +32,9 @@
 //  12  only by name, on an engine 4.14.4 (--only 12 --new <the newer engine>): with hub C
 //      alone up, 4.14.4 ties texts to C, where their contacts aren't, and more texts wait;
 //      then the newer Orgtree starts for the first time, A comes up 45 s later: every text
-//      is on its desk once, in order
+//      is on its desk once, in order. So are messages with files (Yen), the files whole, and
+//      messages in a thread that is on C alone, whose contact (Xen) has moved to A and B: they
+//      stay in the thread
 // --only 1,4: those parts alone. Without it 1 to 10 run, about 30 minutes: give the run an hour,
 // or split it, as in --only 6,1,2,3,5 and --only 7,8,9 and --only 10 and --only 4.
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-breaks.mjs
@@ -439,17 +441,44 @@ async function proof(rig, p, flags) {
       await send(x.who, body)
       p.check(`12: on 4.14.4 ${name}'s message to ${x.who.id} arrives`, !!await wait(`"${body}"`, 60000, async () => await has(x.a, chat, body) + await has(x.b, chat, body) || null))
     }
+    // two more, for messages with files and in a thread
+    const scratch = path.join(rig.data, 'scratch', rig.org, 'rhea')
+    fs.mkdirSync(scratch, { recursive: true })
+    const [yen, xen] = ['yen', 'xen'].map(person).map(who => ({ who })), files = {}
+    const write = async (x, body, thread, bytes) => {
+      if (bytes) { const name = `${x.who.id}-${bytes}.bin`, data = crypto.randomBytes(bytes); fs.writeFileSync(path.join(scratch, name), data); files[body] = { name, sha: sha256(data) } }
+      const r = await rig.tool('rhea', 'orgtree_message', { to: `@net:${x.who.address}`, body, ...(thread ? { thread } : {}), ...(bytes ? { attachments: [files[body].name] } : {}) })
+      if (!r.ok) p.check(`12: rhea can send "${body}"`, false, r)
+    }
+    // Xen is on C alone when the thread is made, and moves
+    const was = open(xen.who, 'xen-old')
+    await join(was, C)
+    const made = await wait('rhea to make the thread', 60000, async () => { const r = await rig.tool('rhea', 'orgtree_thread', { action: 'create', peer: `@net:${xen.who.address}`, thread: 'moved', agent: 'rhea' }); return r.ok || null }, 3000)
+    await write(xen, 'TWELVE, before: in the thread', 'moved')
+    const there = !!await wait('the thread message on hub C', 60000, async () => await has(was, `${org}/moved`, 'TWELVE, before: in the thread') || null)
+    was.stop()
+    const moved = await C.call('POST', '/api/unregister', xen.who, { slug: xen.who.address })
+    for (const x of [yen, xen]) { x.a = open(x.who, `${x.who.id}-desk`); x.b = open(x.who, `${x.who.id}-tablet`); await join(x.a, A); await join(x.b, B) }
+    await everyone()
+    p.check('12: a thread made on hub C carries mail there; then its contact leaves C for A and B', !!made && there && moved.status === 200, { made, there, moved: moved.status })
+    for (const x of [yen, xen]) { const body = `TWELVE, before: to ${x.who.id}`; await write(x, body); p.check(`12: on 4.14.4 a message to ${x.who.id} arrives`, !!await wait(`"${body}"`, 60000, async () => await has(x.a, org, body) + await has(x.b, org, body) || null)) }
     const msgs = []
     const off = async () => { for (const h of [A, B, C]) h.stop(); await wait('both orgs to lose every hub', 60000, async () => { for (const o of [rig.org, second]) for (const h of [A, orgB, C]) if (await seen(o, h)) return null; return true }) }
     const queue = async (x, what) => { for (const m of [1, 2]) for (const [name, chat, send] of orgsSend) { const body = `TWELVE, ${what}: ${name} to ${x.who.id} ${m}`; msgs.push({ x, chat, body }); await send(x.who, body) } }
-    const refused = () => rig.sql(`SELECT id, hub, state, last_err FROM ot.org_inbox WHERE dir = 'out' AND state = 'queued' AND body LIKE 'TWELVE%' AND last_err LIKE 'no org registered%'`)
+    const refused = () => rig.sql(`SELECT id, body, hub, state, last_err FROM ot.org_inbox WHERE dir = 'out' AND state = 'queued' AND body LIKE 'TWELVE%' AND last_err LIKE 'no org registered%'`)
+    /** The first message with a file and the first in the thread. */
+    const special = () => refused().filter(m => ['a small file', 'thread, a text'].some(w => m.body === `TWELVE, queued: ${w}`))
     await off()
     for (const x of people) await queue(x, 'queued')
+    const extra = [[yen, 'a small file', null, 3000], [yen, 'behind the file', null], [yen, 'a file of 2 MB', null, 2000000], [yen, 'behind that', null],
+      [xen, 'thread, a text', 'moved'], [xen, 'thread, a file', 'moved', 300000], [xen, 'thread, behind the file', 'moved'], [xen, 'outside the thread', null]]
+    for (const [x, what, thread, bytes] of extra) { const body = `TWELVE, queued: ${what}`; msgs.push({ x, chat: thread ? `${org}/${thread}` : org, body }); await write(x, body, thread, bytes) }
     await rig.crash(); await C.start(); await rig.restart()
     for (const o of [rig.org, second]) await orgOn(o, [C])
-    await wait('4.14.4 to tie texts to hub C', 60000, () => refused().length >= 4 || null)
+    await wait('4.14.4 to tie texts to hub C', 60000, () => (refused().length >= 4 && special().length === 2) || null)
     const stuck = refused()
     p.check('12: 4.14.4, with hub C alone: first texts are tied to hub C, which knows none of the contacts; the next ones wait behind them', stuck.length >= 1 && stuck.every(m => m.hub), stuck)
+    p.check('12: and so are the first message with a file and the first one in the thread', special().length === 2 && special().every(m => m.hub), special())
     C.stop()
     await wait('both orgs to lose hub C', 60000, async () => !await seen(rig.org, C) && !await seen(second, C) || null)
     await rig.crash(); await C.start()
@@ -465,14 +494,33 @@ async function proof(rig, p, flags) {
     const missing = async w => { const out = []; for (const m of msgs) { const s = await m.x[w].shown(m.chat, m.body); if (s.times !== 1) out.push(`${m.body}: ${s.times}`) } return out }
     await wait('the desks to have them all', 240000, async () => !(await missing('a')).length || null, 2000)
     const desks = await missing('a')
-    p.check(`12: hub A is up too: all ${msgs.length} texts from 4.14.4's queue are on their desks, each once`, !desks.length, { desks, stuck: refused() })
+    p.check(`12: hub A is up too: all ${msgs.length} messages from 4.14.4's queue are on their desks, each once`, !desks.length, { desks, stuck: refused() })
+    const whole = async () => {
+      const bad = []
+      for (const m of msgs.filter(m => files[m.body])) {
+        const { id } = await m.x.a.shown(m.chat, m.body), atts = async () => id ? (await m.x.a.ask('message', { id }))?.attachments ?? [] : []
+        for (const a of await atts()) await m.x.a.ask('download', { id, file: a.local_id }).catch(e => bad.push(`${m.body}: ${e.message}`))
+        await wait(`the file of "${m.body}"`, 60000, async () => { const a = await atts(); return (a.length === 1 && a[0].state === 'done') || null })
+        const [a] = await atts()
+        if (!a?.local_path || a.name !== files[m.body].name || !fs.existsSync(a.local_path) || sha256(fs.readFileSync(a.local_path)) !== files[m.body].sha) bad.push(`${m.body}: ${JSON.stringify(a ?? null)}`)
+      }
+      return bad
+    }
+    const broken = await whole()
+    p.check(`12: the ${Object.keys(files).length} files are whole on the desk`, !broken.length, broken)
+    const outside = (await xen.a.ask('chat', { peer: org })).messages.map(m => m.body).filter(b => b.includes('queued: thread'))
+    p.check('12: what was written in the thread is nowhere outside it', !outside.length, outside)
     await B.start()
     await everyone()
+    await write(xen, 'TWELVE, after: in the thread', 'moved')
+    await wait('the next thread message on the desk', 60000, async () => await has(xen.a, `${org}/moved`, 'TWELVE, after: in the thread') || null)
+    const next = { desk: await has(xen.a, `${org}/moved`, 'TWELVE, after: in the thread'), tablet: await has(xen.b, `${org}/moved`, 'TWELVE, after: in the thread') }
+    p.check('12: every hub is up: the next message in the thread is on the desk once', next.desk === 1, next)
     p.note('12: on the tablets (hub B); nothing was stored of them, so a text from the old queue may be missing: ' + JSON.stringify(await missing('b')))
     for (const x of people) if (!await ready(x.who, [A, B], x.a, orgsSend)) return p.summary()
     p.check('12: and still each once', !(await missing('a')).length, await missing('a'))
     const order = []
-    for (const x of people) for (const [name, chat] of orgsSend) { const at = (await x.a.ask('chat', { peer: chat })).messages.map(m => m.body), want = msgs.filter(m => m.x === x && m.chat === chat).map(m => at.indexOf(m.body)); if (want.some((v, i) => i && v < want[i - 1])) order.push(`${name} to ${x.who.id}: ${want}`) }
+    for (const [x, name, chat] of [...people.flatMap(x => orgsSend.map(([name, chat]) => [x, name, chat])), [yen, 'Orgtree', org], [xen, 'Orgtree, in the thread', `${org}/moved`]]) { const at = (await x.a.ask('chat', { peer: chat })).messages.map(m => m.body), want = msgs.filter(m => m.x === x && m.chat === chat).map(m => at.indexOf(m.body)); if (want.some((v, i) => i && v < want[i - 1])) order.push(`${name} to ${x.who.id}: ${want}`) }
     p.check('12: in the order they were written', !order.length, order)
   }
 
