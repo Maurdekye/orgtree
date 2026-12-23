@@ -40,8 +40,12 @@
 //  13  only by name, on an engine 4.15.1 (--only 13 --new <the newer engine>): updated, messages
 //      are unsent on A alone; then 4.15.1 again, with B back, and then the newer one again. What
 //      was gone stays gone. One that Orgtree never had a copy of: only the newer one drops it
-// --only 1,4: those parts alone. Without it 1 to 10 run, about 30 minutes: give the run an hour,
-// or split it, as in --only 6,1,2,3,5 and --only 7,8,9 and --only 10 and --only 4.
+//  14  someone unsends in Hubchat while hub B and other devices are off (Pat's phone, Kim's
+//      second device), or on that second device while the first is off: it's gone from every
+//      device, also once they and hub B are back. So for rhea, while she is busy or Orgtree is
+//      off. Read on hub B, which Kim couldn't ask, or by rhea: it stays, and Kim has it as read
+// --only 1,4: those parts alone. Without it 1 to 10 and 14 run, about 40 minutes: give the run an hour,
+// or split it, as in --only 6,1,2,3,5 and --only 7,8,9 and --only 10,14 and --only 4.
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-breaks.mjs
 //   --hub <orgtree-mailhub.exe> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
 
@@ -303,6 +307,150 @@ async function proof(rig, p, flags) {
     const still = [await unsend(B, zoe, other), await unsend(B, zoe, never)]
     p.check('6: hub B never hears of the unsend and still had its copy: she never gets either message, nor after a restart', taken.every(x => x.status === 200) && still.every(x => x.json?.cancelled === true && !x.json?.already_cancelled) && told(half) === 0 && told(early) === 0 && !mail(half).length && !mail(early).length, { taken, hub_b: still, told: [told(half), told(early)], mail: [mail(half), mail(early)] })
     p.check('6: control: a message on hub B alone that was not unsent reached her, once', !!got && mail(wanted).length === 1, { told: told(wanted), mail: mail(wanted) })
+  }
+
+  // ---- 14
+  if (part(14)) {
+    const to = who => who === 'rhea' ? { id: 'rhea', address: org } : who
+    const cancel = (d, body) => d.ask('cancel', { id: ids[body] }).then(() => 'unsent', e => e.message)
+    const row = async body => { const m = await k.ask('message', { id: ids[body] }); return m && { state: m.state, read_at: m.read_at ?? null } }
+    const onBoth = async (who, body) => !!await wait(`"${body}" to be on both hubs`, 60000, async () => (await through([A, B], kim, to(who).address, body)).length === 2 || null)
+    const withoutB = async () => { B.stop(); await wait('everybody to lose hub B', 60000, async () => !await seen(rig.org, orgB) && !(await k.connected()).includes(kimB.url) || null) }
+    const count = async (names, body) => { const out = {}; for (const [name, d, chat] of names) out[name] = await has(d, chat, body); return out }
+    const all = (m, n) => Object.values(m).every(x => x === n)
+    let k2 = open(kim, 'kim-2')
+    p.check('14: Kim has a second device, on hubs A and B', await join(k2, A) && await join(k2, B))
+    await everyone()
+    if (!await ready(pat, [A, B], desk, [senders[1]])) return p.summary()
+
+    // from Kim's first device, while his second one, Pat's phone and hub B are off
+    const gone = 'FOURTEEN: unsent while devices are off', kept = 'FOURTEEN: not unsent'
+    for (const b of [gone, kept]) await kims(pat, b)
+    const everywhere = () => [['desk', desk, kim.address], ['tablet', tablet, kim.address], ['phone', phone, kim.address], ['kim', k, pat.address], ['kim-2', k2, pat.address]]
+    const had = await wait('every device to show both', 60000, async () => all(await count(everywhere(), gone), 1) && all(await count(everywhere(), kept), 1) || null)
+    const at = [await onBoth(pat, gone), await onBoth(pat, kept)]
+    await sleep(3000)
+    phone.stop(); k2.stop()
+    await withoutB()
+    const said = await cancel(k, gone)
+    await wait('the desk to drop it', 15000, async () => !await has(desk, kim.address, gone) || null)
+    const now = await count([['desk', desk, kim.address], ['kim', k, pat.address]], gone)
+    p.check('14: Pat\'s phone, Kim\'s second device and hub B are off: Kim can unsend, and it is gone from the devices that are on hub A', !!had && at.every(Boolean) && said === 'unsent' && all(now, 0), { had, at, said, now })
+    phone = open(pat, 'phone'); k2 = open(kim, 'kim-2')
+    await on(phone, A); await on(k2, A)
+    await wait('both to drop it', 30000, async () => !await has(phone, kim.address, gone) && !await has(k2, pat.address, gone) || null)
+    const opened = await count([['phone', phone, kim.address], ['kim-2', k2, pat.address]], gone)
+    p.check('14: they are opened while hub B is still off: it is gone from both', all(opened, 0), opened)
+    await B.start()
+    await on(k, kimB); await on(tablet, B); await on(phone, B); await on(k2, B)
+    await wait('the tablet to drop it', 60000, async () => !await has(tablet, kim.address, gone) || null)
+    await sleep(30000)
+    const end = await count(everywhere(), gone), stay = await count(everywhere(), kept), left = await through([A, B], pat, kim.address, gone)
+    p.check('14: hub B is back: it is gone from every device and both hubs, and the other message is still on each device once', all(end, 0) && all(stay, 1) && !left.length, { unsent: end, kept: stay, on_hubs: left })
+
+    // from Kim's second device, while the first, which sent it, and hub B are off
+    const other = 'FOURTEEN: unsent on the sender\'s other device'
+    await everyone()
+    await kims(pat, other)
+    await wait('every device to show it', 60000, async () => all(await count(everywhere(), other), 1) || null)
+    await onBoth(pat, other)
+    await sleep(3000)
+    await withoutB()
+    k.stop()
+    const said2 = await cancel(k2, other)
+    await sleep(3000)
+    k = open(kim, 'kim')
+    await on(k, A)
+    await B.start()
+    await on(k, kimB); await on(tablet, B); await on(k2, B); await on(phone, B)
+    await wait('the tablet to drop it', 60000, async () => !await has(tablet, kim.address, other) || null)
+    await sleep(30000)
+    const end2 = await count(everywhere(), other)
+    p.check('14: unsent on Kim\'s second device while the first and hub B are off: gone from every device, also after both are back', said2 === 'unsent' && all(end2, 0), { said: said2, end: end2 })
+
+    // Kim hears nothing from hub B, where Pat's tablet reads it. His phone is off
+    const readB = 'FOURTEEN: read on hub B, which Kim can\'t ask'
+    await everyone()
+    await kims(pat, readB)
+    await wait('every device to show it', 60000, async () => all(await count(everywhere(), readB), 1) || null)
+    await onBoth(pat, readB)
+    await sleep(3000)
+    phone.stop(); k2.stop()
+    kimB.hang()
+    await tablet.ask('read', { peer: kim.address })
+    await sleep(3000)
+    const said3 = await cancel(k, readB)
+    await sleep(5000)
+    kimB.go()
+    await on(k, kimB)
+    await wait('Kim to have it as read', 60000, async () => (await row(readB))?.state === 'read' || null)
+    phone = open(pat, 'phone'); k2 = open(kim, 'kim-2')
+    await on(phone, A); await on(phone, B); await on(k2, A); await on(k2, B)
+    await sleep(30000)
+    const mine = await row(readB), readers = await count([['tablet', tablet, kim.address], ['phone', phone, kim.address]], readB)
+    p.check('14: read on hub B before Kim unsent it on hub A alone: it is back for Kim as read, and Pat\'s tablet, which read it, still has it', mine?.state === 'read' && readers.tablet === 1, { said: said3, kim: mine, readers, desk: await has(desk, kim.address, readB), kim_2: await has(k2, pat.address, readB) })
+    p.note(`14: the same message on Pat's phone, which was off: ${readers.phone}`)
+
+    // to rhea, an agent of the org
+    const waits = 'FOURTEEN: to rhea, unsent while she is busy', off = 'FOURTEEN: to rhea, unsent while Orgtree is off', wanted = 'FOURTEEN: to rhea, not unsent', was = 'FOURTEEN: to rhea, already read'
+    const rheas = b => kims(to('rhea'), b)
+    const idle = () => wait('rhea to be free', 90000, () => rig.turns('rhea').every(t => t.ended_at) || null, 1000)
+    // the org leaves hub C, so that its mail goes through A and B
+    const orgHubs = hubs => rig.api('POST', `/api/orgs/${rig.org}/settings`, { net_hubs: hubs.map(h => ({ address: h.url, enabled: true })) })
+    await everyone()
+    await orgHubs([A, orgB])
+    await wait('the org to leave hub C', 60000, async () => !await seen(rig.org, C) || null)
+    const settled = async () => { await orgOn(rig.org, [A, orgB]); await on(k, kimB); await sleep(15000) }
+    await settled()
+    let twice = false
+    for (let i = 0; i < 24 && !twice; i++) { const b = `ready ${++n}`; await kims(to('rhea'), b); await sleep(5000); twice = (await through([A, B], kim, org, b)).length === 2 }
+    if (!p.check('14: messages from Kim to rhea go through both hubs', twice, { hub_a: await texts(A, kim, org), hub_b: await texts(B, kim, org), hub_c: await texts(C, kim, org) })) return p.summary()
+    p.check('14: rhea is busy', await busy())
+    await rheas(waits)
+    await wait('the message to wait for rhea', 30000, () => mail(waits).some(m => m.state === 'pending') || null)
+    await onBoth('rhea', waits)
+    await sleep(3000)
+    await withoutB()
+    const waited = mail(waits).length, said4 = await cancel(k, waits)
+    const atOnce = await wait('the mail to be withdrawn', 10000, () => !mail(waits).length || null)
+    p.check('14: unsent in Hubchat while rhea is busy and hub B is off: the mail is gone at once', waited === 1 && said4 === 'unsent' && !!atOnce, { waited, said: said4, mail: mail(waits) })
+    await idle()
+    await rig.crash()
+    await B.start()
+    await on(k, kimB)
+    await sleep(15000)
+    for (const b of [off, wanted]) await rheas(b)
+    const both = await onBoth('rhea', off)
+    B.stop()
+    await wait('Kim to lose hub B', 60000, async () => !(await k.connected()).includes(kimB.url) || null)
+    const said5 = await cancel(k, off)
+    await rig.restart()
+    await wait('the org to be on hub A', 180000, () => seen(rig.org, A), 1000)
+    await sleep(10000)
+    await B.start()
+    await orgOn(rig.org, [A, orgB]); await on(k, kimB)
+    const got = await wait('rhea to get the control', 150000, () => told(wanted) || null, 500)
+    await sleep(60000)
+    p.check('14: unsent in Hubchat while Orgtree and hub B are off: rhea never gets it, nor the one from before', both && said5 === 'unsent' && [waits, off].every(b => told(b) === 0 && !mail(b).length), { both, said: said5, told: [told(waits), told(off)], mail: [mail(waits), mail(off)] })
+    p.check('14: control: the message that was not unsent reached her, once', !!got && mail(wanted).length === 1, { told: told(wanted), mail: mail(wanted) })
+
+    // she has read it
+    await settled()
+    await idle()
+    await rheas(was)
+    await wait('rhea to get it', 90000, () => told(was) || null, 500)
+    await onBoth('rhea', was)
+    await idle()
+    await withoutB()
+    const said6 = await cancel(k, was)
+    await B.start()
+    await orgOn(rig.org, [A, orgB]); await on(k, kimB)
+    await sleep(30000)
+    const last = await row(was)
+    p.check('14: rhea has read it, and hub B is off: Kim is told "Already read", and it stays for both', /already read/i.test(said6) && last?.state === 'read' && mail(was).length === 1, { said: said6, kim: last, mail: mail(was) })
+    k2.stop()
+    await orgHubs([A, orgB, C])
+    await orgOn(rig.org)
   }
 
   // ---- 7
