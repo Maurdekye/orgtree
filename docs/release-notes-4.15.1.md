@@ -1,5 +1,11 @@
 # Orgtree 4.15.1
 
+## Fixed
+
+- A message with a file, or one in a thread, no longer gets stuck on a mail hub its contact isn't on. It goes through a
+  hub that reaches the contact, or waits until one is connected, and the messages behind it follow. Messages that were
+  already stuck are sent too, once that hub answers again. 4.15.0 did this for plain texts only.
+
 ## Docker image with the agent programs
 
 - **Gemini agents in the `-agents` image can hear voice notes and see pictures.** The image installed Antigravity
