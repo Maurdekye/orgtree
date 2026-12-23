@@ -37,6 +37,9 @@
 //      is on its desk once, in order. So are messages with files (Yen), the files whole, and
 //      messages in a thread that is on C alone, whose contact (Xen) has moved to A and B: they
 //      stay in the thread
+//  13  only by name, on an engine 4.15.1 (--only 13 --new <the newer engine>): updated, messages
+//      are unsent on A alone; then 4.15.1 again, with B back, and then the newer one again. What
+//      was gone stays gone. One that Orgtree never had a copy of: only the newer one drops it
 // --only 1,4: those parts alone. Without it 1 to 10 run, about 30 minutes: give the run an hour,
 // or split it, as in --only 6,1,2,3,5 and --only 7,8,9 and --only 10 and --only 4.
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-breaks.mjs
@@ -447,6 +450,63 @@ async function proof(rig, p, flags) {
   }
 
   // ---- 12
+  if (typeof flags.only === 'string' && part(13)) {
+    const older = flags.engine
+    if (typeof older !== 'string' || typeof flags.new !== 'string') throw new Error('step 13 needs --engine <4.15.1> and --new <the newer engine>')
+    const lost = 'THIRTEEN: unsent, Orgtree had both copies', never = 'THIRTEEN: unsent before Orgtree had a copy', wanted = 'THIRTEEN: not unsent', held = 'THIRTEEN: unsent on 4.15.1, which waits for hub B'
+    const quiet = body => told(body) === 0 && !mail(body).length
+    const idle = () => wait('rhea to be free', 90000, () => rig.turns('rhea').every(t => t.ended_at) || null, 1000)
+    const without = async h => { h.stop(); await wait('the org to lose hub B', 60000, async () => !await seen(rig.org, orgB) || null) }
+    await everyone()
+    // 4.15.1 keeps it for hub B; the update removes it
+    p.check('13: rhea is busy', await busy())
+    const h = await copies(zoe, [A, B], held)
+    await wait('the message to wait for rhea', 30000, () => mail(held).some(m => m.state === 'pending') || null)
+    await sleep(5000)
+    await without(B)
+    const r = [await unsend(A, zoe, h)]
+    await sleep(5000)
+    p.check('13: 4.15.1 still holds the unsent message for hub B', r[0].status === 200 && mail(held).length === 1 && told(held) === 0, { r, mail: mail(held) })
+    await idle()
+    await sleep(5000)
+    p.check('13: and she did not get it when she was free', mail(held).length === 1 && told(held) === 0, { mail: mail(held), told: told(held) })
+    await rig.restart({ engine: flags.new })
+    p.check('13: after the update it is gone', quiet(held), { told: told(held), mail: mail(held) })
+    await B.start()
+    await everyone()
+    p.check('13: rhea is busy again', await busy())
+    const l = await copies(zoe, [A, B], lost)
+    await wait('the message to wait for rhea', 30000, () => mail(lost).some(m => m.state === 'pending') || null)
+    await sleep(5000)
+    await without(B)
+    r.push(await unsend(A, zoe, l))
+    await wait('the mail to be withdrawn', 10000, () => !mail(lost).length || null, 250)
+    await idle()
+    await rig.crash(); await B.start()
+    const n = await copies(zoe, [A, B], never)
+    r.push(await unsend(A, zoe, n))
+    B.stop()
+    await rig.restart({ engine: flags.new })
+    await wait('the org to be on hub A', 180000, () => seen(rig.org, A), 1000)
+    await sleep(10000)
+    // back to 4.15.1, and hub B with its two copies is there
+    await rig.restart({ engine: older })
+    await B.start()
+    await orgOn(rig.org)
+    await copies(zoe, [B], wanted)
+    const got = await wait('rhea to get the control', 120000, () => told(wanted) || null, 500)
+    await sleep(90000)
+    p.check('13: back on 4.15.1: what was unsent and gone stays gone', r.every(x => x.status === 200) && quiet(held) && quiet(lost), { told: [told(held), told(lost)], mail: [mail(held), mail(lost)] })
+    p.check('13: control: a message that was not unsent reaches her there', !!got, { told: told(wanted) })
+    p.note(`13: back on 4.15.1, the message it never had a copy of: ${JSON.stringify({ told: told(never), mail: mail(never) })}`)
+    await idle()
+    const before = [held, lost, never].map(told)
+    await rig.restart({ engine: flags.new })
+    await orgOn(rig.org)
+    await sleep(45000)
+    p.check('13: updated again: nothing comes back', JSON.stringify([held, lost, never].map(told)) === JSON.stringify(before) && quiet(held) && quiet(lost), { told: before, mail: [mail(held), mail(lost)] })
+  }
+
   if (typeof flags.only === 'string' && part(12)) {
     const people = ['una', 'vic', 'wes'].map(person).map(who => ({ who, a: open(who, `${who.id}-desk`), b: open(who, `${who.id}-tablet`) }))
     const orgsSend = [['Orgtree', org, rhea], ['the second org', org2, (who, body) => post(second, 'sam', who, body)]]
