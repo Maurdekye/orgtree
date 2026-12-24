@@ -1638,3 +1638,127 @@ async fn an_organization_whose_hub_key_is_refused_is_polled_as_before_at_once() 
     assert!(!seen.is_empty() && seen.iter().all(|p| *p == (both().0, vec![RECIPIENT_SLUG.to_string()])), "{seen:?}");
     stop.cancel();
 }
+
+/// A hub with sending through several hubs turned off: it no longer says which devices are there.
+#[nolog]
+fn names_none(w: &World, hub: &str) {
+    w.engine.net.payload.close_for_test(w.org, hub);
+    payload::routes::lost(&w.engine, w.org, hub);
+}
+
+/// What each hub's list of addresses says of the contact.
+#[nolog]
+fn listed(w: &World, kind: &str, online: [bool; 2]) {
+    for ((_, addr), on) in w.part.hubs.iter().zip(online) {
+        let roster = json!([{"slug": PEER, "picture_owner": OWNER, "kind": kind, "online": on}, {"slug": RECIPIENT_SLUG, "picture_owner": receiver::owner(&w.part)}]);
+        w.engine.net.rosters.pin().insert(addr.clone(), Arc::new(roster.as_array().unwrap().clone()));
+    }
+}
+
+/// The contact writes through this hub, `ago` seconds ago.
+#[nolog]
+async fn hears(w: &World, hub: &str, thread: Option<&str>, ago: f64) {
+    w.c.execute(
+        "INSERT INTO ot.org_inbox (uid,org_id,dir,peer,body,kind,net_id,hub,hub_thread,at) VALUES ($1,$2,'in',$3,'hi','message',$1,$4,$5,now()-make_interval(secs=>$6))",
+        &[&crate::util::uid("m"), &w.org, &format!("@net:{PEER}"), &hub, &thread, &ago],
+    )
+    .await
+    .unwrap();
+}
+
+/// Sends one message: how many each hub got, and whether they were ordinary ones.
+#[nolog]
+async fn sent(w: &World, h: &[Hub; 2]) -> ([usize; 2], bool) {
+    h.iter().for_each(Hub::clear);
+    write(w, "an answer").await;
+    pass(w).await;
+    let plain = h.iter().flat_map(Hub::sends).all(|m| m.get("copy").is_none());
+    ([h[0].sends().len(), h[1].sends().len()], plain)
+}
+
+/// The person's app chose that hub for their devices, which it can't name.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_answer_goes_back_through_the_hub_that_names_no_devices_when_they_wrote_there() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[]], [false, false]);
+    names_none(&w, "h2");
+    listed(&w, "person", [true, true]);
+    hears(&w, "h1", None, 20.0).await;
+    assert_eq!(sent(&w, &h).await.0, [1, 0], "they wrote through the hub that names their device");
+    hears(&w, "h2", None, 10.0).await;
+    assert_eq!(sent(&w, &h).await, ([0, 1], true));
+    // our own message there says nothing of their devices
+    assert_eq!(sent(&w, &h).await, ([0, 1], true), "still their latest");
+    listed(&w, "person", [true, false]);
+    assert_eq!(sent(&w, &h).await.0, [1, 0], "they aren't online there");
+    listed(&w, "person", [true, true]);
+    hears(&w, "h2", Some("elsewhere"), 5.0).await;
+    hears(&w, "h1", None, 6.0).await;
+    let row = write(&w, "ours").await;
+    w.c.execute("UPDATE ot.org_inbox SET state='sent', hub='h2' WHERE id=$1", &[&row]).await.unwrap();
+    assert_eq!(sent(&w, &h).await.0, [1, 0], "only their own messages count, and only this conversation's");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn in_a_thread_only_what_they_wrote_there_brings_the_answer_back_through_that_hub() {
+    let (mut w, h) = two().await;
+    for name in ["there", "here"] {
+        told(&w, name, "open", 1).await;
+        told_by(&w, "h2", UUIDS[1], name, "open", 1).await;
+    }
+    reach(&w, [&[1], &[]], [false, false]);
+    names_none(&w, "h2");
+    listed(&w, "person", [true, true]);
+    hears(&w, "h2", Some("there"), 20.0).await;
+    hears(&w, "h1", Some("here"), 20.0).await;
+    // the main conversation says the opposite for each
+    for (name, main, want) in [("there", "h1", [0, 1]), ("here", "h2", [1, 0])] {
+        hears(&w, main, None, 1.0).await;
+        h.iter().for_each(Hub::clear);
+        write_in(&mut w, name).await;
+        thread_pass(&w).await;
+        assert_eq!([in_threads(&h[0]).len(), in_threads(&h[1]).len()], want, "{name}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_new_thread_is_made_where_a_message_would_go() {
+    let (w, _h) = two().await;
+    reach(&w, [&[1], &[]], [false, false]);
+    names_none(&w, "h2");
+    listed(&w, "person", [true, true]);
+    let at = format!("@net:{PEER}");
+    assert_eq!(threads::create_hub(&w.engine, w.org, &at).await.unwrap(), "h1");
+    hears(&w, "h2", None, 1.0).await;
+    assert_eq!(threads::create_hub(&w.engine, w.org, &at).await.unwrap(), "h2");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_organization_online_on_a_hub_that_names_no_devices_is_reached_there() {
+    let (w, h) = two().await;
+    reach(&w, [&[], &[]], [false, false]);
+    names_none(&w, "h2");
+    for kind in ["agent/org", "org"] {
+        listed(&w, kind, [false, true]);
+        assert_eq!(sent(&w, &h).await, ([0, 1], true), "{kind}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_hub_that_reaches_all_their_devices_takes_the_answer_alone_wherever_they_wrote() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[1, 2]], [false, false]);
+    listed(&w, "person", [true, true]);
+    hears(&w, "h1", None, 1.0).await;
+    assert_eq!(sent(&w, &h).await.0, [0, 1]);
+}
