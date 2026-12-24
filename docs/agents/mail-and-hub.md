@@ -173,6 +173,16 @@ sends and receives exactly as before.
   message with files, or one an old app could show twice, waits for its hub.
   [decided: @coordinator-opus 2026-12-22, docket
   multi-hub-a-message-waits-when-its-only-chosen-h]
+- **A hub that names no devices** (an older one, or one with several hubs turned
+  off) takes a message alone or not at all. When the contact's latest message in
+  the conversation came through it (`Way::wrote_here`; main conversation and each
+  thread for themselves, never our own messages) and they are online there, the
+  answer goes back through it: their app chose it for their devices. The rule is
+  the hub contract's (multi-hub-v1.md, end of section 3). The rest of that section
+  is about the sender's own other devices. An organization has none, so otherwise
+  the choice is as before, also when the contact is online only on such a hub.
+- **A new thread** is made first on the hub a message would take
+  (`threads::first_hub`).
 - **Threads** made here are put on every shared multi-hub hub, and a close or
   reopen is repeated on a hub that was down (`net/thread_owed.rs`, migration
   0112; [hub-threads.md](../rust-engine/hub-threads.md) section 17).
@@ -353,7 +363,7 @@ USER 2026-12-15 `mcdde184744a3` (@ticket:orgtree/orgs-go-offline-on-hubchat-at-o
 
 - **Replies (2026-12-20).** For an unpinned main-chat reply the drain uses the first quoted network ID to look up the actual incoming hub for the same org, contact and main conversation. Prefer it when connected, registered, listing that contact and clear of backoff and token holds. Otherwise use the usual rule below. The agent handling the mailbox does not affect this choice. A named thread with neither inbound history nor a transfer pin can prefer the latest main-chat inbound hub among its own holders. No fallback creates a thread, changes its reference or sends a thread post to main. See `net/drain_tests.rs`. [verified: `net.rs`, `net/threads.rs`]
 - **Default rule (`net.rs::pick_hub` -> `choose_hub`):** among the org's enabled hubs, in the org's order: a CONNECTED hub whose cached roster holds the peer; else any hub whose roster holds it (the message waits for a hub that can reach the peer rather than going where the peer is unknown); else a connected hub; else the first. The drain calls it on every pass, so a queued plain row moves to another hub as soon as the first one drops and comes back when it returns.
-- **Users:** plain sends from the outgoing drain (`drain`, `(None, None)` rows), typing signals (`net/typing.rs`) and `attachment_limit`. Rows pinned to a hub and thread messages (`threads::hub_for`) keep their own choice; thread creation (`threads::hub_to_create`) asks `pick_hub` first and then every other connected hub that lists the contact, so its result is unchanged.
+- **Users:** plain sends from the outgoing drain (`drain`, `(None, None)` rows), typing signals (`net/typing.rs`) and `attachment_limit`. Rows pinned to a hub and thread messages (`threads::hub_for`) keep their own choice; thread creation (`threads::hub_to_create`) asks the hub a message would take first (`first_hub`) and then every other connected hub that lists the contact.
 - **Why:** before, a hub listed first whose cached roster still held the peer won even while unreachable, and the row was only stamped "hub not reachable yet — …; retrying". On 2026-12-08 a Windows Update restart of primordial-hub's laptop held all of primordial-engine's mail to the user for 30+ minutes although pendragon (connected) also listed the user (@ticket:orgtree/mail-from-primordial-engine-stops-reaching-the-u). Tests: `net/pick_hub_tests.rs` (pure unit, no DB).
 - **Workaround on older engines:** switch the unreachable hub's "Connection enabled" off in the org's Connections tab (disabled hubs leave `Part.hubs`); plain mail then goes through the other hub, thread messages for threads on the disabled hub wait, and switching it back on undoes it.
 

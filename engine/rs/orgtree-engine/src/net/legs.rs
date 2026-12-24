@@ -423,7 +423,7 @@ async fn stand_in(engine: &Engine, parts: &[Part]) -> Result<()> {
         let refs = r.get::<_, Option<Value>>(4).and_then(|v| v.as_object().cloned()).unwrap_or_default();
         let legs: Value = r.get(5);
         let legs = legs.as_array().map(Vec::as_slice).unwrap_or_default();
-        let ways = ways(engine, p, &peer, thread.is_some().then_some(&refs), &[], None, None);
+        let ways = ways(engine, p, &peer, thread.is_some().then_some(&refs), &[], None, None, None);
         // every chosen hub was asked in vain, or can't be asked
         let silent = |l: &Value| l[1] != "queued" || l[2].as_i64() > Some(0) || !ways.iter().any(|w| w.up && l[0] == w.hub);
         if !legs.iter().all(silent) {

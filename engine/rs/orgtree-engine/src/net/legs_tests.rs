@@ -1646,11 +1646,11 @@ fn names_none(w: &World, hub: &str) {
     payload::routes::lost(&w.engine, w.org, hub);
 }
 
-/// What each hub's list of addresses says of the contact.
+/// What each hub's list of addresses says of the contact, a person.
 #[nolog]
-fn listed(w: &World, kind: &str, online: [bool; 2]) {
+fn listed(w: &World, online: [bool; 2]) {
     for ((_, addr), on) in w.part.hubs.iter().zip(online) {
-        let roster = json!([{"slug": PEER, "picture_owner": OWNER, "kind": kind, "online": on}, {"slug": RECIPIENT_SLUG, "picture_owner": receiver::owner(&w.part)}]);
+        let roster = json!([{"slug": PEER, "picture_owner": OWNER, "kind": "person", "online": on}, {"slug": RECIPIENT_SLUG, "picture_owner": receiver::owner(&w.part)}]);
         w.engine.net.rosters.pin().insert(addr.clone(), Arc::new(roster.as_array().unwrap().clone()));
     }
 }
@@ -1684,16 +1684,16 @@ async fn an_answer_goes_back_through_the_hub_that_names_no_devices_when_they_wro
     let (w, h) = two().await;
     reach(&w, [&[1], &[]], [false, false]);
     names_none(&w, "h2");
-    listed(&w, "person", [true, true]);
+    listed(&w, [true, true]);
     hears(&w, "h1", None, 20.0).await;
     assert_eq!(sent(&w, &h).await.0, [1, 0], "they wrote through the hub that names their device");
     hears(&w, "h2", None, 10.0).await;
     assert_eq!(sent(&w, &h).await, ([0, 1], true));
     // our own message there says nothing of their devices
     assert_eq!(sent(&w, &h).await, ([0, 1], true), "still their latest");
-    listed(&w, "person", [true, false]);
+    listed(&w, [true, false]);
     assert_eq!(sent(&w, &h).await.0, [1, 0], "they aren't online there");
-    listed(&w, "person", [true, true]);
+    listed(&w, [true, true]);
     hears(&w, "h2", Some("elsewhere"), 5.0).await;
     hears(&w, "h1", None, 6.0).await;
     let row = write(&w, "ours").await;
@@ -1712,7 +1712,7 @@ async fn in_a_thread_only_what_they_wrote_there_brings_the_answer_back_through_t
     }
     reach(&w, [&[1], &[]], [false, false]);
     names_none(&w, "h2");
-    listed(&w, "person", [true, true]);
+    listed(&w, [true, true]);
     hears(&w, "h2", Some("there"), 20.0).await;
     hears(&w, "h1", Some("here"), 20.0).await;
     // the main conversation says the opposite for each
@@ -1732,7 +1732,7 @@ async fn a_new_thread_is_made_where_a_message_would_go() {
     let (w, _h) = two().await;
     reach(&w, [&[1], &[]], [false, false]);
     names_none(&w, "h2");
-    listed(&w, "person", [true, true]);
+    listed(&w, [true, true]);
     let at = format!("@net:{PEER}");
     assert_eq!(threads::create_hub(&w.engine, w.org, &at).await.unwrap(), "h1");
     hears(&w, "h2", None, 1.0).await;
@@ -1742,23 +1742,10 @@ async fn a_new_thread_is_made_where_a_message_would_go() {
 #[tokio::test]
 #[ignore = "requires an isolated orginbox_queue_fixture database"]
 #[nolog]
-async fn an_organization_online_on_a_hub_that_names_no_devices_is_reached_there() {
-    let (w, h) = two().await;
-    reach(&w, [&[], &[]], [false, false]);
-    names_none(&w, "h2");
-    for kind in ["agent/org", "org"] {
-        listed(&w, kind, [false, true]);
-        assert_eq!(sent(&w, &h).await, ([0, 1], true), "{kind}");
-    }
-}
-
-#[tokio::test]
-#[ignore = "requires an isolated orginbox_queue_fixture database"]
-#[nolog]
 async fn the_hub_that_reaches_all_their_devices_takes_the_answer_alone_wherever_they_wrote() {
     let (w, h) = two().await;
     reach(&w, [&[1], &[1, 2]], [false, false]);
-    listed(&w, "person", [true, true]);
+    listed(&w, [true, true]);
     hears(&w, "h1", None, 1.0).await;
     assert_eq!(sent(&w, &h).await.0, [0, 1]);
 }

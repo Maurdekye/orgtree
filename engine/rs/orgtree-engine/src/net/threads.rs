@@ -503,7 +503,7 @@ fn forbidden(address: &str, answer: &Value) -> String {
     }
 }
 
-/// Where a thread with this contact is made: the hub a message to it would take (`pick_hub`) when that hub has
+/// Where a thread with this contact is made: the hub a message to it would take when that hub has
 /// threads (and `thread_pictures` when `need_pictures`), else another connected hub of the org that lists the
 /// contact and has them.
 #[logged]
@@ -520,7 +520,7 @@ async fn hub_to_create(engine: &Engine, org_id: i64, address: &str, need_picture
     // of them supports threads, then prefer that one and don't refuse because any hub doesnt support it". The
     // hub a plain message would take is asked first, then every other connected hub that lists the contact.
     let mut tried: Vec<Tried> = Vec::new();
-    let first = pick_hub(engine, p, address);
+    let first = first_hub(engine, p, address).await?;
     let rest = p.hubs.iter().filter(|(hid, addr)| first.as_ref().map(|f| f.0.as_str()) != Some(hid.as_str()) && lists(engine, addr, address));
     for (hid, addr) in first.iter().chain(rest) {
         if !up(hid) {
@@ -535,6 +535,30 @@ async fn hub_to_create(engine: &Engine, org_id: i64, address: &str, need_picture
     let any_up = p.hubs.iter().any(|(hid, _)| up(hid));
     let why = if need_pictures { no_thread_picture_hub(address, &tried, any_up) } else { no_thread_hub(address, &tried, any_up) };
     crate::refuse!(Unprocessable, "{why}");
+}
+
+/// The hub a message to this contact in the main conversation would take now, or take first.
+#[nolog]
+async fn first_hub(engine: &Engine, p: &Part, address: &str) -> Result<Option<(String, String)>> {
+    let row = engine
+        .db
+        .get()
+        .await?
+        .query_opt(
+            "SELECT hub FROM ot.org_inbox WHERE org_id=$1 AND peer=$2 AND dir='in' AND hub_thread IS NULL AND set_aside_at IS NULL
+              ORDER BY at DESC, id DESC LIMIT 1",
+            &[&p.org_id, &format!("@net:{address}")],
+        )
+        .await?;
+    let wrote: Option<String> = row.and_then(|r| r.get(0));
+    let ways = super::ways(engine, p, address, None, &[], None, None, wrote.as_deref());
+    use super::payload::routes::{choose, Choice};
+    let chosen = match choose(engine, p, address, &ways, 0) {
+        Choice::One(hub, _) => Some(hub),
+        Choice::Several(legs) => legs.into_iter().next().map(|l| l.hub),
+        Choice::AsBefore | Choice::Wait => None,
+    };
+    Ok(chosen.and_then(|id| p.hubs.iter().find(|(h, _)| *h == id).cloned()).or_else(|| pick_hub(engine, p, address)))
 }
 
 /// A connected hub that reaches the contact and cannot hold a new thread: how it is named, the version it

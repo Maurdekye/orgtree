@@ -1664,6 +1664,10 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                               AND main.hub_thread IS NULL AND main.hub IS NOT NULL AND main.set_aside_at IS NULL
                             ORDER BY main.at DESC, main.id DESC LIMIT 1)
                         END AS main_hub,
+                        (SELECT last.hub FROM ot.org_inbox last
+                          WHERE last.org_id=i.org_id AND last.peer=i.peer AND last.dir='in'
+                            AND last.hub_thread IS NOT DISTINCT FROM i.hub_thread AND last.set_aside_at IS NULL
+                          ORDER BY last.at DESC, last.id DESC LIMIT 1) AS wrote_hub,
                         EXISTS (SELECT 1 FROM ot.net_sent_legs l WHERE l.inbox_id=i.id) AS tried_copies
                    FROM ot.org_inbox i
                   WHERE dir = 'out' AND state = 'queued' AND org_id = ANY($1)
@@ -1717,6 +1721,8 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         // A thread with no inbound history or bound transfer may prefer
         // the contact's main route, still strictly within its own refs.
         let main_hub: Option<String> = r.get("main_hub");
+        // where the contact last wrote to us in this conversation
+        let wrote_hub: Option<String> = r.get("wrote_hub");
         // the hubs that reach everyone this contact can be reached on now, when they say so
         // (docs/agents/mail-and-hub.md, "Sending through several hubs"); otherwise it goes as it always did
         let mut only: Option<String> = None;
@@ -1732,7 +1738,7 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                 Some(name) => thread_owed::coming(engine, org_id, &format!("@net:{peer}"), name).await?,
                 None => Vec::new(),
             };
-            ways = self::ways(engine, p, &peer, thread.is_some().then_some(&refs), &coming, reply_hub.as_deref(), last_in_hub.as_deref().or(main_hub.as_deref()));
+            ways = self::ways(engine, p, &peer, thread.is_some().then_some(&refs), &coming, reply_hub.as_deref(), last_in_hub.as_deref().or(main_hub.as_deref()), wrote_hub.as_deref());
             // It is not asked again and again: the message waits for a connected hub that lists the contact.
             if refused && !ways.iter().any(|w| w.up) {
                 // a thread message goes only where its thread is, so the contact's hub gets the thread first
@@ -1931,9 +1937,11 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
 
 /// The hubs a message to `peer` could take now, or could be owed to. `refs`: only those that hold its thread,
 /// and as if they were down those that are still to get it (`coming`). A hub that has said nothing since a
-/// restart counts when the contact had a device there before.
+/// restart counts when the contact had a device there before. `wrote`: the contact's latest message in this
+/// conversation came through that hub (never one of ours).
 #[nolog]
-fn ways(engine: &Engine, p: &Part, peer: &str, refs: Option<&serde_json::Map<String, Value>>, coming: &[String], quoted: Option<&str>, recent: Option<&str>) -> Vec<payload::routes::Way> {
+#[allow(clippy::too_many_arguments)]
+fn ways(engine: &Engine, p: &Part, peer: &str, refs: Option<&serde_json::Map<String, Value>>, coming: &[String], quoted: Option<&str>, recent: Option<&str>, wrote: Option<&str>) -> Vec<payload::routes::Way> {
     let holds = |id: &str| refs.is_none_or(|r| r.contains_key(id));
     p.hubs
         .iter()
@@ -1946,6 +1954,7 @@ fn ways(engine: &Engine, p: &Part, peer: &str, refs: Option<&serde_json::Map<Str
             up: holds(id) && p.registered.contains(id) && connected(engine, p.org_id, id) && !backed_off(engine, addr) && engine.net.tokens.hold_for(addr).is_none(),
             quoted: quoted == Some(id.as_str()),
             recent: recent == Some(id.as_str()),
+            wrote_here: wrote == Some(id.as_str()),
         })
         .collect()
 }
