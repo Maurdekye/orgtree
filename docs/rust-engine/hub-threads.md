@@ -495,6 +495,11 @@ What the organization owes a hub about a thread is a row in `ot.hub_thread_owed`
   somebody writes in the thread. Nothing is moved.
 - **Pictures.** A copy gets the thread's picture when it is made, once. If that fails, that hub's copy has no picture.
 - **Late mail.** Each copy of a message says how long ago it was written (`copy.age_ms`, `net/legs.rs`), so a copy
-  written before the close doesn't reopen the thread (Mail hub `docs/multi-hub-v1.md`). Older hubs ignore it.
+  written before the close doesn't reopen the thread (Mail hub `docs/multi-hub-v1.md`). Older hubs ignore it. The age
+  is worked out as the copy leaves (`asked`), and the hub counts it back from the request's arrival. A message written
+  before a close known here gets 30 seconds more, the longest a request can take, so a slow one doesn't look newer
+  than the close. Known limits: a close not heard of yet can't be allowed for, and a message written right after a
+  close can count as older when the hub's estimated clock difference is off or the close's own request was slow. It
+  arrives all the same, and the thread stays closed there.
 
 [source: the files named above; tests `net/thread_owed_tests.rs`]
