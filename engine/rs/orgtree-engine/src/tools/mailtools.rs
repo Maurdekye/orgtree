@@ -247,7 +247,8 @@ async fn message_impl(engine:&Arc<Engine>,caller:&Caller,args:&Value,force_notic
         }
         let direct_reply=if !broadcast && letter.replies.is_empty() {arg_str(args,"reply_to")}else{None};
         let d = crate::util::boxed(|| send_one(engine, &letter, &to, !broadcast, direct_reply)).await?;
-        return Ok(Done { text: d.text, card: Some(json!({ "mail": mail_card(&d) })), blocks: vec![] });
+        let card = json!({ "mail": mail_card(&d) });
+        return Ok(Done { text: d.text, card: Some(card), blocks: vec![] });
     }
     if let Some(r) = arg_str(args, "reply_to").filter(|_| letter.replies.is_empty()) {
         letter.reply = Some(crate::util::boxed(|| mail::agent_reply_quote(engine, letter.me.org_id, letter.me.id, &letter.me.name, r)).await?);
