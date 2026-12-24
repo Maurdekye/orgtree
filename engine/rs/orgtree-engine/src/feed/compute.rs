@@ -256,6 +256,11 @@ pub fn mail_entry(m: &Value) -> Value {
     // `extra.org_inbox`): every reader links the thread from it (docket threads-a-link-to-the-thread-on-threaded-message)
     if let Some(thread) = mail_thread(&m["extra"]) {
         o.insert("thread".into(), json!(thread));
+        // a passive copy of thread mail is not from the contact (a binder's copy of what another agent wrote out is
+        // from `@system`): it names the thread's contact itself, so the link does not depend on the sender
+        if let Some(peer) = m["extra"]["thread_copy"]["peer"].as_str().filter(|p| p.starts_with("@net:")) {
+            o.insert("thread_peer".into(), json!(peer));
+        }
     }
     // which computer the user's mail came through (`caller`); a row without one reads as before
     if let Some(via) = m.get("via").filter(|v| !v.is_null()) {
@@ -687,6 +692,13 @@ mod via_tests {
         let mut bad = base.clone();
         bad["extra"] = json!({ "hub_thread": "not a/name" });
         assert!(mail_entry(&bad).get("thread").is_none(), "a name no thread can have is not a thread");
+        // a binder's passive copy of what another agent wrote into the thread comes from `@system`: it names the contact
+        let mut passive = base.clone();
+        passive["sender"] = json!("@system");
+        passive["extra"] = json!({ "hub_thread": "auth-fix", "thread_copy": { "dir": "out", "peer": "@net:bob.1", "by": "scout" } });
+        let row = mail_entry(&passive);
+        assert_eq!((row["thread"].as_str(), row["thread_peer"].as_str()), (Some("auth-fix"), Some("@net:bob.1")));
+        assert!(mail_entry(&copy).get("thread_peer").is_none(), "mail from the contact needs no other name for it");
     }
 
     /// A holder's copy of inbound org mail names the org mailbox row it came from, so its menu can offer "View in org

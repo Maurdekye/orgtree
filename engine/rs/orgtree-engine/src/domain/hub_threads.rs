@@ -312,6 +312,19 @@ fn blank(peer: &str, name: &str, known: bool) -> ThreadView {
     }
 }
 
+/// The newest message of each thread of `$2`/`$3` (peers and names, side by side) in org `$1`: per thread the first
+/// row of the index `(org_id, peer, hub_thread, at DESC)` that belongs to today's thread.
+#[nolog]
+pub(crate) fn last_at_sql() -> String {
+    format!(
+        "SELECT k.peer, k.name,
+                (SELECT i.at FROM ot.org_inbox i
+                  WHERE i.org_id = $1 AND i.peer = k.peer AND i.hub_thread = k.name AND {ROW_IN_TODAYS_THREAD}
+                  ORDER BY i.at DESC LIMIT 1)
+           FROM unnest($2::text[], $3::text[]) AS k(peer, name)"
+    )
+}
+
 #[logged]
 async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, name: Option<&str>, ctx: &ViewContext) -> Result<Vec<ThreadView>> {
     let persisted_net: Option<Value> = c
@@ -444,16 +457,11 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
     if out.is_empty() {
         return Ok(Vec::new());
     }
-    // the newest message of each thread (index org_inbox_hub_thread: threaded rows only)
-    for r in c
-        .query(
-            "SELECT peer, hub_thread, max(at) FROM ot.org_inbox
-              WHERE org_id = $1 AND hub_thread IS NOT NULL AND ($2::text IS NULL OR peer = $2) AND ($3::text IS NULL OR hub_thread = $3)
-              GROUP BY peer, hub_thread",
-            &[&org, &peer, &name],
-        )
-        .await?
-    {
+    // the newest message of each LISTED thread: one index lookup a thread (org_inbox_hub_thread_at, migration 0119),
+    // never a pass over the mailbox's history, and only mail of the thread that has the name today
+    // (`ROW_IN_TODAYS_THREAD`: a thread made again under an old name starts with no message)
+    let (peers, names): (Vec<String>, Vec<String>) = out.keys().cloned().unzip();
+    for r in c.query(&last_at_sql(), &[&org, &peers, &names]).await? {
         if let Some(v) = out.get_mut(&(r.get(0), r.get(1))) {
             v.last_at = r.get(2);
         }
