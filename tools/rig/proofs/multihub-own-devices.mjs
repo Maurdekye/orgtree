@@ -136,6 +136,8 @@ async function proof(rig, p, flags) {
   const everywhere = got => got.desk === 1 && got.steam === 1 && got.frame === 1
   /** What the desk writes goes through `want` alone and shows once on each device; rhea has it once. */
   const write = async (what, x, body, want, { files, chat = org, agent = true } = {}) => {
+    // a busy PC can break the connections; a hub that is away is owed a copy
+    for (const w of x.ways) await on(x.desk, w)
     await send(x, body, chat, files)
     const got = await state(x, body, chat)
     if (agent) { await wait(`rhea's turn with "${body}"`, 30000, () => wakes(body) || null); got.rhea = wakes(body) }
