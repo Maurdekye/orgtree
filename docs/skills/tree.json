@@ -4428,6 +4428,7 @@
     "app-display-input-and-startup",
     "app-default-org-settings",
     "app-remote-access",
+    "app-other-programs",
     "app-developer",
     "app-keyboard-shortcuts",
     "app-about",
@@ -5796,6 +5797,72 @@
      "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
      "component": "RemoteAccessSettings",
      "label": "org.name"
+    }
+   ]
+  },
+  {
+   "path": "orgtree-app/app-settings/app-other-programs",
+   "name": "orgtree-app-other-programs",
+   "level": 3,
+   "kind": "setting",
+   "registered": false,
+   "covers": [
+    "api:local-mcp"
+   ],
+   "purpose": "Other programs: letting Claude Code or another program on this computer control Orgtree over MCP; the switch, the key, the port and the limits.",
+   "must_cover": [
+    "turning it on and the key that is shown once",
+    "a new key and the port",
+    "what a program can do, and that agents do not get the connection"
+   ],
+   "sources": [
+    "apps/desktop/renderer/src/canvas/localmcp.tsx",
+    "apps/desktop/renderer/src/localmcp.ts",
+    "docs/rust-engine/local-mcp.md"
+   ],
+   "see_also": [
+    "app-remote-access",
+    "standalone-engine"
+   ],
+   "writer": "desk-parity-opus",
+   "status": "fixed",
+   "ui_labels": [
+    {
+     "file": "apps/desktop/renderer/src/canvas/localmcp.tsx",
+     "label": "Let other programs control Orgtree"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/localmcp.tsx",
+     "label": "Now"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/localmcp.tsx",
+     "label": "Key"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/localmcp.tsx",
+     "label": "Port"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/localmcp.tsx",
+     "label": "Claude Code"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/localmcp.tsx",
+     "label": "Set it up before?"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/localmcp.tsx",
+     "label": "Another program"
+    }
+   ],
+   "key_sources": [
+    {
+     "key": "api:local-mcp",
+     "file": "apps/desktop/renderer/src/localmcp.ts",
+     "needles": [
+      "/api/local-mcp"
+     ]
     }
    ]
   },

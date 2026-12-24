@@ -3141,3 +3141,11 @@ Mechanics: [context-inspect](context-inspect.md).
       `stream-json`); live `agent_thought_chunk` streaming plus cross-harness `convo::clip` marked
       `#[nolog]` (backported to 4.12.0) so thoughts, answers and tool outputs never enter verbose
       logs. Details: `docs/rust-engine/antigravity-acp.md`.
+114. **Other programs on this computer act as the user over MCP, behind a switch and a key** (USER 2026-12-24
+    m492d68e6aef6 "yes, put that in the next release"; terms by @coordinator-opus the same day). A desktop serves the
+    standalone engine's user MCP tools to local programs from a listener of its own (`local_mcp.rs`): 127.0.0.1 only,
+    port 7432, one route, off by default, one key kept as a hash. Requests with an `Origin` or a foreign `Host` are
+    refused. The engine-wide endpoint has every organization tool with an `org` argument, on both kinds of engine;
+    the older addresses keep working. The key makes no key and reaches neither the switch nor remote access. An
+    engine's own agents are never given it (me4481cbcee04): by the import, by `--strict-mcp-config`, and on Windows
+    by the calling process. Details: [local-mcp.md](local-mcp.md).

@@ -257,6 +257,40 @@ In such a window, what belongs to the hosting computer says so, as with any remo
 
 When the owner turns the switch off, the window says "(name) no longer shares this organization." When the hosting computer is off or asleep, the window says it is offline and reconnects by itself later. When the owner revoked your computer, ask for a new code: **Replace token** in Connection details takes it.
 
+## Let Claude Code control Orgtree
+
+Another program on your computer, such as Claude Code, can create organizations, hire agents and write to them
+as you. Orgtree's window doesn't have to be open, as long as Orgtree is running.
+
+1. In App settings > **Other programs**, turn on **Let other programs control Orgtree**.
+2. Copy the line for Claude Code and run it in a terminal. The key in it is shown only this once.
+3. Start a new Claude Code session and ask, for example, "Create an organization called Website and hire a lead".
+
+For another program, add an MCP server of type HTTP with the address shown, and send the key as
+`Authorization: Bearer <key>`.
+
+If your terminal doesn't know the command `claude`, because you only use the Claude app, add this to the file
+`.claude.json` in your user folder instead. If the file already has `mcpServers`, add only the `orgtree` part to it.
+
+```json
+{ "mcpServers": { "orgtree": { "type": "http", "url": "http://127.0.0.1:7432/orgtree/mcp",
+  "headers": { "Authorization": "Bearer <key>" } } } }
+```
+
+> [!WARNING]
+> Whoever has the key can do nearly everything you can, including hiring agents that run commands on your
+> computer. It can't make keys or turn remote access on.
+
+- **It's off until you turn it on,** and only programs on this computer can connect. Web pages are refused.
+- **New key...** replaces the key. The old one stops working at once. In Claude Code, first remove the old
+  connection with `claude mcp remove --scope user orgtree`.
+- **If the port is in use,** the page says so. Choose another port, then set the program up again.
+- **Your agents don't get this connection.** Orgtree doesn't offer it to them, and on Windows it refuses programs that
+  an agent started. Claude Code keeps the key in its own settings file, though, so an agent that may run commands
+  could read it there.
+
+A standalone engine has this without a switch: see [Connect through MCP or HTTP](standalone-engine.md#connect-through-mcp-or-http).
+
 ## Choose a hosting arrangement
 
 ### Developer teams

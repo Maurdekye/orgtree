@@ -468,8 +468,16 @@ other message are ignored. After 20 ignored messages the engine closes the socke
 If a viewer's org is deleted, every request answers 403 until the token is revoked.
 Version 1 token files still load (every token is `full`) and are rewritten as version 2.
 
-Use `POST /api/mcp` to manage client tokens and list or create organizations. Then connect to
-`POST /api/orgs/<slug>/mcp` to manage that organization. The transport is stateless
+`POST /api/mcp` is one connection for the whole engine: it lists and creates organizations, manages
+client tokens and, with the organization's slug as `org`, works in any of them. A client meant for one
+organization can connect to `POST /api/orgs/<slug>/mcp` instead, whose tools take no `org`. For Claude Code:
+
+```sh
+claude mcp add --transport http --scope user orgtree http://HOST:7430/api/mcp --header "Authorization: Bearer <token>"
+```
+
+The engine never offers its own agents an MCP server that leads back to it with one of its tokens, so this
+line is safe to run where its agents' Claude Code reads its settings. The transport is stateless
 Streamable HTTP; GET returns 405. Read its `tools/list` result for the supported
 tool cards. The initial set includes chart, user mail and inbox, docket,
 hire/retire, interrupt and question answers. Agent-only tools and unlisted

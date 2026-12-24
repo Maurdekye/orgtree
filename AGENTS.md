@@ -32,6 +32,11 @@ table is workspace scoping, not a security wall. Never describe it as isolation.
 owner chooses (Tailscale, private network, 127.0.0.1). See [remote-access-security](docs/rust-engine/remote-access-security.md).
 [decided: user 2026-11-14]
 
+Other programs on this computer (Claude Code) act as the user through a loopback listener of its own, off by default
+(`local_mcp.rs`). An agent must never get it: MCP servers offered to agents go through `providers::mcp::for_agents`,
+and every agent's Claude keeps `--strict-mcp-config`. See [local MCP](docs/rust-engine/local-mcp.md).
+[decided: user 2026-12-24]
+
 Hovering or focusing a mini node, agent or project, always shows its name on the
 floating plate above every card, also while desks are open (pinned or popped out;
 replaces 0a47651). Never hide or cover it. See [identity hover](docs/rust-engine/agent-identity-tooltip.md).
