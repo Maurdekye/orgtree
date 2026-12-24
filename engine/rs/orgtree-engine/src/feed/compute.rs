@@ -235,6 +235,13 @@ pub async fn audiences_held(client: &impl tokio_postgres::GenericClient, org_id:
     Ok(out)
 }
 
+/// The hub thread a stored mail lies in, from its `extra`: a holder's copy carries `hub_thread`, a project's job made
+/// from outside mail `org_inbox.hub_thread`. None for the main conversation and for mail that is not hub mail.
+#[nolog]
+pub fn mail_thread(extra: &Value) -> Option<&str> {
+    extra["hub_thread"].as_str().or_else(|| extra["org_inbox"]["hub_thread"].as_str()).filter(|t| crate::domain::hub_threads::valid_name(t))
+}
+
 pub fn mail_entry(m: &Value) -> Value {
     let mut o = serde_json::Map::new();
     if m["recipient_kind"]=="user" && crate::domain::mail_attention::qualifies(m) {o.insert("mailbox_attention".into(),json!(true));}
@@ -244,6 +251,11 @@ pub fn mail_entry(m: &Value) -> Value {
     // a holder's copy of org mailbox mail: the org row it came from (docket mail-link-context-menus-open-in-recipient-s-inbo)
     if let Some(row) = m["extra"]["org_inbox_source"].as_str().or(m["extra"]["org_inbox"]["uid"].as_str()) {
         o.insert("org_row".into(), json!(row));
+    }
+    // the hub thread outside mail lies in (a holder's copy by `extra.hub_thread`, a project's job by
+    // `extra.org_inbox`): every reader links the thread from it (docket threads-a-link-to-the-thread-on-threaded-message)
+    if let Some(thread) = mail_thread(&m["extra"]) {
+        o.insert("thread".into(), json!(thread));
     }
     // which computer the user's mail came through (`caller`); a row without one reads as before
     if let Some(via) = m.get("via").filter(|v| !v.is_null()) {
@@ -658,6 +670,24 @@ mod delivered_tests {
 #[cfg(test)]
 mod via_tests {
     use super::*;
+
+    /// Outside mail in a hub thread names the thread on its row, so a transcript can link it (docket
+    /// threads-a-link-to-the-thread-on-threaded-message): a copy by `extra.hub_thread`, a job by `extra.org_inbox`.
+    /// Mail of the main conversation, other mail and a name no thread can have say nothing.
+    #[test]
+    fn a_mail_row_names_the_hub_thread_it_lies_in() {
+        let base = json!({ "uid": "m1", "sender": "@net:bob.1", "kind": "message", "body": "hi", "created_at": "2026-12-24T10:00:00+00:00" });
+        let mut copy = base.clone();
+        copy["extra"] = json!({ "org_inbox_source": "x-row", "hub_thread": "auth-fix" });
+        assert_eq!(mail_entry(&copy)["thread"], "auth-fix");
+        let mut job = base.clone();
+        job["extra"] = json!({ "org_inbox": { "uid": "x-job-row", "peer": "@net:bob.1", "hub_thread": "billing" } });
+        assert_eq!(mail_entry(&job)["thread"], "billing");
+        assert!(mail_entry(&base).get("thread").is_none(), "the main conversation names no thread");
+        let mut bad = base.clone();
+        bad["extra"] = json!({ "hub_thread": "not a/name" });
+        assert!(mail_entry(&bad).get("thread").is_none(), "a name no thread can have is not a thread");
+    }
 
     /// A holder's copy of inbound org mail names the org mailbox row it came from, so its menu can offer "View in org
     /// inbox" at that row (docket mail-link-context-menus-open-in-recipient-s-inbo): an agent's copy by

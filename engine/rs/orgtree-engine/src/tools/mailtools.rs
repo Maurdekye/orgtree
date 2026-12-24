@@ -66,12 +66,23 @@ pub(super) struct Letter {
     pub(super) thread: Option<String>,
 }
 
+/// The sent card's `mail`: where the message is (its id and box) and, for mail in a hub thread, the thread, so the
+/// transcript links both (docket threads-a-link-to-the-thread-on-threaded-message). Mail in no thread has no such key.
+#[nolog]
+pub(super) fn mail_card(d: &Delivered) -> Value {
+    let mut card = json!({ "id": d.uid, "to": d.box_name, "transfer_ids": d.transfer_ids });
+    if let Some(thread) = &d.thread { card["thread"] = json!(thread); }
+    card
+}
+
 /// One recipient's delivery.
 pub(super) struct Delivered {
     pub(super) transfer_ids: Vec<String>,
     pub(super) text: String,
     pub(super) uid: String,
     pub(super) box_name: String,
+    /// The hub thread mail to a `@net:` contact went out in (None: the main conversation, and all other mail).
+    pub(super) thread: Option<String>,
     /// The domain's delivery note, unadorned (a batch reports it once).
     pub(super) delivery: String,
 }
@@ -236,7 +247,7 @@ async fn message_impl(engine:&Arc<Engine>,caller:&Caller,args:&Value,force_notic
         }
         let direct_reply=if !broadcast && letter.replies.is_empty() {arg_str(args,"reply_to")}else{None};
         let d = crate::util::boxed(|| send_one(engine, &letter, &to, !broadcast, direct_reply)).await?;
-        return Ok(Done { text: d.text, card: Some(json!({ "mail": { "id": d.uid, "to": d.box_name, "transfer_ids": d.transfer_ids } })), blocks: vec![] });
+        return Ok(Done { text: d.text, card: Some(json!({ "mail": mail_card(&d) })), blocks: vec![] });
     }
     if let Some(r) = arg_str(args, "reply_to").filter(|_| letter.replies.is_empty()) {
         letter.reply = Some(crate::util::boxed(|| mail::agent_reply_quote(engine, letter.me.org_id, letter.me.id, &letter.me.name, r)).await?);
@@ -248,7 +259,7 @@ async fn message_impl(engine:&Arc<Engine>,caller:&Caller,args:&Value,force_notic
         match crate::util::boxed(|| send_one(engine, &letter, to, false, None)).await {
             Ok(d) => {
                 lines.push(format!("- {to}: {}", d.text));
-                mails.push(json!({ "id": d.uid, "to": d.box_name, "transfer_ids": d.transfer_ids }));
+                mails.push(mail_card(&d));
             }
             Err(e) => match e.downcast_ref::<crate::domain::UserError>() {
                 Some(why) => lines.push(format!("- {to}: refused: {why}")),
@@ -848,7 +859,9 @@ pub(super) async fn send_one(engine: &Arc<Engine>, letter: &Letter, to: &str, si
     if !sent.transfer_ids.is_empty() {
         text.push_str(&format!(" Transfer IDs: {}. Use orgtree_transfers action=get id=<id> for progress or action=list for all your transfers.", sent.transfer_ids.join(", ")));
     }
-    Ok(Delivered { transfer_ids: sent.transfer_ids, text, uid: sent.uid, box_name, delivery })
+    // the hub thread it went out in, as its org mailbox row keeps it: the sent card links it
+    let thread = if sent.to.starts_with("@net:") { crate::domain::hub_threads::thread_of_sent(engine, letter.me.org_id, &sent.uid).await? } else { None };
+    Ok(Delivered { transfer_ids: sent.transfer_ids, text, uid: sent.uid, box_name, delivery, thread })
 }
 
 #[logged]
@@ -1380,6 +1393,16 @@ pub(super) fn main_only_arg(args: &Value) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A message sent into a hub thread names the thread on its card, so the transcript links it; any other message's
+    /// card is as before.
+    #[test]
+    fn a_sent_card_names_the_hub_thread_the_message_went_out_in() {
+        let sent = |thread: Option<&str>| Delivered { transfer_ids: vec![], text: String::new(), uid: "x1".into(), box_name: "@net:bob.1".into(),
+            delivery: String::new(), thread: thread.map(str::to_string) };
+        assert_eq!(mail_card(&sent(Some("auth-fix"))), json!({ "id": "x1", "to": "@net:bob.1", "transfer_ids": [], "thread": "auth-fix" }));
+        assert_eq!(mail_card(&sent(None)), json!({ "id": "x1", "to": "@net:bob.1", "transfer_ids": [] }));
+    }
 
     #[test]
     fn a_named_thread_shows_typing_for_one_recipient_only() {

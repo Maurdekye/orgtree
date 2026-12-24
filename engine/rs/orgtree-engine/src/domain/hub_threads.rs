@@ -1439,6 +1439,15 @@ impl SendPlan {
     }
 }
 
+/// The hub thread a queued outside message went out in, as its org mailbox row keeps it (`ot.org_inbox.hub_thread`).
+/// None for the main conversation.
+#[logged]
+pub(crate) async fn thread_of_sent(engine: &Engine, org_id: i64, uid: &str) -> Result<Option<String>> {
+    let client = engine.db.get().await?;
+    let row = client.query_opt("SELECT hub_thread FROM ot.org_inbox WHERE org_id = $1 AND uid = $2 AND dir = 'out'", &[&org_id, &uid]).await?;
+    Ok(row.and_then(|r| r.get::<_, Option<String>>(0)).filter(|t| valid_name(t)))
+}
+
 /// The thread an outside send is in (contract section 4, "Out"): the one the message names, or the one of the
 /// mail it answers. A reply stays in its thread: naming another one than the answered mail's is refused. None:
 /// the main conversation. `to` is the bare recipient (`net:<address>` or `org:<slug>`).
