@@ -114,6 +114,9 @@ pub struct ThreadView {
     pub created_by: Option<String>,
     pub state_by: Option<String>,
     pub state_at: Option<DateTime<Utc>>,
+    /// when its newest message came or went, as the org mailbox holds it (None: no message yet). The mention list
+    /// orders threads by it (docket threads-a-link-to-the-thread-on-threaded-message: "most recent first")
+    pub last_at: Option<DateTime<Utc>>,
     /// Mail hub 2.8.0+ (`thread_pictures`): active square PNG picture metadata (None when unset or removed)
     pub picture: Option<crate::profile_pictures::wire::PictureMeta>,
 }
@@ -131,6 +134,7 @@ pub fn view_json(t: &ThreadView) -> Value {
         "listening": t.listening, "active_now": t.active_now,
         "peer_active_now": t.peer_active_now, "peer_active_at": t.peer_active_at.map(crate::util::iso),
         "state_by": t.state_by,
+        "last_at": t.last_at.map(crate::util::iso),
         "picture": t.picture,
     })
 }
@@ -303,7 +307,7 @@ pub async fn get(c: &(impl GenericClient + Sync), org: i64, peer: &str, name: &s
 fn blank(peer: &str, name: &str, known: bool) -> ThreadView {
     ThreadView {
         peer: peer.to_string(), name: name.to_string(), open: false, hubs: Vec::new(), known, binder: None, binders: Vec::new(), weak: Vec::new(),
-        listening: false, active_now: false, peer_active_now: false, peer_active_at: None, created_by: None, state_by: None, state_at: None,
+        listening: false, active_now: false, peer_active_now: false, peer_active_at: None, created_by: None, state_by: None, state_at: None, last_at: None,
         picture: None,
     }
 }
@@ -439,6 +443,20 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
     }
     if out.is_empty() {
         return Ok(Vec::new());
+    }
+    // the newest message of each thread (index org_inbox_hub_thread: threaded rows only)
+    for r in c
+        .query(
+            "SELECT peer, hub_thread, max(at) FROM ot.org_inbox
+              WHERE org_id = $1 AND hub_thread IS NOT NULL AND ($2::text IS NULL OR peer = $2) AND ($3::text IS NULL OR hub_thread = $3)
+              GROUP BY peer, hub_thread",
+            &[&org, &peer, &name],
+        )
+        .await?
+    {
+        if let Some(v) = out.get_mut(&(r.get(0), r.get(1))) {
+            v.last_at = r.get(2);
+        }
     }
     let raw: Value = c.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org]).await?.get(0);
     // (unset is OFF, the product's default, as the two other readers below take it; review 2026-12-04, OT-8.

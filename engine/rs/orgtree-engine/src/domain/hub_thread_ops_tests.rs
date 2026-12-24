@@ -1851,6 +1851,9 @@ async fn with_several_holders_allowed_a_grant_adds_a_binder_and_each_gets_the_ma
         assert_eq!(v.binders.iter().map(|l| l.node.as_str()).collect::<Vec<_>>(), vec!["scout", "leaf"]);
         assert_eq!(v.binder.as_ref().map(|l| l.node.as_str()), Some("scout"), "`binder` stays the first, for older readers");
         assert_eq!(hub_threads::view_json(&v)["binders"].as_array().map(|a| a.len()), Some(2));
+        // the view says when the thread's newest message came, for lists that order threads by recency
+        assert!(v.last_at.is_some(), "mail arrived in the thread");
+        assert!(hub_threads::view_json(&v)["last_at"].is_string());
         // a revoke that names no node is refused when there are several
         let e = w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "pair"})).await.unwrap_err();
         assert!(said(&e).contains("several binders"), "{}", said(&e));
