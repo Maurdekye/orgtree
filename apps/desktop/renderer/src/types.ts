@@ -337,6 +337,8 @@ export interface HubThread {
   peer_active_at?: string | null
   /** which side closed or reopened it last */
   state_by?: string | null
+  /** when its newest message came or went (RFC 3339); absent with no message yet and from an older engine */
+  last_at?: string | null
   /** verified thread picture metadata (Mail hub 2.8.0+ `thread_pictures`); null/absent when unset or removed */
   picture?: HubThreadPictureMeta | null
 }

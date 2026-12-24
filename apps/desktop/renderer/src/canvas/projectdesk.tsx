@@ -402,6 +402,8 @@ function ProjectComposer({ node, slug, tree, map, toast, members, recipients, ba
     candidates: mentionCandidates,
     disabled: !can,
     org: slug,
+    // the threads this project handles lead the @thread: and # lists
+    writingTo: node.id,
   })
   onRegisterMention?.(can ? mentions.captureMention : null, mentions.noteRightClickDown)
   useObjectComposer(textareaRef, { key: messageDraftKey, mention: mentions.captureMention, down: mentions.noteRightClickDown,

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ReactNode, RefObject } from 'react'
-import type { TreeNode, TreePayload, UserMentionInfo } from '../types'
-import { getNetRecent, markMentionSeen, req } from '../api'
+import type { HubThread, TreeNode, TreePayload, UserMentionInfo } from '../types'
+import { getNetRecent, getOrgThreads, markMentionSeen, req } from '../api'
 import { TierChip } from './identity'
 import { stripMarkdownCode } from './shared'
 import { useContextMenu, copyToClipboard } from './contextmenu'
@@ -17,7 +17,8 @@ import type { SearchKind } from './mentionsearch'
 import { RefMark } from './refmarks'
 import type { MentionRow } from '../api'
 import { NetMark, NetName, isCurrentOrgAddress, ensureNetPicture, netRosterEntries, hubAddressTitle, netChipClass, netChipLabel, netMention, orgNetAddress, splitScheme, useNetMentionState } from './netmentions'
-import { touchHubThreads } from './hubthreads'
+import { hubThreadsOf, subscribeHubThreads, threadAddress, threadBinders, threadKey, threadPeer, threadRef, touchHubThreads, validThreadName } from './hubthreads'
+import { ThreadPictureMark } from './threadpictures'
 import { hubFeedsOf, matchFeedHashQuery, subscribeHubFeeds, touchHubFeeds } from './feedrefs'
 import { useFeedSearch } from './feedsearch'
 import { FeedHex, feedInitials } from './feedmarks'
@@ -25,7 +26,7 @@ import { FeedHex, feedInitials } from './feedmarks'
 export interface MentionCandidate {
   id: string
   tier: string
-  kind: 'agent' | 'project' | 'ticket' | 'presentation' | 'app' | 'panel' | 'net' | 'org' | 'feed'
+  kind: 'agent' | 'project' | 'ticket' | 'presentation' | 'app' | 'panel' | 'net' | 'org' | 'feed' | 'thread'
   /** a ticket's, presentation's, app's or panel's org: completing it inserts its reference */
   org?: string
   /** the name shown and matched as well as the id: a ticket's or
@@ -35,6 +36,11 @@ export interface MentionCandidate {
   at?: number
   /** a feed only (its `id` is its full mention): its slug, its hub's name and its hexagon's initials */
   feed?: { slug: string; hub: string; initials: string }
+  /** a hub thread only (its `id` is its full mention): its contact (`@net:<address>`), its name, the contact's
+   *  display name where a roster has one, and whether it is open */
+  thread?: { peer: string; name: string; contact: string | null; open: boolean }
+  /** its group under `@thread:` and `#`, the lower first; within a group the usual order holds. Unset elsewhere. */
+  rank?: number
 }
 
 /** What completing a candidate inserts: `@<name>` for an agent or project,
@@ -48,6 +54,8 @@ export function mentionText(c: MentionCandidate): string {
   if (c.kind === 'net' || c.kind === 'org') return `@${c.kind}:${c.id}`
   // a feed's id is its full mention, `@feed:<hub part>/<slug>` (K18): what is sent is always that form
   if (c.kind === 'feed') return c.id
+  // a hub thread's too: `@thread:<org>/<contact address>/<name>`
+  if (c.kind === 'thread') return c.id
   return `@${c.id}`
 }
 
@@ -75,6 +83,9 @@ export const MENTION_PREFIXES: Readonly<Record<string, { kind: MentionCandidate[
   // Mail hub feeds (4.14.0; design 5.5 "The @feed: filter"): the org's own feeds from the window's record, then the
   // other feeds on its hubs from the engine's feed search (feedsearch.ts); `#` opens the same list
   feed: { kind: 'feed' },
+  // hub threads (USER 2026-12-24 mc4cfd45757d5): the org's threads from the window's record and the engine's whole
+  // list, the ones with whoever is written to first; `#` lists them together with the feeds (`threadCandidates`)
+  thread: { kind: 'thread' },
 }
 /** each kind's own reference, as a transcript names it (extractMentionRecency) */
 const OWN_TOKEN: Partial<Record<MentionCandidate['kind'], string>> = { ticket: 'item', presentation: 'doc', app: 'app', panel: 'panel', net: 'net', org: 'org' }
@@ -100,12 +111,13 @@ function netCandidates(mentioned: ReadonlyMap<string, number>, mail: ReadonlyMap
 /** The feeds the list offers in `org`: the org's own (its record, newest activity first: the newest post, else the
  *  last inspection, else when it was first used), then `found`, the engine's search, less the ones already offered.
  *  A feed's entry is named by its display name, else `#slug`; it is matched by that and by its mention. */
-function feedCandidates(org: string, found: readonly { hub: string; slug: string; ref: string; name?: string | null }[]): MentionCandidate[] {
+function feedCandidates(org: string, found: readonly { hub: string; slug: string; ref: string; name?: string | null }[], hash = false): MentionCandidate[] {
   const known = hubFeedsOf(org)
   const hubName = (id: string) => { const h = known?.hubs.find(x => x.id === id); return (h?.name || '').trim() || h?.address || id }
   const entry = (f: { hub: string; slug: string; ref: string; name?: string | null }, at: number): MentionCandidate => ({
     id: f.ref, kind: 'feed', tier: 'feed', at, title: (f.name ?? '').trim() || `#${f.slug}`,
     feed: { slug: f.slug, hub: hubName(f.hub), initials: feedInitials(f.name, f.slug) },
+    ...(hash ? { rank: at ? HASH_OWN_FEED_RANK : HASH_FOUND_FEED_RANK } : {}),
   })
   const time = (s?: string | null) => (s ? Date.parse(s) || 0 : 0)
   const out = (known?.feeds ?? []).filter(f => !f.gone && f.ref)
@@ -113,6 +125,48 @@ function feedCandidates(org: string, found: readonly { hub: string; slug: string
   const seen = new Set(out.map(c => c.id))
   for (const f of found) if (f.ref && !seen.has(f.ref)) { seen.add(f.ref); out.push(entry(f, 0)) }
   return out
+}
+
+/** THE THREADS THE LIST OFFERS in `org` (USER 2026-12-24 mc4cfd45757d5 "populate threads with the current contact
+ *  first, in mention order, then other threads"). An entry's id is its full mention; it is matched by the thread's
+ *  name and by its contact's name and address. `writingTo` is who the message goes to: a hub contact
+ *  (`@net:<address>`: the threads with that contact are "its"), or an agent or project (the threads it handles, as
+ *  binder or over a weak link). `grouped` (under `@thread:` and `#`) sets the groups: its open threads, its closed
+ *  ones, the other open ones, the other closed ones; without it (a plain `@`) a thread is one entry among all kinds.
+ *  Inside a group the list's own order holds: the newest message first (`last_at`), then by name. */
+export function threadCandidates(org: string, threads: readonly HubThread[], writingTo: string | null | undefined, grouped: boolean): MentionCandidate[] {
+  const names = new Map(netRosterEntries().map(e => [e.slug, e.name]))
+  const contact = writingTo && /^@?net:/i.test(writingTo.trim()) ? threadAddress(writingTo) : ''
+  const node = writingTo && !contact ? writingTo.trim().replace(/^@/, '') : ''
+  const out: MentionCandidate[] = [], seen = new Set<string>()
+  for (const t of threads) {
+    const ref = threadRef(org, t.peer, t.name)
+    const key = threadKey(t.peer, t.name)
+    if (!ref || !validThreadName(t.name) || seen.has(key)) continue
+    seen.add(key)
+    const address = threadAddress(t.peer)
+    const name = names.get(address) ?? null
+    const own = contact ? address === contact
+      : node ? threadBinders(t).some(b => b.name === node) || (t.weak ?? []).some(w => w.name === node) : false
+    out.push({
+      id: `@thread:${org}/${address}/${t.name}`, kind: 'thread', tier: 'thread', org,
+      // matched by all three: the thread's name, the contact's name and (in the id) the contact's address
+      title: name ? `${t.name} ${name}` : t.name,
+      at: t.last_at ? Date.parse(t.last_at) || 0 : 0,
+      thread: { peer: threadPeer(t.peer), name: t.name, contact: name, open: t.open !== false },
+      ...(grouped ? { rank: (own ? 0 : 2) + (t.open !== false ? 0 : 1) } : {}),
+    })
+  }
+  return out
+}
+/** under `#` the feeds stand in the threads' groups: the org's own with the other open threads, the hubs' last */
+const HASH_OWN_FEED_RANK = 2, HASH_FOUND_FEED_RANK = 4
+
+/** Re-render when what the window knows of its org's threads changes. */
+function useHubThreadsTick(): number {
+  const [tick, setTick] = useState(0)
+  useEffect(() => subscribeHubThreads(() => setTick(n => n + 1)), [])
+  return tick
 }
 
 /** Re-render when what the window knows of its org's feeds changes. */
@@ -213,6 +267,8 @@ export interface MentionQueryMatch {
   end: number
   /** the kind a prefix (`@doc:`) narrowed the list to */
   kind?: MentionCandidate['kind']
+  /** opened by `#`: feeds and threads together (USER 2026-12-24 "make # be a feed and thread mention prefix") */
+  hash?: boolean
 }
 
 /** Match an active `@<prefix>` token immediately before `caret`, or a kind
@@ -308,7 +364,7 @@ export function filterMentionCandidates(
 ): MentionCandidate[] {
   const words = query.toLowerCase().split(/[-_./\s]+/).filter(Boolean)
   const inTranscript: Array<{ c: MentionCandidate; seq: number }> = []
-  const rest: Array<{ c: MentionCandidate; at: number; name: string }> = []
+  const rest: Array<{ c: MentionCandidate; at: number; name: string; rank: number }> = []
   for (const c of candidates) {
     const id = c.id.toLowerCase()
     const name = (c.title ?? c.id).toLowerCase()
@@ -317,10 +373,11 @@ export function filterMentionCandidates(
     const own = OWN_TOKEN[c.kind]
     const seq = recency?.get(own ? `${own}:${(c.org ?? '').toLowerCase()}/${id}` : id)
     if (seq !== undefined) inTranscript.push({ c, seq })
-    else rest.push({ c, name, at: Math.max(c.at ?? 0, own ? 0 : mentioned?.get(id) ?? 0) })
+    else rest.push({ c, name, rank: c.rank ?? 0, at: Math.max(c.at ?? 0, own ? 0 : mentioned?.get(id) ?? 0) })
   }
   inTranscript.sort((a, b) => b.seq - a.seq)
-  rest.sort((a, b) => b.at - a.at || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  // a group (`rank`, under `@thread:` and `#` only) comes before recency; every other entry is in group 0
+  rest.sort((a, b) => a.rank - b.rank || b.at - a.at || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
     || (a.c.kind < b.c.kind ? -1 : a.c.kind > b.c.kind ? 1 : 0) || (a.c.id < b.c.id ? -1 : a.c.id > b.c.id ? 1 : 0))
   return [...inTranscript.map(x => x.c), ...rest.map(x => x.c)]
 }
@@ -353,6 +410,7 @@ export function useAgentMentions({
   disabled,
   transcriptTexts,
   org,
+  writingTo,
 }: {
   value: string
   onChange?: (next: string) => void
@@ -361,6 +419,9 @@ export function useAgentMentions({
   candidates: MentionCandidate[]
   disabled?: boolean
   transcriptTexts?: () => Iterable<string>
+  /** who the message goes to: an agent or project by name, or a hub contact (`@net:<address>`). Its threads lead
+   *  the lists `@thread:` and `#` open (`threadCandidates`). */
+  writingTo?: string | null
   /** the org whose docket tickets (USER 2026-10-22 18:16:44Z), presentations
    *  (USER 2026-10-27 mb21c096e5dc4), apps and panels (m042c82fb0228) the
    *  list also offers; omitted, it offers agents and projects only */
@@ -493,14 +554,14 @@ export function useAgentMentions({
     setCaret(next)
   }, [value, inputRef])
 
-  // `#` opens the feed list exactly as `@feed:` does (design 5.5; feedrefs.ts `matchFeedHashQuery`)
+  // `#` opens where `@feed:` does (design 5.5; feedrefs.ts `matchFeedHashQuery`) and lists feeds and threads together
   const activeQuery = useMemo<MentionQueryMatch | null>(() => {
     const at = matchMentionQuery(value, caret)
     if (at) return at
     const hash = org ? matchFeedHashQuery(value, caret) : null
-    return hash ? { ...hash, kind: 'feed' } : null
+    return hash ? { ...hash, kind: 'feed', hash: true } : null
   }, [value, caret, org])
-  const queryKey = activeQuery ? `${activeQuery.start}:${activeQuery.kind ?? ''}:${activeQuery.query}` : null
+  const queryKey = activeQuery ? `${activeQuery.start}:${activeQuery.kind ?? ''}${activeQuery.hash ? '#' : ''}:${activeQuery.query}` : null
   const canShow = !disabled && activeQuery !== null && dismissedKey !== queryKey
 
   if (!canShow) {
@@ -527,10 +588,22 @@ export function useAgentMentions({
   const searchText = canShow && activeQuery && org ? activeQuery.query : null
   const found = useMentionSearch(org, searchKinds, searchText)
   const netTick = useNetMentionState()
-  const outsidePrefix = prefix === 'net' || prefix === 'org' || prefix === 'feed'
+  const outsidePrefix = prefix === 'net' || prefix === 'org' || prefix === 'feed' || prefix === 'thread'
   // the feeds on the org's hubs beyond its own, asked only while `@feed:` or `#` is being completed
   const feedsFound = useFeedSearch(org, canShow && prefix === 'feed' && activeQuery ? activeQuery.query : null)
   const feedsTick = useHubFeedsTick()
+  const hashOpen = activeQuery?.hash === true
+  const threadsTick = useHubThreadsTick()
+  // the org's whole thread list (closed threads nobody is linked to are not in the window's record), read when
+  // `@thread:` or `#` opens the list; until it answers, and when it fails, the window's record is what is offered
+  const threadsWanted = canShow && !!org && (prefix === 'thread' || hashOpen)
+  const [allThreads, setAllThreads] = useState<{ org: string; list: readonly HubThread[] } | null>(null)
+  useEffect(() => {
+    if (!threadsWanted || !org) return
+    let alive = true
+    getOrgThreads(org).then(r => { if (alive) setAllThreads({ org, list: r.threads }) }, () => { /* keep what is known */ })
+    return () => { alive = false }
+  }, [threadsWanted, org, activeQuery?.start, threadsTick])
   // the newest mail sent to or received from each @net: address, read when the list opens
   const [mail, setMail] = useState<ReadonlyMap<string, number>>(new Map())
   useEffect(() => {
@@ -544,12 +617,16 @@ export function useAgentMentions({
     const outside = canShow && (!prefix || outsidePrefix) ? netCandidates(found.outside, mail).filter(c => !prefix || c.kind === prefix) : []
     const local = prefix ? candidates.filter(c => c.kind === prefix) : candidates
     // the org's own feeds with every plain @ and under @feed: / #, newest first; the hubs' others only under those
-    const feeds = canShow && org && (!prefix || prefix === 'feed') ? feedCandidates(org, prefix === 'feed' ? feedsFound : []) : []
-    const all = outside.length || feeds.length ? [...local, ...outside, ...feeds] : local
+    const feeds = canShow && org && (!prefix || prefix === 'feed') ? feedCandidates(org, prefix === 'feed' ? feedsFound : [], hashOpen) : []
+    // the org's threads with every plain @ (the window's record), and all of them, grouped, under @thread: and #
+    const grouped = prefix === 'thread' || hashOpen
+    const threads = canShow && org && (!prefix || grouped)
+      ? threadCandidates(org, [...(hubThreadsOf(org)?.list ?? []), ...(grouped && allThreads?.org === org ? allThreads.list : [])], writingTo, grouped) : []
+    const all = outside.length || feeds.length || threads.length ? [...local, ...outside, ...threads, ...feeds] : local
     // under @net: / @org: the engine's rows were asked for their times only
     return found.rows.length && org && !outsidePrefix ? [...all, ...found.rows.map(r => rowCandidate(r, org))] : all
     // eslint-disable-next-line react-hooks/exhaustive-deps -- netTick: the rosters changed; feedsTick: the org's feeds
-  }, [candidates, found.rows, found.outside, mail, prefix, outsidePrefix, org, canShow, netTick, feedsFound, feedsTick])
+  }, [candidates, found.rows, found.outside, mail, prefix, outsidePrefix, org, canShow, netTick, feedsFound, feedsTick, hashOpen, threadsTick, allThreads, writingTo])
   useEffect(() => {
     if (dismissedKey && dismissedKey !== queryKey) setDismissedKey(null)
   }, [queryKey, dismissedKey])
@@ -773,7 +850,7 @@ export function useAgentMentions({
           ref={menuRef}
           className={'agent-mentions' + (rect?.below ? ' below' : '')}
           role="listbox"
-          aria-label="Mentions: agents, projects, tickets, presentations, apps, panels and feeds"
+          aria-label="Mentions: agents, projects, tickets, presentations, apps, panels, threads and feeds"
           onScroll={e => {
             const el = e.currentTarget
             if (programmaticScrollTopRef.current !== null && Math.abs(el.scrollTop - programmaticScrollTopRef.current) <= 1) {
@@ -806,7 +883,8 @@ export function useAgentMentions({
                 + (idx === clampedIndex ? ' active on' : '')}
               // a ticket hovers with the one ticket identity every ticket link shows, a presentation with its own;
               // an app or panel with the reference it inserts
-              {...(c.kind === 'feed' ? { title: `${c.id} · ${c.feed?.hub ?? ''}`, 'aria-label': `feed ${c.title || c.id}` }
+              {...(c.kind === 'thread' ? { title: c.id, 'aria-label': `thread ${c.thread?.name ?? c.id} with ${c.thread?.contact ?? c.thread?.peer ?? ''}` }
+                : c.kind === 'feed' ? { title: `${c.id} · ${c.feed?.hub ?? ''}`, 'aria-label': `feed ${c.title || c.id}` }
                 : c.kind === 'ticket' ? { ...objectTooltipProps('ticket', c.id, c.org), 'aria-label': `ticket ${c.title || c.id}` }
                 : c.kind === 'presentation' ? { ...objectTooltipProps('document', c.id, c.org), 'aria-label': `presentation ${c.title || c.id}` }
                   : c.kind === 'app' || c.kind === 'panel' || c.kind === 'net' || c.kind === 'org' ? { title: mentionText(c), 'aria-label': `${c.kind} ${c.title || c.id}` } : {})}
@@ -816,7 +894,9 @@ export function useAgentMentions({
                 complete(c)
               }}
             >
-              {c.kind === 'feed'
+              {c.kind === 'thread' && c.org && c.thread
+                ? <span className="mention-thread-mark" aria-hidden="true"><ThreadPictureMark org={c.org} peer={c.thread.peer} name={c.thread.name} /></span>
+                : c.kind === 'feed'
                 ? <span className="mention-feed-mark" aria-hidden="true"><FeedHex initials={c.feed?.initials ?? ''} /></span>
                 : c.kind === 'ticket'
                 ? <span className="mention-ticket-mark" aria-hidden="true"><DocketIcon fontSize="inherit" /></span>
@@ -829,7 +909,11 @@ export function useAgentMentions({
                     : <TierChip tier={c.kind === 'project' ? 'project' : c.tier} agentName={c.kind === 'project' ? c.id : undefined} />}
               {/* a ticket (by its full title, USER 2026-10-27 m3eb804e5023a), presentation, app or panel is shown by
                   its name; completing it inserts its slug's reference */}
-              <span className="agent-mention-name">{c.kind === 'agent' || c.kind === 'project' ? '@' + c.id : c.title || c.id}</span>
+              {/* a thread by its name, then whose it is, and that it is closed (a closed thread can still be named) */}
+              {c.kind === 'thread' && c.thread
+                ? <span className="agent-mention-name"><span className="mention-thread-name">{c.thread.name}</span>
+                  <span className="mention-thread-contact">{c.thread.contact ?? c.thread.peer}{c.thread.open ? '' : ' · closed'}</span></span>
+                : <span className="agent-mention-name">{c.kind === 'agent' || c.kind === 'project' ? '@' + c.id : c.title || c.id}</span>}
             </button>
           ))}
         </div>,

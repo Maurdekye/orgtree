@@ -3857,6 +3857,8 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     disabled: !canMail,
     transcriptTexts,
     org: slug,
+    // the threads this agent handles lead the @thread: and # lists
+    writingTo: node.id,
   })
   const mentionScope = useDeskMentionScope(canMail ? mentions.captureMention : null, mentions.noteRightClickDown)
   useSelectionComposer(taRef, { key:draftKey, disabled:!canMail, stage: selection => {
