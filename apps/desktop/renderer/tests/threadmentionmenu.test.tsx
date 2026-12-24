@@ -48,6 +48,8 @@ const CLOSED = [
 ]
 const ON_HUBS = [{ hub: 'h1', hub_id: HUB_A, slug: 'builds', ref: '@feed:96f6f426/builds', name: 'Build bot', picture: null }]
 
+/** while on, the hubs' feed search never answers a typed query */
+const slowSearch = { on: false }
 /** what the engine's whole thread list answers; a test may replace it */
 const listed = { now: [...FED, ...CLOSED] as HubThread[] }
 
@@ -66,7 +68,11 @@ function engine(t: TestContext) {
   globalThis.fetch = (async (raw: RequestInfo | URL) => {
     const url = new URL(String(raw), 'http://local')
     if (url.pathname === '/api/orgs/acme/org_inbox/threads') return json({ threads: listed.now })
-    if (url.pathname === '/api/orgs/acme/org_inbox/feeds/search') return json({ items: ON_HUBS, next: null })
+    if (url.pathname === '/api/orgs/acme/org_inbox/feeds/search') {
+      // a search that has not answered yet: the list then still holds what the keystroke before found
+      if (slowSearch.on && url.searchParams.get('q')) return new Promise<Response>(() => {})
+      return json({ items: ON_HUBS, next: null })
+    }
     if (url.pathname.endsWith('/net/recent')) return json({ recent: {}, orgs: {} })
     if (url.pathname.endsWith('/mention-candidates')) return json({ items: [], next_cursor: null })
     return json({})
@@ -226,4 +232,22 @@ test('§7 # with digits only offers no thread, and separators alone match nothin
   }
   await typeInto(box, 'see #')
   assert.ok(rows().length > 0, 'positive control: a bare # lists')
+  // typed one key at a time, as a person does (second look, @agy-stall-neon mb3251d2cdd6f): the list is open on `#`
+  // when the digit arrives, and must drop its threads on that very keystroke
+  slowSearch.on = true
+  t.after(() => { slowSearch.on = false })
+  await typeInto(box, 'See #')
+  assert.ok(ranked().includes('1-fix'), 'positive control: the numbered thread is offered under a bare #')
+  await typeInto(box, 'See #1')
+  assert.equal(rows().length, 0, 'the digit closes the list: no thread stays from the keystroke before')
+  await press(box, 'Enter')
+  assert.equal(box.value, 'See #1', 'Enter rewrites nothing')
+  await typeInto(box, 'See #1a')
+  assert.deepEqual(ranked(), [], 'a word that only begins with a digit is asked for, and names no thread here')
+  await typeInto(box, 'See #1-f')
+  assert.deepEqual(ranked(), ['1-fix'], 'once a letter follows, the thread is found again')
+  await typeInto(box, 'See #1')
+  assert.equal(rows().length, 0)
+  await typeInto(box, 'See #')
+  assert.ok(ranked().includes('1-fix') && ranked().includes('billing'), 'back at a bare # the threads are all there again')
 })
