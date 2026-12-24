@@ -22,13 +22,25 @@ struct Hub {
     uploads: Arc<StdMutex<Vec<u16>>>,
     /// the most one message may hold
     limit: Arc<StdMutex<u64>>,
+    ways: Arc<StdMutex<Ways>>,
+}
+
+/// How thread messages get to a hub.
+#[derive(Default)]
+struct Ways {
+    /// the next ones are under way this long, in ms; at once when empty
+    slow: Vec<u64>,
+    /// message ids in the order they left
+    left: Vec<String>,
+    /// message id → when it got there, in ms
+    at: std::collections::HashMap<String, i64>,
 }
 
 type Codes = Arc<StdMutex<Vec<u16>>>;
-type Shared = (String, Arc<StdMutex<Vec<(String, Value)>>>, Codes, Codes, Arc<StdMutex<u64>>);
+type Shared = (String, Arc<StdMutex<Vec<(String, Value)>>>, Codes, Codes, Arc<StdMutex<u64>>, Arc<StdMutex<Ways>>);
 
 #[nolog]
-async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::http::Uri, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> axum::response::Response {
+async fn answer(Ax((id, seen, codes, uploads, limit, ways)): Ax<Shared>, uri: axum::http::Uri, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> axum::response::Response {
     if uri.path() == "/healthz" {
         // any 32 bytes: these tests verify no signature
         let key = json!({"version": "1", "public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"});
@@ -51,6 +63,15 @@ async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::ht
         seen.lock().unwrap().push(("/api/poll".into(), json!({"who": who, "once": body["receiver_dedup_v1"]})));
         tokio::time::sleep(Duration::from_millis(100)).await;
         return Json(json!({})).into_response();
+    }
+    if uri.path() == "/api/threads/send" {
+        let slow = {
+            let mut w = ways.lock().unwrap();
+            w.left.push(body["id"].as_str().unwrap().into());
+            if w.slow.is_empty() { 0 } else { w.slow.remove(0) }
+        };
+        tokio::time::sleep(Duration::from_millis(slow)).await;
+        ways.lock().unwrap().at.insert(body["id"].as_str().unwrap().into(), chrono::Utc::now().timestamp_millis());
     }
     seen.lock().unwrap().push((uri.path().to_string(), body.clone()));
     if uri.path() == "/api/threads" {
@@ -87,14 +108,15 @@ fn thread(hub: &str, name: &Value, state: &str, rev: i64) -> Value {
 async fn hub(id: &str) -> Hub {
     let (seen, codes) = (Arc::new(StdMutex::new(Vec::new())), Arc::new(StdMutex::new(Vec::new())));
     let (uploads, limit) = (Codes::default(), Arc::new(StdMutex::new(100_000_000)));
+    let ways = Arc::new(StdMutex::new(Ways::default()));
     let app = Router::new()
         .fallback(any(answer))
         .layer(axum::extract::DefaultBodyLimit::disable())
-        .with_state((id.to_string(), seen.clone(), codes.clone(), uploads.clone(), limit.clone()));
+        .with_state((id.to_string(), seen.clone(), codes.clone(), uploads.clone(), limit.clone(), ways.clone()));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    Hub { addr, seen, codes, uploads, limit }
+    Hub { addr, seen, codes, uploads, limit, ways }
 }
 
 #[nolog]
@@ -531,6 +553,77 @@ async fn thread_pass(w: &World) {
 #[nolog]
 fn in_threads(h: &Hub) -> Vec<Value> {
     h.seen.lock().unwrap().iter().filter(|(p, _)| p == "/api/threads/send").map(|(_, b)| b.clone()).collect()
+}
+
+/// When a hub takes the message to be written: it counts the age back from the message's arrival.
+#[nolog]
+fn dated(h: &Hub, m: &Value) -> i64 {
+    h.ways.lock().unwrap().at[m["id"].as_str().unwrap()] - m["copy"]["age_ms"].as_i64().unwrap()
+}
+
+/// Both hubs have the open thread, and the second hub is down.
+#[nolog]
+async fn second_is_down() -> (World, [Hub; 2]) {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    told(&w, "plan", "open", 1).await;
+    told_by(&w, "h2", UUIDS[1], "plan", "open", 1).await;
+    goes_down(&w, 1);
+    (w, h)
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_late_copy_is_never_dated_after_the_threads_close_however_slow_its_request() {
+    let (mut w, h) = second_is_down().await;
+    let row = write_in(&mut w, "plan").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "queued")]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let closed = chrono::Utc::now().timestamp_millis();
+    told(&w, "plan", "closed", 2).await;
+    comes_back(&w, 1).await;
+    h[1].ways.lock().unwrap().slow = vec![3_000];
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    let late = in_threads(&h[1]).remove(0);
+    assert!(dated(&h[1], &late) < closed, "{} ms after the close: the hub reopens the thread", dated(&h[1], &late) - closed);
+    // the time people see is the message's own, the same on both hubs
+    assert_eq!(late["sent_at"], in_threads(&h[0])[0]["sent_at"]);
+    // POSITIVE CONTROL: one written after the close is newer than it, however slow its request
+    h.iter().for_each(Hub::clear);
+    h[1].ways.lock().unwrap().slow = vec![3_000];
+    let row = write_in(&mut w, "plan").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    assert!(dated(&h[1], &in_threads(&h[1])[0]) > closed);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_copy_that_waits_behind_others_says_how_old_it_is_when_it_leaves() {
+    let (mut w, h) = second_is_down().await;
+    for _ in 0..9 {
+        write_in(&mut w, "plan").await;
+        pass(&w).await;
+    }
+    comes_back(&w, 1).await;
+    // eight go at a time, each under way for 3 seconds; the ninth leaves after them and is quick
+    h[1].ways.lock().unwrap().slow = vec![3_000; 8];
+    pass(&w).await;
+    let left = h[1].ways.lock().unwrap().left.clone();
+    assert_eq!(left.len(), 9);
+    let last = in_threads(&h[1]).into_iter().find(|m| m["id"] == left[8]).unwrap();
+    let written: i64 = w
+        .c
+        .query_one("SELECT (extract(epoch FROM at)*1000)::bigint FROM ot.org_inbox WHERE net_id=$1", &[&last["id"].as_str().unwrap()])
+        .await
+        .unwrap()
+        .get(0);
+    let off = dated(&h[1], &last) - written;
+    assert!(off.abs() < 1_000, "dated {off} ms after it was written");
 }
 
 #[tokio::test]
