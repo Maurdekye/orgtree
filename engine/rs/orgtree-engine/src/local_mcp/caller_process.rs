@@ -13,12 +13,14 @@ use crate::engine::Engine;
 pub async fn is_an_agents(engine: &Arc<Engine>, connection: &Arc<Connection>) -> bool {
     #[cfg(windows)]
     {
-        let mut starters = vec![std::process::id()];
-        starters.extend(engine.credential_bridge.hosting().into_iter().map(|(_, pid)| pid));
+        use crate::credential_bridge::process_stamp;
+        let me = std::process::id();
+        let mut starters: Vec<(u32, u64)> = process_stamp(me).map(|born| (me, born)).into_iter().collect();
+        starters.extend(engine.credential_bridge.helpers().into_iter().map(|(_, helper)| helper));
         let (peer, here) = (connection.peer.port(), connection.local_port());
         tokio::task::spawn_blocking(move || {
             let Some(caller) = here.and_then(|here| owner_of(peer, here)) else { return false };
-            descends(caller, &starters, &parents())
+            descends(caller, &starters, &parents(), process_stamp)
         }).await.unwrap_or(false)
     }
     #[cfg(not(windows))]
@@ -28,24 +30,26 @@ pub async fn is_an_agents(engine: &Arc<Engine>, connection: &Arc<Connection>) ->
     }
 }
 
-/// Was `pid` started, directly or through others, by one of `starters`? A starter itself is not:
-/// the engine is no agent.
+/// Was `pid` started, directly or through others, by one of `starters` (pid and creation time)? A
+/// starter itself is not: the engine is no agent.
+///
+/// A process keeps the pid of its parent after that one has ended, and Windows gives the pid out again:
+/// Explorer's own parent ends right after sign-in. So a parent counts only when it is not younger than
+/// its child, and a time that cannot be read ends the chain: a wrong refusal is worse here than a miss.
 #[cfg(any(windows, test))]
 #[nolog]
-pub(super) fn descends(pid: u32, starters: &[u32], parents: &std::collections::HashMap<u32, u32>) -> bool {
-    if starters.contains(&pid) {
+pub(super) fn descends(pid: u32, starters: &[(u32, u64)], parents: &std::collections::HashMap<u32, u32>, born: impl Fn(u32) -> Option<u64>) -> bool {
+    let Some(mut child) = born(pid).map(|at| (pid, at)) else { return false };
+    if starters.contains(&child) {
         return false;
     }
-    let (mut at, mut steps) = (pid, 0);
-    while let Some(&parent) = parents.get(&at) {
-        if starters.contains(&parent) {
+    for _ in 0..64 {
+        let Some(parent) = parents.get(&child.0).copied().filter(|parent| *parent != 0 && *parent != child.0) else { return false };
+        let Some(at) = born(parent).filter(|at| *at <= child.1) else { return false };
+        child = (parent, at);
+        if starters.contains(&child) {
             return true;
         }
-        steps += 1;
-        if parent == 0 || parent == at || steps > 64 {
-            return false;
-        }
-        at = parent;
     }
     false
 }

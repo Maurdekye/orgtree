@@ -1114,9 +1114,10 @@ async fn exchange(_: &Broker, _: Value) -> Result<Vec<u8>, ExchangeError> {
     Err(ExchangeError::Unavailable)
 }
 
+/// When a live process was created. With the pid it names one process: Windows gives a pid out again.
 #[cfg(windows)]
 #[nolog]
-fn process_stamp(pid: u32) -> Option<u64> {
+pub(crate) fn process_stamp(pid: u32) -> Option<u64> {
     use windows_sys::Win32::{Foundation::*, System::Threading::*};
     unsafe {
         let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);

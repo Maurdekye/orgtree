@@ -442,16 +442,23 @@ async fn guard(State(engine): State<Arc<Engine>>, ConnectInfo(ClientInfo(connect
 #[nolog]
 pub fn leads_here(engine: &Engine, definition: &Value) -> bool {
     match definition {
-        Value::String(text) => text.contains(PATH) || own_address(engine, text) || carries_key(engine, text),
+        Value::String(text) => addresses(text).any(|at| at.path().trim_end_matches('/') == PATH || own_address(engine, &at)) || carries_key(engine, text),
         Value::Array(items) => items.iter().any(|item| leads_here(engine, item)),
         Value::Object(fields) => fields.values().any(|field| leads_here(engine, field)),
         _ => false,
     }
 }
 
+/// The web addresses in a text: the text itself, or parts of a longer command line. A folder that
+/// happens to be called like the endpoint is no address.
 #[nolog]
-fn own_address(engine: &Engine, text: &str) -> bool {
-    let Ok(at) = reqwest::Url::parse(text.trim()) else { return false };
+fn addresses(text: &str) -> impl Iterator<Item = reqwest::Url> + '_ {
+    text.split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '=')).filter(|word| word.contains("://")).filter_map(|word| reqwest::Url::parse(word).ok())
+        .filter(|at| matches!(at.scheme(), "http" | "https") && at.has_host())
+}
+
+#[nolog]
+fn own_address(engine: &Engine, at: &reqwest::Url) -> bool {
     let here = at.host_str().is_some_and(|host| {
         let ip = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>().ok();
         host.eq_ignore_ascii_case("localhost") || ip.is_some_and(|ip| ip.is_loopback() || ip == engine.cfg.bind)

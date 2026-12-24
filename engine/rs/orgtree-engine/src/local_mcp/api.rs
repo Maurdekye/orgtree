@@ -27,10 +27,11 @@ fn owner(engine: &Engine, scope: &Option<Extension<Scope>>) -> ApiResult<()> {
 /// The view after a change, with the key in it when one was made: here and nowhere else.
 #[nolog]
 async fn changed(engine: &Arc<Engine>, made: Option<String>) -> Json<Value> {
+    // The loop looks too, told first: this request ends here if the window closes meanwhile, and what
+    // was saved must still take effect. It also tries a port again that is taken now.
+    engine.local_mcp.woken.notify_one();
     apply(engine).await;
     publish(engine);
-    // the loop looks too: a port that is taken now is tried again
-    engine.local_mcp.woken.notify_one();
     let mut view = engine.local_mcp.view();
     if let Some(key) = made {
         let port = view["port"].as_u64().and_then(|port| u16::try_from(port).ok()).unwrap_or(super::DEFAULT_PORT);

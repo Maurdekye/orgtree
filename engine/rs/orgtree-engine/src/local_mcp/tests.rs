@@ -287,6 +287,8 @@ async fn a_server_that_leads_to_this_engines_user_endpoint_is_known_behind_any_n
         http("http://192.0.2.7:9000/api/mcp", "a-startup-token-of-24-ch"),
         json!({ "command": "npx", "args": ["mcp-remote", "http://localhost:9999/x", "--header", format!("Authorization: Bearer {client}")] }),
         json!({ "command": "proxy", "args": [], "env": { "TOKEN": key } }),
+        json!({ "command": "cmd", "args": ["/c", "npx mcp-remote http://localhost:7432/orgtree/mcp/ --header x"] }),
+        json!({ "command": "proxy", "args": ["--url=http://127.0.0.1:7432/orgtree/mcp"] }),
     ] {
         assert!(leads_here(&engine, &own), "{own}");
     }
@@ -296,6 +298,10 @@ async fn a_server_that_leads_to_this_engines_user_endpoint_is_known_behind_any_n
         http("http://192.0.2.7:7430/api/orgs/acme/mcp", "their-token"),
         http("https://app.example.invalid/api/mcp", "theirs"),
         json!({ "command": "npx", "args": ["some-server"] }),
+        // folders that are called like the endpoint
+        json!({ "command": "node", "args": ["S:/orgtree/mcp/server.js"] }),
+        json!({ "command": "/opt/orgtree/mcp", "args": ["file:///opt/orgtree/mcp"] }),
+        http("https://example.invalid/orgtree/mcp/other", "theirs"),
     ] {
         assert!(!leads_here(&engine, &other), "{other}");
     }
@@ -305,10 +311,29 @@ async fn a_server_that_leads_to_this_engines_user_endpoint_is_known_behind_any_n
 fn an_agents_process_is_one_the_engine_or_its_helper_started_at_any_depth() {
     // 10 the engine, 20 its sign-in helper; 1 the user's own shell
     let parents = std::collections::HashMap::from([(10, 1), (20, 1), (11, 10), (12, 11), (13, 12), (21, 20), (22, 21), (5, 1), (6, 5), (30, 31), (31, 30)]);
-    let agents = |pid| caller_process::descends(pid, &[10, 20], &parents);
+    // each is born after its parent, by its place in this list; 30 and 31 name each other
+    let order = [1, 5, 6, 10, 11, 12, 13, 20, 21, 22, 30, 31];
+    let born = |pid: u32| order.iter().position(|p| *p == pid).map(|at| at as u64 + 1);
+    let starters = [(10, born(10).unwrap()), (20, born(20).unwrap())];
+    let agents = |pid| caller_process::descends(pid, &starters, &parents, born);
     assert!(agents(11) && agents(13) && agents(21) && agents(22));
     assert!(!agents(6) && !agents(10) && !agents(20) && !agents(999));
-    assert!(!agents(30), "a circle ends");
+    assert!(!agents(30) && !agents(31), "a circle ends");
+}
+
+/// Explorer (5) was started by a process that has ended, and its pid (11) was given out again: to a
+/// process an agent runs now, or to the engine itself.
+#[test]
+fn a_parents_pid_that_was_given_out_again_makes_nobody_an_agents() {
+    let parents = std::collections::HashMap::from([(6, 5), (5, 11), (11, 10), (12, 11), (8, 7), (7, 10), (9, 13), (13, 10)]);
+    let born = |pid: u32| match pid { 5 => Some(100), 6 => Some(900), 10 => Some(500), 11 => Some(600), 12 => Some(700), 7 => Some(200), 8 => Some(800), 9 => Some(950), _ => None };
+    let agents = |pid| caller_process::descends(pid, &[(10, 500)], &parents, born);
+    assert!(agents(12), "control: an agent's own process");
+    assert!(!agents(6), "a program from Explorer, whose parent's pid an agent's process has now");
+    assert!(!agents(8), "one whose ancestor names the engine's pid, but is older than the engine");
+    assert!(!agents(9), "one whose parent's time cannot be read");
+    // the pid of a helper that is gone, with a later process
+    assert!(!caller_process::descends(12, &[(10, 400)], &parents, born));
 }
 
 /// The real lookup: a program this process started is refused, whatever key it has. (`curl.exe`

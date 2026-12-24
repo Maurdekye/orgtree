@@ -40,7 +40,8 @@ In order, before a body is read (`local_mcp::guard`); each refusal is a 403:
    also when its own name was pointed at 127.0.0.1;
 2. the key as `Authorization: Bearer`;
 3. on Windows, not from a process that this engine or its sign-in helper started (`caller_process.rs`: the owner of
-   the connection, then its parents).
+   the connection, then its parents). A parent counts only when it is not younger than its child, because Windows
+   gives the pid of an ended process out again; a time that cannot be read ends the chain.
 
 Bodies and the key never reach a log; the wire lines say `[body omitted]`.
 
@@ -50,7 +51,7 @@ The `claude mcp add` line writes to the user's `~/.claude.json`, which agents on
 An agent with this server would be the user. Three things keep it out:
 
 - **The import** (`providers::mcp::for_agents`). Orgtree offers agents the user's MCP servers by name or `*`. A
-  definition is left out when `leads_here`: it holds the path `/orgtree/mcp`, or this engine's own loopback address
+  definition is left out when `leads_here`: it holds an address with the path `/orgtree/mcp`, or this engine's own loopback address
   and port with a user endpoint path, or any key of this engine (client tokens and the startup token of a
   standalone engine, too), whatever its name, port or tunnel. Another Orgtree engine's endpoint stays offered: an
   agent may be meant to manage it. A server named `orgtree` was never imported.
@@ -59,7 +60,8 @@ An agent with this server would be the user. Three things keep it out:
   the third thing covers them.
 - **The caller's process** (Windows), above.
 
-This is against accidents. An agent that may run commands has the user's rights and can read the key where Claude
+This is against accidents. When a process between an agent's CLI and the caller has ended, the chain breaks and the
+caller passes; the check is made that way round because refusing the user's own program would be worse. An agent that may run commands has the user's rights and can read the key where Claude
 Code keeps it.
 
 ## Tests
