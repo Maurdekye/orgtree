@@ -158,7 +158,7 @@ async fn two_real_hubs_carry_one_message_even_when_one_goes_down_mid_send() {
     let known = || {
         let parts = w.engine.net.parts.load_full();
         parts.iter().find(|p| p.org_id == bob).is_some_and(|p| {
-            let ways: Vec<_> = p.hubs.iter().map(|(h, a)| payload::routes::Way { hub: h.clone(), address: a.clone(), up: true, away: false, quoted: false, recent: false }).collect();
+            let ways: Vec<_> = p.hubs.iter().map(|(h, a)| payload::routes::Way { hub: h.clone(), address: a.clone(), up: true, away: false, quoted: false, recent: false, wrote_here: false }).collect();
             matches!(payload::routes::choose(&w.engine, p, ACME, &ways, 10), payload::routes::Choice::Several(l) if l.len() == 2)
         })
     };

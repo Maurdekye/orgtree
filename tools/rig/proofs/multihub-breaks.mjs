@@ -439,7 +439,6 @@ async function proof(rig, p, flags) {
     await idle()
     await rheas(was)
     await wait('rhea to get it', 90000, () => told(was) || null, 500)
-    await onBoth('rhea', was)
     await idle()
     await withoutB()
     const said6 = await cancel(k, was)

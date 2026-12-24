@@ -235,7 +235,6 @@ struct Due {
     tries: i32,
     peer: String,
     thread: Option<String>,
-    age_ms: i64,
     /// the hubs before this one in the plan: they alert the browsers they know
     before: Vec<String>,
     /// this hub's id of the thread
@@ -338,7 +337,6 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
         let c = engine.db.get().await?;
         c.query(
             "SELECT * FROM (SELECT l.inbox_id, l.org_id, l.hub, l.instance, l.payload, l.tries, i.peer, i.hub_thread,
-                    greatest(0, extract(epoch FROM now() - i.at) * 1000)::bigint,
                     ARRAY(SELECT o.hub FROM ot.net_sent_legs o WHERE o.inbox_id=l.inbox_id AND o.rank<l.rank AND o.state<>'refused' ORDER BY o.rank),
                     COALESCE((SELECT jsonb_agg(f.result_id ORDER BY f.file_no) FROM ot.net_leg_files f WHERE f.inbox_id=l.inbox_id AND f.hub=l.hub), '[]'),
                     CASE WHEN i.hub_thread IS NOT NULL THEN COALESCE(l.payload->>'thread_ref', (SELECT t.hub_ref FROM ot.hub_threads t
@@ -357,10 +355,10 @@ pub(super) async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
             let (org, hub, instance): (i64, String, uuid::Uuid) = (r.get(1), r.get(2), r.get(3));
             let part = parts.iter().find(|p| p.org_id == org)?.clone();
             let address = part.hubs.iter().find(|(h, _)| *h == hub).map(|(_, a)| a.clone())?;
-            let (thread, thread_ref): (Option<String>, Option<String>) = (r.get(7), r.get(11));
+            let (thread, thread_ref): (Option<String>, Option<String>) = (r.get(7), r.get(10));
             let ready = receiver::active(engine, &part, &hub, &address, instance);
             let peer = r.get::<_, String>(6).trim_start_matches("@net:").to_string();
-            ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread, age_ms: r.get(8), before: r.get(9), files: r.get(10), thread_ref })
+            ready.then(|| Due { row: r.get(0), hub, address, part, payload: r.get(4), tries: r.get(5), peer, thread, before: r.get(8), files: r.get(9), thread_ref })
         })
         .collect()
     };
@@ -383,13 +381,13 @@ async fn to_one_hub(engine: &Arc<Engine>, due: Vec<Due>) {
             if backed_off(engine, &d.address) || engine.net.tokens.hold_for(&d.address).is_some() {
                 return;
             }
-            match asked(engine, &d).await {
-                Ok(true) => {}
+            let age_ms = match asked(engine, &d).await {
+                Ok(Some(age)) => age,
                 // withdrawn meanwhile, or asked again at the next pass
-                Ok(false) => return,
+                Ok(None) => return,
                 Err(e) => return tracing::warn!(org_id = d.part.org_id, row_id = d.row, error = %format!("{e:#}"), "a copy waits for the database"),
-            }
-            let outcome = send(engine, &d).await;
+            };
+            let outcome = send(engine, &d, age_ms).await;
             if let Err(e) = record(engine, &d, outcome).await {
                 tracing::warn!(org_id = d.part.org_id, row_id = d.row, error = %format!("{e:#}"), "a copy's outcome could not be kept; it is sent again under the same ID");
             }
@@ -425,7 +423,7 @@ async fn stand_in(engine: &Engine, parts: &[Part]) -> Result<()> {
         let refs = r.get::<_, Option<Value>>(4).and_then(|v| v.as_object().cloned()).unwrap_or_default();
         let legs: Value = r.get(5);
         let legs = legs.as_array().map(Vec::as_slice).unwrap_or_default();
-        let ways = ways(engine, p, &peer, thread.is_some().then_some(&refs), &[], None, None);
+        let ways = ways(engine, p, &peer, thread.is_some().then_some(&refs), &[], None, None, None);
         // every chosen hub was asked in vain, or can't be asked
         let silent = |l: &Value| l[1] != "queued" || l[2].as_i64() > Some(0) || !ways.iter().any(|w| w.up && l[0] == w.hub);
         if !legs.iter().all(silent) {
@@ -476,17 +474,42 @@ async fn add(engine: &Engine, org: i64, row: i64, first: &Value, legs: &[Leg], r
     Ok(true)
 }
 
+/// The longest a hub has to take a copy.
+const LONGEST: Duration = Duration::from_secs(30);
+
+/// The copy leaves now: how old the message is, in ms. None: it is not to be sent any more.
+///
+/// The hub counts the age back from when the request arrives, so a slow request makes the message
+/// look younger. One written before a close of its thread that is known here gets the longest a
+/// request can take on top: it must never look newer than the close, or the hub opens the thread again.
 #[nolog]
-async fn asked(engine: &Engine, d: &Due) -> Result<bool> {
-    let n = engine.db.get().await?.execute("UPDATE ot.net_sent_legs SET asked=true WHERE inbox_id=$1 AND hub=$2 AND state='queued'", &[&d.row, &d.hub]).await?;
-    Ok(n == 1)
+async fn asked(engine: &Engine, d: &Due) -> Result<Option<i64>> {
+    let live = json!(clock_offsets_for_org(engine, d.part.org_id));
+    let row = engine
+        .db
+        .get()
+        .await?
+        .query_opt(
+            "UPDATE ot.net_sent_legs l SET asked=true FROM ot.org_inbox i JOIN ot.orgs g ON g.id=i.org_id
+              WHERE l.inbox_id=$1 AND l.hub=$2 AND l.state='queued' AND i.id=l.inbox_id
+          RETURNING greatest(0, extract(epoch FROM now() - i.at) * 1000)::bigint,
+                    EXISTS (SELECT 1 FROM ot.hub_threads t
+                      WHERE t.org_id=i.org_id AND t.peer=i.peer AND t.name=i.hub_thread AND (i.thread_of IS NULL OR t.thread_of=i.thread_of) AND NOT t.open
+                        AND t.state_at - make_interval(secs => coalesce(($3::jsonb->>t.hub)::float8, (g.net->'hub_clock_offsets'->>t.hub)::float8, 0) / 1000) > i.at)
+                    OR EXISTS (SELECT 1 FROM ot.hub_thread_owed w
+                      WHERE w.org_id=i.org_id AND w.peer=i.peer AND w.name=i.hub_thread AND (i.thread_of IS NULL OR w.thread_of=i.thread_of)
+                        AND w.kind='state' AND NOT w.open AND w.decided_at > i.at)",
+            &[&d.row, &d.hub, &live],
+        )
+        .await?;
+    Ok(row.map(|r| r.get::<_, i64>(0) + if r.get(1) { LONGEST.as_millis() as i64 } else { 0 }))
 }
 
 #[nolog]
-async fn send(engine: &Arc<Engine>, d: &Due) -> Outcome {
+async fn send(engine: &Arc<Engine>, d: &Due, age_ms: i64) -> Outcome {
     // said anew at each attempt: a copy written before the thread was closed doesn't reopen it
     let mut body = d.payload.clone();
-    body["copy"]["age_ms"] = json!(d.age_ms);
+    body["copy"]["age_ms"] = json!(age_ms);
     // these too, for the browsers no earlier hub of the message knows: what a hub says of them
     // lasts minutes, and it reads them only when it takes the message
     let owner = |k: &str| d.payload["copy"][k].as_str().unwrap_or_default();
@@ -503,11 +526,11 @@ async fn send(engine: &Arc<Engine>, d: &Due) -> Outcome {
     // Later tries of a long text have the time a slow connection may need; a short one that got no answer is
     // asked again under the same ID, so no try of it holds up the pass for longer
     let small = body["body"].as_str().is_none_or(|b| b.len() <= 64 * 1024);
-    let patience = if small || (d.tries == 0 && d.files.as_array().is_none_or(Vec::is_empty)) { 10 } else { 30 };
+    let patience = if small || (d.tries == 0 && d.files.as_array().is_none_or(Vec::is_empty)) { Duration::from_secs(10) } else { LONGEST };
     let res = request(
         engine,
         &[d.part.org_id],
-        HTTP.post(format!("{}/api/{url}", d.address)).timeout(Duration::from_secs(patience)).header("X-Org-Auth", d.part.auth()).json(&body),
+        HTTP.post(format!("{}/api/{url}", d.address)).timeout(patience).header("X-Org-Auth", d.part.auth()).json(&body),
     )
     .await;
     let resp = match res {

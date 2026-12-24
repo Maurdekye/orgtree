@@ -283,6 +283,8 @@ pub(in crate::net) struct Way {
     pub away: bool,
     pub quoted: bool,
     pub recent: bool,
+    /// the contact's latest message in this conversation came through this hub
+    pub wrote_here: bool,
 }
 
 /// The hubs chosen for one message.
@@ -322,6 +324,7 @@ struct Hub<'a> {
     usable: bool,
     /// the contact's owner there
     owner: Option<String>,
+    online: sender::Online,
 }
 
 #[nolog]
@@ -333,10 +336,23 @@ impl Hub<'_> {
             usable: self.usable,
             quoted: self.way.quoted,
             recent: self.way.recent,
+            wrote_here: self.way.wrote_here,
+            online: self.online,
             to_owner: self.owner.as_deref(),
             limit: Some(self.session.as_ref().map_or(u64::MAX, |s| s.limit)),
         }
     }
+}
+
+/// Is the contact online, as this hub's list of addresses says? An organization is one device. Only a hub
+/// that says so makes it one: a person's other devices must not be taken for reached.
+#[nolog]
+fn online(roster: Option<&Vec<Value>>, peer: &str) -> sender::Online {
+    let Some(x) = roster.and_then(|r| r.iter().find(|x| x["slug"].as_str() == Some(peer))).filter(|x| x["online"] == true) else {
+        return sender::Online::No;
+    };
+    let kind = x["kind"].as_str().unwrap_or_default();
+    if kind == "org" || kind == "agent/org" || kind.starts_with("agent/org/") { sender::Online::All } else { sender::Online::Some }
 }
 
 /// Each hub once, those that are up first. True: one is away, or just back and not known yet.
@@ -378,6 +394,7 @@ fn hubs<'a>(e: &Engine, book: &mut Book, p: &Part, peer: &str, ways: &'a [Way]) 
             if !taken.insert(instance) {
                 continue;
             }
+            let online = online(roster.as_deref(), peer);
             let owner = match known {
                 false => None,
                 true => match roster.and_then(|r| envelope::owner(&r, peer).ok().map(str::to_owned)).or_else(|| contact.clone().filter(|_| saved.is_some() || unheard)) {
@@ -385,7 +402,7 @@ fn hubs<'a>(e: &Engine, book: &mut Book, p: &Part, peer: &str, ways: &'a [Way]) 
                     None => continue,
                 },
             };
-            hubs.push(Hub { way: w, usable: live.is_some() || !known, instance: session.as_ref().map(|s| s.keys.instance).or(saved), session, owner });
+            hubs.push(Hub { way: w, usable: live.is_some() || !known, instance: session.as_ref().map(|s| s.keys.instance).or(saved), session, owner, online });
         }
     }
     (hubs, wait)

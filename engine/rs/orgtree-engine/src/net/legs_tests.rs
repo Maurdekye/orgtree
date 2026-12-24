@@ -22,13 +22,25 @@ struct Hub {
     uploads: Arc<StdMutex<Vec<u16>>>,
     /// the most one message may hold
     limit: Arc<StdMutex<u64>>,
+    ways: Arc<StdMutex<Ways>>,
+}
+
+/// How thread messages get to a hub.
+#[derive(Default)]
+struct Ways {
+    /// the next ones are under way this long, in ms; at once when empty
+    slow: Vec<u64>,
+    /// message ids in the order they left
+    left: Vec<String>,
+    /// message id → when it got there, in ms
+    at: std::collections::HashMap<String, i64>,
 }
 
 type Codes = Arc<StdMutex<Vec<u16>>>;
-type Shared = (String, Arc<StdMutex<Vec<(String, Value)>>>, Codes, Codes, Arc<StdMutex<u64>>);
+type Shared = (String, Arc<StdMutex<Vec<(String, Value)>>>, Codes, Codes, Arc<StdMutex<u64>>, Arc<StdMutex<Ways>>);
 
 #[nolog]
-async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::http::Uri, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> axum::response::Response {
+async fn answer(Ax((id, seen, codes, uploads, limit, ways)): Ax<Shared>, uri: axum::http::Uri, headers: axum::http::HeaderMap, body: axum::body::Bytes) -> axum::response::Response {
     if uri.path() == "/healthz" {
         // any 32 bytes: these tests verify no signature
         let key = json!({"version": "1", "public_key": "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE"});
@@ -51,6 +63,15 @@ async fn answer(Ax((id, seen, codes, uploads, limit)): Ax<Shared>, uri: axum::ht
         seen.lock().unwrap().push(("/api/poll".into(), json!({"who": who, "once": body["receiver_dedup_v1"]})));
         tokio::time::sleep(Duration::from_millis(100)).await;
         return Json(json!({})).into_response();
+    }
+    if uri.path() == "/api/threads/send" {
+        let slow = {
+            let mut w = ways.lock().unwrap();
+            w.left.push(body["id"].as_str().unwrap().into());
+            if w.slow.is_empty() { 0 } else { w.slow.remove(0) }
+        };
+        tokio::time::sleep(Duration::from_millis(slow)).await;
+        ways.lock().unwrap().at.insert(body["id"].as_str().unwrap().into(), chrono::Utc::now().timestamp_millis());
     }
     seen.lock().unwrap().push((uri.path().to_string(), body.clone()));
     if uri.path() == "/api/threads" {
@@ -87,14 +108,15 @@ fn thread(hub: &str, name: &Value, state: &str, rev: i64) -> Value {
 async fn hub(id: &str) -> Hub {
     let (seen, codes) = (Arc::new(StdMutex::new(Vec::new())), Arc::new(StdMutex::new(Vec::new())));
     let (uploads, limit) = (Codes::default(), Arc::new(StdMutex::new(100_000_000)));
+    let ways = Arc::new(StdMutex::new(Ways::default()));
     let app = Router::new()
         .fallback(any(answer))
         .layer(axum::extract::DefaultBodyLimit::disable())
-        .with_state((id.to_string(), seen.clone(), codes.clone(), uploads.clone(), limit.clone()));
+        .with_state((id.to_string(), seen.clone(), codes.clone(), uploads.clone(), limit.clone(), ways.clone()));
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = format!("http://{}", l.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
-    Hub { addr, seen, codes, uploads, limit }
+    Hub { addr, seen, codes, uploads, limit, ways }
 }
 
 #[nolog]
@@ -531,6 +553,77 @@ async fn thread_pass(w: &World) {
 #[nolog]
 fn in_threads(h: &Hub) -> Vec<Value> {
     h.seen.lock().unwrap().iter().filter(|(p, _)| p == "/api/threads/send").map(|(_, b)| b.clone()).collect()
+}
+
+/// When a hub takes the message to be written: it counts the age back from the message's arrival.
+#[nolog]
+fn dated(h: &Hub, m: &Value) -> i64 {
+    h.ways.lock().unwrap().at[m["id"].as_str().unwrap()] - m["copy"]["age_ms"].as_i64().unwrap()
+}
+
+/// Both hubs have the open thread, and the second hub is down.
+#[nolog]
+async fn second_is_down() -> (World, [Hub; 2]) {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[2]], [false, false]);
+    told(&w, "plan", "open", 1).await;
+    told_by(&w, "h2", UUIDS[1], "plan", "open", 1).await;
+    goes_down(&w, 1);
+    (w, h)
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_late_copy_is_never_dated_after_the_threads_close_however_slow_its_request() {
+    let (mut w, h) = second_is_down().await;
+    let row = write_in(&mut w, "plan").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "queued")]);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let closed = chrono::Utc::now().timestamp_millis();
+    told(&w, "plan", "closed", 2).await;
+    comes_back(&w, 1).await;
+    h[1].ways.lock().unwrap().slow = vec![3_000];
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    let late = in_threads(&h[1]).remove(0);
+    assert!(dated(&h[1], &late) < closed, "{} ms after the close: the hub reopens the thread", dated(&h[1], &late) - closed);
+    // the time people see is the message's own, the same on both hubs
+    assert_eq!(late["sent_at"], in_threads(&h[0])[0]["sent_at"]);
+    // POSITIVE CONTROL: one written after the close is newer than it, however slow its request
+    h.iter().for_each(Hub::clear);
+    h[1].ways.lock().unwrap().slow = vec![3_000];
+    let row = write_in(&mut w, "plan").await;
+    pass(&w).await;
+    assert_eq!(state(&w, row).await.2, vec![leg("h1", "accepted"), leg("h2", "accepted")]);
+    assert!(dated(&h[1], &in_threads(&h[1])[0]) > closed);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_copy_that_waits_behind_others_says_how_old_it_is_when_it_leaves() {
+    let (mut w, h) = second_is_down().await;
+    for _ in 0..9 {
+        write_in(&mut w, "plan").await;
+        pass(&w).await;
+    }
+    comes_back(&w, 1).await;
+    // eight go at a time, each under way for 3 seconds; the ninth leaves after them and is quick
+    h[1].ways.lock().unwrap().slow = vec![3_000; 8];
+    pass(&w).await;
+    let left = h[1].ways.lock().unwrap().left.clone();
+    assert_eq!(left.len(), 9);
+    let last = in_threads(&h[1]).into_iter().find(|m| m["id"] == left[8]).unwrap();
+    let written: i64 = w
+        .c
+        .query_one("SELECT (extract(epoch FROM at)*1000)::bigint FROM ot.org_inbox WHERE net_id=$1", &[&last["id"].as_str().unwrap()])
+        .await
+        .unwrap()
+        .get(0);
+    let off = dated(&h[1], &last) - written;
+    assert!(off.abs() < 1_000, "dated {off} ms after it was written");
 }
 
 #[tokio::test]
@@ -1544,4 +1637,153 @@ async fn an_organization_whose_hub_key_is_refused_is_polled_as_before_at_once() 
     let seen = while_it_polls(&w, &h[0], &stop, 3).await;
     assert!(!seen.is_empty() && seen.iter().all(|p| *p == (both().0, vec![RECIPIENT_SLUG.to_string()])), "{seen:?}");
     stop.cancel();
+}
+
+/// A hub with sending through several hubs turned off: it no longer says which devices are there.
+#[nolog]
+fn names_none(w: &World, hub: &str) {
+    w.engine.net.payload.close_for_test(w.org, hub);
+    payload::routes::lost(&w.engine, w.org, hub);
+}
+
+/// What each hub's list of addresses says of the contact, a person.
+#[nolog]
+fn listed(w: &World, online: [bool; 2]) {
+    for ((_, addr), on) in w.part.hubs.iter().zip(online) {
+        let roster = json!([{"slug": PEER, "picture_owner": OWNER, "kind": "person", "online": on}, {"slug": RECIPIENT_SLUG, "picture_owner": receiver::owner(&w.part)}]);
+        w.engine.net.rosters.pin().insert(addr.clone(), Arc::new(roster.as_array().unwrap().clone()));
+    }
+}
+
+/// The contact writes through this hub, `ago` seconds ago.
+#[nolog]
+async fn hears(w: &World, hub: &str, thread: Option<&str>, ago: f64) {
+    w.c.execute(
+        "INSERT INTO ot.org_inbox (uid,org_id,dir,peer,body,kind,net_id,hub,hub_thread,at) VALUES ($1,$2,'in',$3,'hi','message',$1,$4,$5,now()-make_interval(secs=>$6))",
+        &[&crate::util::uid("m"), &w.org, &format!("@net:{PEER}"), &hub, &thread, &ago],
+    )
+    .await
+    .unwrap();
+}
+
+/// Sends one message: how many each hub got, and whether they were ordinary ones.
+#[nolog]
+async fn sent(w: &World, h: &[Hub; 2]) -> ([usize; 2], bool) {
+    h.iter().for_each(Hub::clear);
+    write(w, "an answer").await;
+    pass(w).await;
+    let plain = h.iter().flat_map(Hub::sends).all(|m| m.get("copy").is_none());
+    ([h[0].sends().len(), h[1].sends().len()], plain)
+}
+
+/// The person's app chose that hub for their devices, which it can't name.
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn an_answer_goes_back_through_the_hub_that_names_no_devices_when_they_wrote_there() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[]], [false, false]);
+    names_none(&w, "h2");
+    listed(&w, [true, true]);
+    hears(&w, "h1", None, 20.0).await;
+    assert_eq!(sent(&w, &h).await.0, [1, 0], "they wrote through the hub that names their device");
+    hears(&w, "h2", None, 10.0).await;
+    assert_eq!(sent(&w, &h).await, ([0, 1], true));
+    // our own message there says nothing of their devices
+    assert_eq!(sent(&w, &h).await, ([0, 1], true), "still their latest");
+    listed(&w, [true, false]);
+    assert_eq!(sent(&w, &h).await.0, [1, 0], "they aren't online there");
+    listed(&w, [true, true]);
+    hears(&w, "h2", Some("elsewhere"), 5.0).await;
+    hears(&w, "h1", None, 6.0).await;
+    let row = write(&w, "ours").await;
+    w.c.execute("UPDATE ot.org_inbox SET state='sent', hub='h2' WHERE id=$1", &[&row]).await.unwrap();
+    assert_eq!(sent(&w, &h).await.0, [1, 0], "only their own messages count, and only this conversation's");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn in_a_thread_only_what_they_wrote_there_brings_the_answer_back_through_that_hub() {
+    let (mut w, h) = two().await;
+    for name in ["there", "here"] {
+        told(&w, name, "open", 1).await;
+        told_by(&w, "h2", UUIDS[1], name, "open", 1).await;
+    }
+    reach(&w, [&[1], &[]], [false, false]);
+    names_none(&w, "h2");
+    listed(&w, [true, true]);
+    hears(&w, "h2", Some("there"), 20.0).await;
+    hears(&w, "h1", Some("here"), 20.0).await;
+    // the main conversation says the opposite for each
+    for (name, main, want) in [("there", "h1", [0, 1]), ("here", "h2", [1, 0])] {
+        hears(&w, main, None, 1.0).await;
+        h.iter().for_each(Hub::clear);
+        write_in(&mut w, name).await;
+        thread_pass(&w).await;
+        assert_eq!([in_threads(&h[0]).len(), in_threads(&h[1]).len()], want, "{name}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_new_thread_is_made_where_a_message_would_go() {
+    let (w, _h) = two().await;
+    reach(&w, [&[1], &[]], [false, false]);
+    names_none(&w, "h2");
+    listed(&w, [true, true]);
+    let at = format!("@net:{PEER}");
+    assert_eq!(threads::create_hub(&w.engine, w.org, &at).await.unwrap(), "h1");
+    hears(&w, "h2", None, 1.0).await;
+    assert_eq!(threads::create_hub(&w.engine, w.org, &at).await.unwrap(), "h2");
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn the_hub_that_reaches_all_their_devices_takes_the_answer_alone_wherever_they_wrote() {
+    let (w, h) = two().await;
+    reach(&w, [&[1], &[1, 2]], [false, false]);
+    listed(&w, [true, true]);
+    hears(&w, "h1", None, 1.0).await;
+    assert_eq!(sent(&w, &h).await.0, [0, 1]);
+}
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn typing_shows_on_the_hubs_a_message_would_take() {
+    let (w, h) = two().await;
+    for name in ["there", "here"] {
+        told(&w, name, "open", 1).await;
+        told_by(&w, "h2", UUIDS[1], name, "open", 1).await;
+    }
+    let peers = [PEER.to_string()];
+    let on = async |thread: Option<&str>| -> [bool; 2] {
+        let refs = json!({"h1": "95ab", "h2": "2a71"});
+        let got = typing::hubs_for(&w.engine, w.org, &peers, thread.zip(refs.as_object())).await.unwrap();
+        assert!(got.values().all(|to| *to == peers));
+        [got.contains_key(&h[0].addr), got.contains_key(&h[1].addr)]
+    };
+    // CONTROL: the hub it always took before
+    assert_eq!(pick_hub(&w.engine, &w.part, PEER).unwrap().0, "h1");
+    // both are needed, then the second is enough
+    listed(&w, [true, true]);
+    reach(&w, [&[1], &[2]], [false, false]);
+    assert_eq!((on(None).await, on(Some("there")).await), ([true, true], [true, true]));
+    reach(&w, [&[1], &[1, 2]], [false, false]);
+    assert_eq!((on(None).await, on(Some("there")).await), ([false, true], [false, true]));
+    // the second names no devices: where they wrote last, for each conversation
+    reach(&w, [&[1], &[]], [false, false]);
+    names_none(&w, "h2");
+    assert_eq!(on(None).await, [true, false]);
+    hears(&w, "h2", Some("there"), 3.0).await;
+    hears(&w, "h1", Some("here"), 2.0).await;
+    assert_eq!((on(None).await, on(Some("there")).await, on(Some("here")).await), ([true, false], [false, true], [true, false]));
+    hears(&w, "h2", None, 1.0).await;
+    assert_eq!((on(None).await, on(Some("here")).await), ([false, true], [true, false]));
+    // one that is down is told nothing
+    goes_down(&w, 1);
+    assert_eq!(on(None).await, [true, false]);
 }
