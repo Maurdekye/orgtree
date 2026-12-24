@@ -1445,6 +1445,8 @@ export interface ToolChip {
   mail?: { id: string; to: string; thread?: string }
   /** a message to several recipients: one mail per recipient (`mail` is the first) */
   mails?: { id: string; to: string; thread?: string }[]
+  /** a batch of queued jobs (orgtree_message `jobs`/`rows`): then `mails` lists every job, up to 1,000 */
+  batch?: unknown
   /** a successful `orgtree_work` MUTATION names the item it acted on, so the
    *  chip can offer to open it. Absent on a failed call and on the read
    *  actions, neither of which has an item to open. */

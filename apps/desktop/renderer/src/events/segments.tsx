@@ -168,8 +168,9 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
     /** which computer the user's mail came through (people.tsx) */
     via?: unknown;
     reactions?: readonly MailReaction[];
-    /** the hub thread outside mail lies in (the engine's mail row; absent: the main conversation) */
-    thread?: unknown;
+    /** the hub thread outside mail lies in (the engine's mail row; absent: the main conversation), and for a passive
+     *  copy, which is not from the contact, the thread's contact */
+    thread?: unknown; thread_peer?: unknown;
   } }) {
   // Unenveloped mail shares the visual card without inventing a typed event
   // or an actor kind. Sender names remain the recorded envelope metadata.
@@ -217,7 +218,11 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
         data-reply-sender={row.from} data-reply-quote={row.body}
         // which box holds this mail: the agent's own, whose transcript shows it. The transcript's right-click menu asks
         // the mail link's menu code with this card as its anchor (canvas/mailidentity.ts `mailIdentityAt`; desk.tsx)
-        data-mail-box={!annotation && row.id && nid ? 'node' : undefined} data-mail-node={!annotation && row.id && nid ? nid : undefined}>
+        data-mail-box={!annotation && row.id && nid ? 'node' : undefined} data-mail-node={!annotation && row.id && nid ? nid : undefined}
+        // and which transcript it is shown in (mailboxviews.ts `mailPlaceAt`), on the card itself: a settled row's
+        // wrapper says it too, but a mail given mid-turn and a pending one have no such wrapper, and their menu must
+        // not offer the view of the transcript being looked at either
+        data-mail-place={!annotation && row.id && nid ? `transcript:${nid}` : undefined}>
         <header className="turn-mail-head event-head">{feedDigest ? null : card(row, false, "header")}{row.urgent && <span className="urgentkind" title={row.urgent_reason ? `urgent — ${row.urgent_reason}` : 'urgent'}>urgent</span>}<time>{fmtFull(row.at)}</time><MessageTokens own={own} envelope={envelope} />
           {feedDigest && <><FeedDigestHead d={feedDigest} world={world} onOpen={onOpen} /><span className="event-row-kind">{row.kind}</span></>}
           {!feedDigest && decoded.kind !== 'known' && !ordinaryLegacy && !isReactionWake && <>

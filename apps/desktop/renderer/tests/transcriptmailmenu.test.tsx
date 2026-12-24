@@ -17,7 +17,11 @@ import test from 'node:test'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { FakeServer, flush, inAct, installFetch, mountView } from './harness'
-import { DeskChat, ToolChip } from '../src/canvas/desk'
+import * as deskModule from '../src/canvas/desk'
+import { DeskChat, PendingMailRow, ToolChip } from '../src/canvas/desk'
+
+/** (read through the module, so this file still loads against a source without it: the red run) */
+const sentMails = (...a: Parameters<typeof deskModule.sentMails>) => { const f = (deskModule as Record<string, unknown>)['sentMails'] as typeof deskModule.sentMails | undefined; assert.ok(f, 'desk.tsx says which mails a sent card links'); return f!(...a) }
 import { ObjectNavProvider } from '../src/canvas/objectnav'
 import { ObjectNavHost } from '../src/canvas/objectnavhost'
 import type { CanvasNode } from '../src/canvas/shared'
@@ -28,7 +32,8 @@ const W = window as unknown as Window & typeof globalThis
 const g = globalThis as unknown as { fetch: typeof fetch }
 const writer: CanvasNode = { id: 'writer', generation: 2, state: 'live', tier: 'haiku', children: [],
   seat: 1, grant: 0, free: 0, scope: { tools: {}, add_dirs: [] } }
-const MAIL = { id: 'm-agent', from: 'coordinator-opus', to: 'writer', kind: 'message', body: 'Agent body one', at: '2026-12-24T17:00:00.000Z' }
+const MAIL = { id: 'm-agent', from: 'coordinator-opus', to: 'writer', kind: 'message', at: '2026-12-24T17:00:00.000Z',
+  body: 'Agent body one, with the report: [report.md](<S:/made-up/report.md>)' }
 
 const labels = () => [...document.querySelectorAll('.ctxmenu [role="menuitem"]')].map(b => b.textContent ?? '')
 const itemNamed = (label: string) => [...document.querySelectorAll('.ctxmenu [role="menuitem"]')]
@@ -39,6 +44,8 @@ async function rightClick(el: Element): Promise<boolean> {
   for (let i = 0; i < 4; i++) await inAct(async () => { await flush(4) })
   return ev.defaultPrevented
 }
+
+const slowMail = { ms: 0 }
 
 /** The real desk of `writer` holding one received mail, with (or without) the window's mail-link menu host. */
 async function desk(t: TestContext, host: boolean) {
@@ -51,6 +58,8 @@ async function desk(t: TestContext, host: boolean) {
   g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const p = new URL(String(input instanceof Request ? input.url : input), 'http://engine').pathname
     if (/^\/api\/orgs\/org\/mail\/(user|org|node)\/m-agent$/.test(p)) {
+      // the mail's read can be slow: then the mail link's entries arrive after everything else the menu waits for
+      if (slowMail.ms) await new Promise(r => setTimeout(r, slowMail.ms))
       return new Response(JSON.stringify({ found: true, mail: MAIL }), { status: 200, headers: { 'Content-Type': 'application/json' } })
     }
     return inner(input, init)
@@ -115,4 +124,45 @@ test('§4 an outgoing mail card with several recipients links each recipient\'s 
   assert.equal(view.el.querySelectorAll('#many .ref-chip.ref-mail').length, 3, 'one mail link per recipient')
   assert.equal(view.el.querySelectorAll('#one .ref-chip.ref-mail').length, 1, 'a card with one recipient is as before')
   assert.ok(ids('#many').length >= 3)
+})
+
+// ───────────────────────────────── review 2026-12-24 (@agy-stall-neon m67b4b3843aa6), points 1, 2 and 5
+
+test('§5 a local file link inside the mail keeps the file\'s own menu', async (t) => {
+  const { card } = await desk(t, true)
+  const link = card.querySelector<HTMLElement>('a[data-local-path]')
+  assert.ok(link, 'fixture: the mail body holds a local file link')
+  // the file's menu is read in the background, and so is the mail's: the mail's answer comes last here, which is the
+  // order in which it replaced the file's menu
+  slowMail.ms = 120
+  t.after(() => { slowMail.ms = 0 })
+  assert.ok(await rightClick(link!), 'the app took the right-click')
+  await inAct(async () => { await new Promise(r => setTimeout(r, 400)); await flush(4) })
+  const have = labels()
+  t.diagnostic('menu on the file link: ' + JSON.stringify(have))
+  assert.ok(have.length > 0, 'a menu is up')
+  assert.ok(!have.includes('Reply') && !have.some(l => l.startsWith('View in ')), `the mail card's entries never replace the file's: ${JSON.stringify(have)}`)
+})
+
+test('§6 a batch card keeps its one mail link: several hundred queued jobs are not several hundred links', async (t) => {
+  const mails = Array.from({ length: 500 }, (_, i) => ({ id: `job-${i}`, to: 'crew' }))
+  assert.deepEqual(sentMails({ mail: mails[0], mails, batch: 500 }), [mails[0]], 'a batch links its first mail only')
+  assert.deepEqual(sentMails({ mail: mails[0], mails: mails.slice(0, 11) }), [mails[0]], 'more mails than a message can have recipients is no recipient list')
+  assert.equal(sentMails({ mail: mails[0], mails: mails.slice(0, 3) }).length, 3, 'positive control: a message to three recipients links three')
+  const view = await mountView(<div id="batch"><ToolChip t={{ id: 't1', name: 'orgtree_message', arg: 'crew', mail: mails[0], mails, batch: 500 } as never}
+    slug="org" nid="writer" onMailLink={() => {}} /></div>, (el) => el)
+  t.after(() => view.unmount())
+  await flush()
+  assert.equal(view.el.querySelectorAll('#batch .ref-chip.ref-mail').length, 1)
+})
+
+test('§7 a mail card says which transcript it is in wherever it is drawn, so a pending or mid-turn mail offers no view of this transcript', async (t) => {
+  const m = { id: 'm-pend', event_id: 'ev-pend', from: 'coordinator-opus', kind: 'message', body: 'Queued', at: MAIL.at, delivering: true, stage: 'queued' }
+  const view = await mountView(<PendingMailRow m={m as never} slug="org" nid="writer" />, (el) => el)
+  t.after(() => view.unmount())
+  await flush()
+  const card = view.el.querySelector<HTMLElement>('[data-reply-mail="m-pend"]')
+  assert.ok(card, 'fixture: the pending card is rendered')
+  assert.equal(card!.closest('[data-mail-place]')?.getAttribute('data-mail-place'), 'transcript:writer',
+    'the place a mail link menu leaves out (mailboxviews.ts mailPlaceAt) is said without a settled row around the card')
 })

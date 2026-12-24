@@ -21,7 +21,7 @@ import type { MentionCandidate } from '../src/canvas/agentmentions'
 import { resetMentionSearchForTests } from '../src/canvas/mentionsearch'
 import { resetHubFeeds, setHubFeeds } from '../src/canvas/feedrefs'
 import { resetFeedSearchForTests } from '../src/canvas/feedsearch'
-import { resetHubThreads, setHubThreads } from '../src/canvas/hubthreads'
+import { hubThreadsOf, resetHubThreads, setHubThreads, subscribeHubThreads } from '../src/canvas/hubthreads'
 import { setNetRoster } from '../src/canvas/netmentions'
 import type { HubThread } from '../src/types'
 
@@ -48,7 +48,11 @@ const CLOSED = [
 ]
 const ON_HUBS = [{ hub: 'h1', hub_id: HUB_A, slug: 'builds', ref: '@feed:96f6f426/builds', name: 'Build bot', picture: null }]
 
+/** what the engine's whole thread list answers; a test may replace it */
+const listed = { now: [...FED, ...CLOSED] as HubThread[] }
+
 function engine(t: TestContext) {
+  listed.now = [...FED, ...CLOSED]
   resetMentionSearchForTests(); resetFeedSearchForTests(); resetHubFeeds(); resetHubThreads()
   setHubThreads('acme', { threads: FED })
   setHubFeeds('acme', {
@@ -61,7 +65,7 @@ function engine(t: TestContext) {
   const original = globalThis.fetch
   globalThis.fetch = (async (raw: RequestInfo | URL) => {
     const url = new URL(String(raw), 'http://local')
-    if (url.pathname === '/api/orgs/acme/org_inbox/threads') return json({ threads: [...FED, ...CLOSED] })
+    if (url.pathname === '/api/orgs/acme/org_inbox/threads') return json({ threads: listed.now })
     if (url.pathname === '/api/orgs/acme/org_inbox/feeds/search') return json({ items: ON_HUBS, next: null })
     if (url.pathname.endsWith('/net/recent')) return json({ recent: {}, orgs: {} })
     if (url.pathname.endsWith('/mention-candidates')) return json({ items: [], next_cursor: null })
@@ -179,4 +183,47 @@ test('§5 a plain @ lists threads among everything else, and an unpicked #word s
   await typeInto(box, 'see #nothing-like-this ')
   assert.equal(rows().length, 0)
   assert.equal(box.value, 'see #nothing-like-this ', 'nothing is rewritten')
+})
+
+// ───────────────────────────────── review 2026-12-24 (@agy-stall-neon m67b4b3843aa6), point 3, and the coordinator's
+// rule for `#` and digits (m6fab0514ace4)
+
+test('§6 a new message moves its thread up at once: the window\'s older record does not hide the newer time', async (t: TestContext) => {
+  engine(t)
+  // a message arrived in auth-fix: the engine's list says so; the window's record still holds the time first fed
+  const fresh = [...FED, ...CLOSED].map(x => x.name === 'auth-fix' ? { ...x, last_at: '2026-12-24T12:30:00Z' } : x)
+  listed.now = fresh
+  const box = await mount(t, ALEX)
+  await typeInto(box, '@thread:')
+  assert.deepEqual(ranked().slice(0, 2), ['auth-fix', 'billing'], 'the list just read wins over the window\'s record')
+  // and the record itself takes the new time when the feed brings it, without redrawing every thread link
+  let redraws = 0
+  const off = subscribeHubThreads(() => { redraws++ })
+  t.after(off)
+  setHubThreads('acme', { threads: fresh.filter(x => x.open) })
+  assert.equal(hubThreadsOf('acme')?.list.find(x => x.name === 'auth-fix')?.last_at, '2026-12-24T12:30:00Z', 'the record holds the new time')
+  assert.equal(redraws, 0, 'a time only the mention list orders by redraws no link')
+  await typeInto(box, '')   // the first box's list closes: the rows read below are the second box's
+  const plain = await mount(t, ALEX, [{ id: 'scout', tier: 'opus', kind: 'agent' }])
+  await typeInto(plain, '@')
+  const names = ranked().filter(n => n === 'auth-fix' || n === 'billing')
+  assert.deepEqual(names, ['auth-fix', 'billing'], 'a plain @ orders by the new time too')
+})
+
+test('§7 # with digits only offers no thread, and separators alone match nothing', async (t: TestContext) => {
+  engine(t)
+  listed.now = [...FED, ...CLOSED, thread(ALEX, '1-fix', '2026-12-24T15:00:00Z')]
+  const box = await mount(t, ALEX)
+  await typeInto(box, '@thread:1')
+  assert.equal(ranked()[0], '1-fix', 'positive control: @thread:1 finds the thread (and whatever else holds a 1, as every list matches)')
+  await typeInto(box, 'See #1')
+  assert.equal(rows().length, 0, 'an issue number is no thread: Enter sends the text')
+  await press(box, 'Enter')
+  assert.equal(box.value, 'See #1', 'nothing is rewritten')
+  for (const typed of ['see #-', 'see #/', '@thread:-', '@feed:-']) {
+    await typeInto(box, typed)
+    assert.equal(rows().length, 0, `${typed} matches nothing`)
+  }
+  await typeInto(box, 'see #')
+  assert.ok(rows().length > 0, 'positive control: a bare # lists')
 })

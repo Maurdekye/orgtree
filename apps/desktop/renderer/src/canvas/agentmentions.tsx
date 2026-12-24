@@ -621,7 +621,10 @@ export function useAgentMentions({
     // the org's threads with every plain @ (the window's record), and all of them, grouped, under @thread: and #
     const grouped = prefix === 'thread' || hashOpen
     const threads = canShow && org && (!prefix || grouped)
-      ? threadCandidates(org, [...(hubThreadsOf(org)?.list ?? []), ...(grouped && allThreads?.org === org ? allThreads.list : [])], writingTo, grouped) : []
+      // the whole list just read comes first: where both hold a thread, the fresher row (its newest-message time) wins
+      ? threadCandidates(org, [...(grouped && allThreads?.org === org ? allThreads.list : []), ...(hubThreadsOf(org)?.list ?? [])], writingTo, grouped)
+        // `#` and digits only (`See #1`, an issue number) offers no thread, so Enter sends the text; `@thread:1` finds them
+        .filter(() => !(hashOpen && /^\d+$/.test(activeQuery?.query ?? ''))) : []
     const all = outside.length || feeds.length || threads.length ? [...local, ...outside, ...threads, ...feeds] : local
     // under @net: / @org: the engine's rows were asked for their times only
     return found.rows.length && org && !outsidePrefix ? [...all, ...found.rows.map(r => rowCandidate(r, org))] : all
@@ -632,8 +635,10 @@ export function useAgentMentions({
   }, [queryKey, dismissedKey])
 
   const ranked = useMemo(
-    () => (canShow && activeQuery ? filterMentionCandidates(offered, activeQuery.query, activeRecency, found.nodes) : []),
-    [canShow, activeQuery, offered, activeRecency, found.nodes],
+    // under `#`, `@feed:` and `@thread:` a query of separators only (`#-`, `#/`) names nothing: no entry, so the text stays
+    () => (canShow && activeQuery && !((prefix === 'feed' || prefix === 'thread') && activeQuery.query && !/[^-_./\s]/.test(activeQuery.query))
+      ? filterMentionCandidates(offered, activeQuery.query, activeRecency, found.nodes) : []),
+    [canShow, activeQuery, offered, activeRecency, found.nodes, prefix],
   )
   const hasRanked = ranked.length > 0
   const sessionTokenKey = activeQuery && queryKey ? `${value.slice(0, activeQuery.start)}:${queryKey}` : null

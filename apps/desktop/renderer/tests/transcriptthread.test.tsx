@@ -134,3 +134,17 @@ test('§5 a thread the org no longer has reads as a dead reference and opens not
   chip!.click()
   assert.deepEqual(opened, [])
 })
+
+// review 2026-12-24 (@agy-stall-neon m67b4b3843aa6), point 4
+test('§6 a binder\'s passive copy of thread mail, which is from the system, links the thread by the contact the row names', async (t) => {
+  world(t)
+  const passive = row({ id: 'm-copy', from: '@system', thread: 'auth-fix', thread_peer: PEER })
+  assert.deepEqual(mailRowThread(passive), { peer: PEER, name: 'auth-fix' })
+  assert.equal(mailRowThread(row({ id: 'm-sys', from: '@system', thread: 'auth-fix' })), null, 'a system mail that names no contact is in nobody\'s thread')
+  const v = await mountView(<MailMessage row={passive} profile="operator" slug={ORG} nid="scout" />, (el) => el)
+  t.after(() => v.unmount())
+  await flush()
+  const [link] = links(v.el)
+  assert.ok(link, 'the passive copy links its thread')
+  assert.equal(link!.getAttribute('data-object-id'), threadKey(PEER, 'auth-fix'))
+})
