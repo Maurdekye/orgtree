@@ -1664,10 +1664,18 @@ async fn drain(engine: &Arc<Engine>, parts: &[Part]) -> Result<()> {
                               AND main.hub_thread IS NULL AND main.hub IS NOT NULL AND main.set_aside_at IS NULL
                             ORDER BY main.at DESC, main.id DESC LIMIT 1)
                         END AS main_hub,
-                        (SELECT last.hub FROM ot.org_inbox last
-                          WHERE last.org_id=i.org_id AND last.peer=i.peer AND last.dir='in'
-                            AND last.hub_thread IS NOT DISTINCT FROM i.hub_thread AND last.set_aside_at IS NULL
-                          ORDER BY last.at DESC, last.id DESC LIMIT 1) AS wrote_hub,
+                        -- apart, so that a thread is looked up by its own index
+                        CASE WHEN i.hub_thread IS NULL THEN
+                          (SELECT last.hub FROM ot.org_inbox last
+                            WHERE last.org_id=i.org_id AND last.peer=i.peer AND last.dir='in'
+                              AND last.hub_thread IS NULL AND last.set_aside_at IS NULL
+                            ORDER BY last.at DESC, last.id DESC LIMIT 1)
+                        ELSE
+                          (SELECT last.hub FROM ot.org_inbox last
+                            WHERE last.org_id=i.org_id AND last.peer=i.peer AND last.dir='in'
+                              AND last.hub_thread=i.hub_thread AND last.set_aside_at IS NULL
+                            ORDER BY last.at DESC, last.id DESC LIMIT 1)
+                        END AS wrote_hub,
                         EXISTS (SELECT 1 FROM ot.net_sent_legs l WHERE l.inbox_id=i.id) AS tried_copies
                    FROM ot.org_inbox i
                   WHERE dir = 'out' AND state = 'queued' AND org_id = ANY($1)
