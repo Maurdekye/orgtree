@@ -45,7 +45,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use super::{offline, pick_hub, request, HTTP};
+use super::{offline, request, HTTP};
 use crate::engine::Engine;
 
 /// how often a heartbeat goes while an agent writes a message call
@@ -342,13 +342,21 @@ pub(crate) async fn route(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agen
 }
 
 /// The way a call's heartbeats go: the thread they name (None: the main conversation), which thread that is on
-/// each hub that holds it (`{hub: id}`), and the hubs with the peers each is told of. Two ways are the same only
-/// when all of it is.
+/// each hub that holds it (`{hub: id}`), and the hubs with the peers each is told of.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Way {
     pub thread: Option<String>,
     pub holds: Option<serde_json::Map<String, Value>>,
     pub by_hub: BTreeMap<String, Vec<String>>,
+}
+
+impl Way {
+    /// Still the same conversation, on the same hubs. Which of them a message would take may change while the
+    /// call is written, as the contact's devices come and go.
+    #[nolog]
+    fn goes_on(&self, now: &Way) -> bool {
+        self.thread == now.thread && self.holds == now.holds
+    }
 }
 
 /// `route`, then the hubs: None when the send would be refused, when no hub holds the thread, or when no hub
@@ -377,7 +385,7 @@ async fn find_way(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str,
         }
         _ => None,
     };
-    let by_hub = hubs_for(engine, org_id, peers, thread.as_deref().zip(holds.as_ref()));
+    let by_hub = hubs_for(engine, org_id, peers, thread.as_deref().zip(holds.as_ref())).await?;
     Ok((!by_hub.is_empty()).then_some(Way { thread, holds, by_hub }))
 }
 
@@ -403,7 +411,7 @@ pub(crate) fn begin(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &st
 /// the call stops or `CAP`.
 #[logged]
 async fn run(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, call: &str, peers: Vec<String>, conversation: Conversation) -> anyhow::Result<()> {
-    let Some(way) = find_way(engine, org_id, agent_id, agent, &peers, &conversation).await? else { return Ok(()) };
+    let Some(mut way) = find_way(engine, org_id, agent_id, agent, &peers, &conversation).await? else { return Ok(()) };
     let stop = CancellationToken::new();
     if !engine.net.typing.register(call, agent_id, &stop) {
         return Ok(()); // the call already ended
@@ -425,12 +433,13 @@ async fn run(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, call
         // The whole way is asked again while the call is written: what was true when it began (a job held, a
         // thread bound to this agent, a link) may have ended, the conversation may have gone (its thread removed),
         // and the hub the beats go through may hold that thread no more (or under another id) while another hub
-        // still has the name (review 2026-12-04, @threads-astra). Anything but the same answer ends the
-        // heartbeats; a failure to ask ends them too. The hub's own short display expiry follows the last beat.
+        // still has the name (review 2026-12-04, @threads-astra). Anything but the same conversation ends the
+        // heartbeats; a failure to ask ends them too. From now on they go where a message would go now. The hub's own short display expiry follows the last beat.
         if asked.elapsed() >= RECHECK {
             asked = Instant::now();
-            if !matches!(find_way(engine, org_id, agent_id, agent, &peers, &conversation).await, Ok(Some(now)) if now == way) {
-                break;
+            match find_way(engine, org_id, agent_id, agent, &peers, &conversation).await {
+                Ok(Some(now)) if way.goes_on(&now) => way = now,
+                _ => break,
             }
         }
         for (addr, peers) in &way.by_hub {
@@ -443,35 +452,31 @@ async fn run(engine: &Arc<Engine>, org_id: i64, agent_id: i64, agent: &str, call
     Ok(())
 }
 
-/// The hubs this org's send to each peer would use (`pick_hub`; for a call
-/// written in a thread, `threads::hub_for` among the hubs that hold the
-/// thread, `thread`: its name and `{hub: id}`), with their peers: registered
+/// The hubs this org's send to each peer would take now (`threads::hubs_now`;
+/// `thread`: the one the call is written in, its name and `{hub: id}`), with
+/// their peers: registered
 /// hubs only, peers a cached roster lists (never a fetch here), hubs not
 /// known to lack the feature.
 #[logged]
-fn hubs_for(engine: &Engine, org_id: i64, peers: &[String], thread: Option<(&str, &serde_json::Map<String, Value>)>) -> BTreeMap<String, Vec<String>> {
+pub(super) async fn hubs_for(engine: &Engine, org_id: i64, peers: &[String], thread: Option<(&str, &serde_json::Map<String, Value>)>) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
     let parts = engine.net.parts.load_full();
-    let Some(p) = parts.iter().find(|p| p.org_id == org_id) else { return BTreeMap::new() };
-    let rosters = engine.net.rosters.pin();
+    let Some(p) = parts.iter().find(|p| p.org_id == org_id) else { return Ok(BTreeMap::new()) };
     let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for peer in peers {
-        if !rosters.iter().any(|(_, r)| r.iter().any(|x| x["slug"].as_str() == Some(peer.as_str()))) {
+        if !engine.net.rosters.pin().iter().any(|(_, r)| r.iter().any(|x| x["slug"].as_str() == Some(peer.as_str()))) {
             continue;
         }
-        let picked = match thread {
-            Some((name, refs)) => super::threads::hub_for(engine, p, peer, name, refs, None).ok(),
-            None => pick_hub(engine, p, peer),
-        };
-        let Some((hid, addr)) = picked else { continue };
-        if !p.registered.contains(&hid) || engine.net.typing.lacks_feature(&addr) {
-            continue;
-        }
-        let v = out.entry(addr).or_default();
-        if !v.contains(peer) {
-            v.push(peer.clone());
+        for (hid, addr) in super::threads::hubs_now(engine, p, peer, thread).await? {
+            if !p.registered.contains(&hid) || engine.net.typing.lacks_feature(&addr) {
+                continue;
+            }
+            let v = out.entry(addr).or_default();
+            if !v.contains(peer) {
+                v.push(peer.clone());
+            }
         }
     }
-    out
+    Ok(out)
 }
 
 /// One heartbeat to one hub: `{"to": peers}`, with the thread's name for a call written in one, and nothing else.
@@ -568,6 +573,19 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typing_goes_on_through_other_hubs_but_never_in_another_thread() {
+        let way = |thread: &str, id: &str, hub: &str| Way {
+            thread: Some(thread.into()),
+            holds: json!({ "h1": id }).as_object().cloned(),
+            by_hub: [(hub.to_string(), vec!["alice.k3x9".to_string()])].into(),
+        };
+        let first = way("plans", "t1", "http://a");
+        assert!(first.goes_on(&way("plans", "t1", "http://b")));
+        assert!(!first.goes_on(&way("other", "t1", "http://a")));
+        assert!(!first.goes_on(&way("plans", "t2", "http://a")), "made anew under the name");
+    }
 
     #[test]
     fn metadata_is_ready_once_whole_as_the_first_argument() {

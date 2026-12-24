@@ -1749,3 +1749,41 @@ async fn the_hub_that_reaches_all_their_devices_takes_the_answer_alone_wherever_
     hears(&w, "h1", None, 1.0).await;
     assert_eq!(sent(&w, &h).await.0, [0, 1]);
 }
+
+#[tokio::test]
+#[ignore = "requires an isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn typing_shows_on_the_hubs_a_message_would_take() {
+    let (w, h) = two().await;
+    for name in ["there", "here"] {
+        told(&w, name, "open", 1).await;
+        told_by(&w, "h2", UUIDS[1], name, "open", 1).await;
+    }
+    let peers = [PEER.to_string()];
+    let on = async |thread: Option<&str>| -> [bool; 2] {
+        let refs = json!({"h1": "95ab", "h2": "2a71"});
+        let got = typing::hubs_for(&w.engine, w.org, &peers, thread.zip(refs.as_object())).await.unwrap();
+        assert!(got.values().all(|to| *to == peers));
+        [got.contains_key(&h[0].addr), got.contains_key(&h[1].addr)]
+    };
+    // CONTROL: the hub it always took before
+    assert_eq!(pick_hub(&w.engine, &w.part, PEER).unwrap().0, "h1");
+    // both are needed, then the second is enough
+    listed(&w, [true, true]);
+    reach(&w, [&[1], &[2]], [false, false]);
+    assert_eq!((on(None).await, on(Some("there")).await), ([true, true], [true, true]));
+    reach(&w, [&[1], &[1, 2]], [false, false]);
+    assert_eq!((on(None).await, on(Some("there")).await), ([false, true], [false, true]));
+    // the second names no devices: where they wrote last, for each conversation
+    reach(&w, [&[1], &[]], [false, false]);
+    names_none(&w, "h2");
+    assert_eq!(on(None).await, [true, false]);
+    hears(&w, "h2", Some("there"), 3.0).await;
+    hears(&w, "h1", Some("here"), 2.0).await;
+    assert_eq!((on(None).await, on(Some("there")).await, on(Some("here")).await), ([true, false], [false, true], [true, false]));
+    hears(&w, "h2", None, 1.0).await;
+    assert_eq!((on(None).await, on(Some("here")).await), ([false, true], [true, false]));
+    // one that is down is told nothing
+    goes_down(&w, 1);
+    assert_eq!(on(None).await, [true, false]);
+}

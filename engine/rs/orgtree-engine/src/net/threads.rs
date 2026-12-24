@@ -520,7 +520,7 @@ async fn hub_to_create(engine: &Engine, org_id: i64, address: &str, need_picture
     // of them supports threads, then prefer that one and don't refuse because any hub doesnt support it". The
     // hub a plain message would take is asked first, then every other connected hub that lists the contact.
     let mut tried: Vec<Tried> = Vec::new();
-    let first = first_hub(engine, p, address).await?;
+    let first = hubs_now(engine, p, address, None).await?.into_iter().next();
     let rest = p.hubs.iter().filter(|(hid, addr)| first.as_ref().map(|f| f.0.as_str()) != Some(hid.as_str()) && lists(engine, addr, address));
     for (hid, addr) in first.iter().chain(rest) {
         if !up(hid) {
@@ -537,28 +537,38 @@ async fn hub_to_create(engine: &Engine, org_id: i64, address: &str, need_picture
     crate::refuse!(Unprocessable, "{why}");
 }
 
-/// The hub a message to this contact in the main conversation would take now, or take first.
+/// The hubs a message to this contact would take now, the first one first; none that is down. `thread`: its name
+/// and the hubs that hold it, `{hub: id}`; None: the main conversation. What a message quotes and carries isn't
+/// known here.
 #[nolog]
-async fn first_hub(engine: &Engine, p: &Part, address: &str) -> Result<Option<(String, String)>> {
-    let row = engine
-        .db
-        .get()
-        .await?
-        .query_opt(
-            "SELECT hub FROM ot.org_inbox WHERE org_id=$1 AND peer=$2 AND dir='in' AND hub_thread IS NULL AND set_aside_at IS NULL
-              ORDER BY at DESC, id DESC LIMIT 1",
-            &[&p.org_id, &format!("@net:{address}")],
-        )
-        .await?;
+pub(super) async fn hubs_now(engine: &Engine, p: &Part, address: &str, thread: Option<(&str, &serde_json::Map<String, Value>)>) -> Result<Vec<(String, String)>> {
+    let latest = |of: &str| format!("SELECT hub FROM ot.org_inbox WHERE org_id=$1 AND peer=$2 AND dir='in' AND {of} AND set_aside_at IS NULL ORDER BY at DESC, id DESC LIMIT 1");
+    let peer = format!("@net:{address}");
+    let c = engine.db.get().await?;
+    let row = match thread {
+        Some((name, _)) => c.query_opt(&latest("hub_thread=$3"), &[&p.org_id, &peer, &name]).await?,
+        None => c.query_opt(&latest("hub_thread IS NULL"), &[&p.org_id, &peer]).await?,
+    };
+    drop(c);
     let wrote: Option<String> = row.and_then(|r| r.get(0));
-    let ways = super::ways(engine, p, address, None, &[], None, None, wrote.as_deref());
+    // in a thread the hub they last wrote through is preferred as well (`net::drain`)
+    let recent = wrote.as_deref().filter(|_| thread.is_some());
+    let ways = super::ways(engine, p, address, thread.map(|(_, refs)| refs), &[], None, recent, wrote.as_deref());
     use super::payload::routes::{choose, Choice};
     let chosen = match choose(engine, p, address, &ways, 0) {
-        Choice::One(hub, _) => Some(hub),
-        Choice::Several(legs) => legs.into_iter().next().map(|l| l.hub),
-        Choice::AsBefore | Choice::Wait => None,
+        Choice::One(hub, _) => vec![hub],
+        Choice::Several(legs) => legs.into_iter().filter(|l| !l.owed).map(|l| l.hub).collect(),
+        Choice::AsBefore | Choice::Wait => Vec::new(),
     };
-    Ok(chosen.and_then(|id| p.hubs.iter().find(|(h, _)| *h == id).cloned()).or_else(|| pick_hub(engine, p, address)))
+    let hubs: Vec<_> = chosen.iter().filter_map(|id| p.hubs.iter().find(|(h, _)| h == id).cloned()).collect();
+    if !hubs.is_empty() {
+        return Ok(hubs);
+    }
+    let usual = match thread {
+        Some((name, refs)) => hub_for(engine, p, address, name, refs, recent).ok(),
+        None => pick_hub(engine, p, address),
+    };
+    Ok(usual.into_iter().collect())
 }
 
 /// A connected hub that reaches the contact and cannot hold a new thread: how it is named, the version it

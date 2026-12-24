@@ -83,7 +83,7 @@ real model).
      twin of `ensure_holders`, which grants.
    - Safe start is not on.
    - The peer is in a cached hub roster. Typing never fetches one.
-   - The hub is the one the send would use (`pick_hub`), and the org is
+   - The hubs are those the send would take now (`threads::hubs_now`), and the org is
      registered there.
 3. **Heartbeats** (user 2026-10-13 22:34Z). `POST /api/typing {"to":
    [peers]}` with the org's credentials, every 500 ms while the call is
