@@ -1131,12 +1131,12 @@ pub async fn provider_subscription_inference(
 
 #[nolog]
 pub async fn mcp_servers(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
-    Ok(Json(e.providers.mcp_registry().public()))
+    Ok(Json(crate::providers::mcp::for_agents(&e, false).public()))
 }
 
 #[nolog]
 pub async fn mcp_servers_refresh(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
-    Ok(Json(e.providers.refresh_mcp_registry().public()))
+    Ok(Json(crate::providers::mcp::for_agents(&e, true).public()))
 }
 
 /// Only metadata leaves discovery. Refresh never writes a profile or touches

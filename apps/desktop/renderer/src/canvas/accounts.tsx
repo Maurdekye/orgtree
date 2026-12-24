@@ -16,6 +16,8 @@ import { TemplateDocumentsSetting } from './templates'
 import { MailHubSettings } from './hosthub'
 import { RemoteAccessSettings } from './remoteaccess'
 import { useRemoteAccess } from '../remoteaccess'
+import { LocalMcpSettings } from './localmcp'
+import { useLocalMcp } from '../localmcp'
 import { SettingsSearch, settingsSearchEscape } from './settingssearch'
 import { AppInstructionsSetting } from './appinstructions'
 import { useEffect, useRef, useState } from 'react'
@@ -327,12 +329,12 @@ export function UsageBars({ u }: { u: AccountUsage }) {
   )
 }
 
-type AppSettingsTab = 'about' | 'providers' | 'harnesses' | 'runtime' | 'mailhub' | 'remoteaccess'
+type AppSettingsTab = 'about' | 'providers' | 'harnesses' | 'runtime' | 'mailhub' | 'remoteaccess' | 'otherprograms'
   | 'display' | 'streamer' | 'defaults' | 'developer' | 'shortcuts'
 /** The tabs that hold only settings of this app on this computer. In a window of an
  *  organization on a remote engine they carry the badge "this computer"; the others show that
  *  engine's settings, with their few local groups marked one by one (`ThisComputer`). */
-const LOCAL_APP_TABS: ReadonlySet<AppSettingsTab> = new Set(['streamer', 'mailhub', 'remoteaccess', 'shortcuts', 'about'])
+const LOCAL_APP_TABS: ReadonlySet<AppSettingsTab> = new Set(['streamer', 'mailhub', 'remoteaccess', 'otherprograms', 'shortcuts', 'about'])
 // Strip order is the user's own list (2026-09-29): Providers, Runtime,
 // Display, Default org settings, Mail hub, Developer, About. The panel OPENS
 // on Providers, the first tab (user 2026-09-30), unless the caller asks for a
@@ -362,6 +364,9 @@ const APP_TABS: SettingsTab<AppSettingsTab>[] = [
   // them: app-wide like the mail hub (the switches are each organization's).
   // Only a desktop's own engine offers it; elsewhere the tab is not listed.
   { id: 'remoteaccess', label: 'Remote access' },
+  // programs on this computer that may act as the user (Claude Code); offered
+  // like Remote access, by a desktop's own engine alone
+  { id: 'otherprograms', label: 'Other programs' },
   // tools for looking inside the running engine; nothing here changes behaviour
   { id: 'developer', label: 'Developer' },
   // a read-only list of every key Orgtree binds (user 2026-10-14: in Settings
@@ -848,6 +853,7 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
   const remote = useRemoteHere()
   // this computer's own engine lets other computers in (a standalone engine and an older one do not)
   const sharing = !!useRemoteAccess()
+  const programs = !!useLocalMcp()
   const stripRef = useRef<HTMLDivElement | null>(null)
   useEffect(() => { if (target) setTab(target.tab as AppSettingsTab) }, [target?.seq])  // eslint-disable-line react-hooks/exhaustive-deps
   useSettingsTarget(stripRef, target, !!target && tab === target.tab)
@@ -968,7 +974,7 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
   // In a window of an organization on a remote engine the engine's settings here are that
   // engine's (remotehere.ts); the panel says so and marks what is this computer's.
   const appTabs = (remote ? APP_TABS.map(item => LOCAL_APP_TABS.has(item.id) ? { ...item, note: 'this computer' } : item) : APP_TABS)
-    .filter(item => item.id !== 'remoteaccess' || sharing)
+    .filter(item => (item.id !== 'remoteaccess' || sharing) && (item.id !== 'otherprograms' || programs))
   return <><PinFrame kind="app-settings" title="App settings" panel="settings acct-panel"
     close={close} onEsc={() => addAccount || dataLocationDialogOpen ? undefined : pickerOpen ? setPickerOpen(false)
       : settingsSearchEscape() ? undefined : close()}>
@@ -1217,6 +1223,9 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
     </SettingsTabPanel>
     {sharing && <SettingsTabPanel id="remoteaccess" idBase="app-settings" active={tab === 'remoteaccess'}>
       <RemoteAccessSettings toast={toast} />
+    </SettingsTabPanel>}
+    {programs && <SettingsTabPanel id="otherprograms" idBase="app-settings" active={tab === 'otherprograms'}>
+      <LocalMcpSettings toast={toast} />
     </SettingsTabPanel>}
     <SettingsTabPanel id="streamer" idBase="app-settings" active={tab === 'streamer'}>
       <StreamingSettings />

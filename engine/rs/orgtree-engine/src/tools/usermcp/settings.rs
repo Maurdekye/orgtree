@@ -5,7 +5,7 @@ use axum::{extract::{Path, Query, State}, Json};
 #[nolog]
 pub(super) fn card() -> Value {
     user_card("orgtree_settings",
-        "Read/configure settings as the user. scope org requires the org endpoint; defaults, runtime and provider are engine-wide on either endpoint. action get (default) reads, configure requires settings object and uses existing desktop value checks. Org get returns stored/effective settings; org configure accepts org_dirs for folders. Defaults use the desktop compact_at fraction convention; org configure uses percent 50-95. Provider get reads cached discovery without refresh; configure needs provider and exactly one boolean switch in settings: enabled, apikey_fallback or subscription_inference. Global defaults/runtime and provider changes affect all orgs. No generic HTTP/RPC passthrough.",
+        "Read/configure settings as the user. scope org needs an organization (its own endpoint, or org on the engine-wide one); defaults, runtime and provider are engine-wide on either endpoint. action get (default) reads, configure requires settings object and uses existing desktop value checks. Org get returns stored/effective settings; org configure accepts org_dirs for folders. Defaults use the desktop compact_at fraction convention; org configure uses percent 50-95. Provider get reads cached discovery without refresh; configure needs provider and exactly one boolean switch in settings: enabled, apikey_fallback or subscription_inference. Global defaults/runtime and provider changes affect all orgs. No generic HTTP/RPC passthrough.",
         json!({"scope":{"type":"string","enum":["org","defaults","runtime","provider"]},
             "action":{"type":"string","enum":["get","configure"]},
             "settings":{"type":"object"},"provider":{"type":"string"}}), &["scope"])
@@ -23,13 +23,13 @@ pub(super) async fn run(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, args
     let state=State(engine.clone());
     let value=match (scope,action) {
         ("org","get") => {
-            let org=org.ok_or_else(||anyhow::anyhow!("scope org requires /api/orgs/<slug>/mcp"))?;
+            let org=org.ok_or_else(||anyhow::anyhow!("scope org needs `org`: the organization's slug"))?;
             let client=engine.db.get().await?;
             let stored:Value=client.query_one("SELECT settings FROM ot.orgs WHERE id=$1",&[&org.id]).await?.get(0);
             json!({"stored":stored,"effective":crate::feed::groups::effective_settings_for(&stored,&engine.settings.defaults(),engine.cfg.standalone)})
         }
         ("org","configure") => {
-            let org=org.ok_or_else(||anyhow::anyhow!("scope org requires /api/orgs/<slug>/mcp"))?;
+            let org=org.ok_or_else(||anyhow::anyhow!("scope org needs `org`: the organization's slug"))?;
             crate::util::boxed(||crate::http::settings::save_org(state,Path(org.slug.clone()),Json(patch))).await.map_err(api)?.0
         }
         ("defaults","get") => crate::util::boxed(||crate::http::settings::get_defaults(state)).await.map_err(api)?.0,

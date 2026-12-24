@@ -163,6 +163,25 @@ pub(super) fn discover(providers: &super::Providers, refresh: bool) -> Arc<McpRe
     registry
 }
 
+/// What this engine may offer its agents: everything found, without a server that would make an agent
+/// the user here (`local_mcp::leads_here`).
+#[nolog]
+pub fn for_agents(engine: &crate::engine::Engine, refresh: bool) -> Arc<McpRegistry> {
+    let found = if refresh { engine.providers.refresh_mcp_registry() } else { engine.providers.mcp_registry() };
+    without_own(engine, found)
+}
+
+#[nolog]
+fn without_own(engine: &crate::engine::Engine, found: Arc<McpRegistry>) -> Arc<McpRegistry> {
+    let kept: Vec<_> = found.servers.iter().filter(|(_, definition)| !crate::local_mcp::leads_here(engine, definition)).cloned().collect();
+    if kept.len() == found.servers.len() {
+        return found;
+    }
+    tracing::info!(left_out = found.servers.len() - kept.len(), "MCP servers that lead to this engine's own user endpoint are not offered to agents");
+    let sources = found.sources.iter().filter(|(name, _)| kept.iter().any(|(k, _)| k == *name)).map(|(n, s)| (n.clone(), s.clone())).collect();
+    Arc::new(McpRegistry { servers: kept, sources, ..Default::default() })
+}
+
 #[nolog]
 fn read_cached(
     cache: &arc_swap::ArcSwap<McpRegistry>,
@@ -678,6 +697,20 @@ mod tests {
             assert!(!public.contains(secret));
         }
         assert_eq!(r.public()["details"][2]["transport"], "http");
+    }
+    /// What an agent granted every server (`*`) is given, and what the settings list, hold no way to
+    /// act as the user on this engine, whatever name the user saved it under.
+    #[test]
+    fn mcp_import_offers_no_server_that_leads_to_this_engines_own_user_endpoint() {
+        let root = std::env::temp_dir().join(format!("orgtree-mcp-own-{}", uuid::Uuid::new_v4()));
+        let engine = crate::engine::Engine::for_tests(root);
+        let own = json!({"type":"http","url":"http://127.0.0.1:7432/orgtree/mcp","headers":{"Authorization":"Bearer x"}});
+        let other = json!({"type":"http","url":"https://invalid.test/mcp"});
+        let found = Arc::new(merge(vec![("claude-code", "my-orgs".into(), own), ("claude-code", "docs".into(), other)]));
+        assert_eq!(found.servers.len(), 2);
+        let offered = without_own(&engine, found);
+        assert_eq!(offered.public()["servers"], json!(["docs"]));
+        assert_eq!(offered.public()["details"][0]["sources"], json!(["claude-code"]));
     }
     #[test]
     fn mcp_import_skips_generated_disabled_and_invalid() {

@@ -1,6 +1,12 @@
-//! The user MCP endpoint's tool set (standalone mode, user ruling
-//! 2026-10-16: remote MCP acts as the user). The HTTP side is
-//! `http::usermcp`; every call there already carries the standalone token.
+//! The user MCP endpoint's tool set (user ruling 2026-10-16: remote MCP acts
+//! as the user). A standalone engine serves it over `http::usermcp`, where
+//! every call already carries the standalone token; a desktop serves it to
+//! other programs on its computer over `local_mcp`, where every call carries
+//! that endpoint's key.
+//!
+//! The engine-wide endpoint (`org` is `None`) serves every tool: one that
+//! works in an organization takes the organization's slug as `org`. The
+//! endpoint of one organization serves that one's tools without it.
 //!
 //! This is deliberately NOT the agent dispatcher with a fake caller: agent
 //! tools read the caller's own row and chain of command. Here each tool is
@@ -31,10 +37,9 @@ mod accounts;
 #[cfg(test)]
 mod integration_tests;
 
-/// Tools served without an org (`POST /api/mcp`): enough to find or create
-/// the org to manage.
+/// Tools that need no organization. On the engine-wide endpoint `ORG_TOOLS` come with them.
 const ORGLESS_TOOLS: &[&str] = &["orgtree_list_orgs", "orgtree_list_tiers", "orgtree_create_org", "orgtree_client_tokens", "orgtree_settings", "orgtree_accounts"];
-/// Tools served per org (`POST /api/orgs/{slug}/mcp`).
+/// Tools served per org (`POST /api/orgs/{slug}/mcp`), and engine-wide with `org`.
 const ORG_TOOLS: &[&str] = &[
     "orgtree_chart", "orgtree_list_orgs", "orgtree_list_tiers", "orgtree_message", "orgtree_send_notice",
     "orgtree_inbox", "orgtree_work", "orgtree_hire", "orgtree_retire", "orgtree_interrupt",
@@ -55,13 +60,15 @@ pub async fn handle(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, msg: &Va
         return json!({ "jsonrpc": "2.0", "id": 0, "result": {} });
     }
     if method == "tools/list" {
-        return mcp_handshake(msg, cards(org.is_some()));
+        let mut cards = cards(org.is_some());
+        cards.retain(|card| offered(engine, card["name"].as_str().unwrap_or("")));
+        return mcp_handshake(msg, cards);
     }
     let mut res = mcp_handshake(msg, Vec::new());
     if method == "initialize" {
         let whereabouts = match org {
             Some(o) => format!("organization {} ({})", o.name.load(), o.slug),
-            None => "no organization yet: orgtree_list_orgs lists them, orgtree_create_org makes one, then connect to /api/orgs/<slug>/mcp".to_string(),
+            None => "every organization on it: orgtree_list_orgs lists them, orgtree_create_org makes one, and the tools that work in one take its slug as `org`".to_string(),
         };
         res["result"]["instructions"] = json!(format!(
             "You are connected as the USER of this Orgtree engine, for {whereabouts}. \
@@ -73,11 +80,29 @@ pub async fn handle(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, msg: &Va
     res
 }
 
+/// Client tokens are a standalone engine's. A desktop has none, and whoever holds its key for
+/// other programs manages no key.
+#[logged]
+fn offered(engine: &Engine, name: &str) -> bool {
+    name != "orgtree_client_tokens" || engine.cfg.standalone
+}
+
+/// What `org` is to a tool on the engine-wide endpoint: `Some(true)` it must be given, `Some(false)`
+/// it may be, `None` the tool takes none (or has an `org` of its own).
+#[logged]
+fn org_argument(name: &str) -> Option<bool> {
+    if name == "orgtree_settings" { return Some(false); }
+    (ORG_TOOLS.contains(&name) && !ORGLESS_TOOLS.contains(&name)).then_some(true)
+}
+
 /// Reuse shared operation fields, but describe user authority and replace
 /// cards whose user handlers deliberately implement a smaller contract.
 #[logged]
 fn cards(org_scoped: bool) -> Vec<Value> {
-    let names = if org_scoped { ORG_TOOLS } else { ORGLESS_TOOLS };
+    let mut names: Vec<&str> = ORG_TOOLS.to_vec();
+    if !org_scoped {
+        names.extend(ORGLESS_TOOLS.iter().filter(|name| !ORG_TOOLS.contains(name)));
+    }
     let mut out: Vec<Value> = defs::list()
         .into_iter()
         .filter(|t| t["name"].as_str().map(|n| names.contains(&n)).unwrap_or(false))
@@ -149,7 +174,7 @@ fn cards(org_scoped: bool) -> Vec<Value> {
     if names.contains(&"orgtree_create_org") {
         out.push(json!({
             "name": "orgtree_create_org",
-            "description": "Create a new organization on this engine, as the user. `name` is required (letters or digits; the slug is derived from it); `dirs` optionally lists the org's granted folders. Then manage it through /api/orgs/<slug>/mcp.",
+            "description": "Create a new organization on this engine, as the user. `name` is required (letters or digits; the slug is derived from it); `dirs` optionally lists the org's granted folders. The answer has its slug, by which the other tools and endpoints name it.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -196,6 +221,15 @@ fn cards(org_scoped: bool) -> Vec<Value> {
     }
     for card in &mut out {
         card["inputSchema"]["additionalProperties"] = json!(false);
+        let Some(required) = card["name"].as_str().and_then(org_argument).filter(|_| !org_scoped) else { continue };
+        card["inputSchema"]["properties"]["org"] = json!({"type":"string",
+            "description": if required { "the organization's slug (orgtree_list_orgs)" } else { "scope org: the organization's slug (orgtree_list_orgs)" }});
+        if required {
+            match card["inputSchema"]["required"].as_array_mut() {
+                Some(list) => list.insert(0, json!("org")),
+                None => card["inputSchema"]["required"] = json!(["org"]),
+            }
+        }
     }
     out
 }
@@ -308,7 +342,26 @@ fn need_str<'a>(args: &'a Value, key: &str) -> Result<&'a str> {
 
 #[nolog]
 async fn dispatch(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, name: &str, args: &Value) -> Result<Done> {
+    if !offered(engine, name) {
+        crate::refuse!(BadRequest, "{name} is not on this user MCP endpoint");
+    }
     validate_args(org.is_some(), name, args)?;
+    // The engine-wide endpoint: the call names its organization, and goes on as on that one's own.
+    let (mut named, mut without_org) = (None, None);
+    if let Some(required) = org_argument(name).filter(|_| org.is_none()) {
+        match args["org"].as_str().map(str::trim).filter(|slug| !slug.is_empty()) {
+            Some(slug) => match engine.orgs.get(slug) {
+                Some(found) => named = Some(found),
+                None => crate::refuse!(NotFound, "no organization `{slug}` on this engine (orgtree_list_orgs names them by slug)"),
+            },
+            None if required => crate::refuse!(BadRequest, "`org` is required: the organization's slug (orgtree_list_orgs names them, orgtree_create_org makes one)"),
+            None => {}
+        }
+        let mut rest = args.clone();
+        rest.as_object_mut().map(|fields| fields.shift_remove("org"));
+        without_org = Some(rest);
+    }
+    let (org, args) = (org.or(named.as_ref()), without_org.as_ref().unwrap_or(args));
     match name {
         "orgtree_list_tiers" => return super::orgview::list_tiers(engine, args).await,
         "orgtree_list_orgs" => return list_orgs(engine, org).await,
@@ -319,7 +372,7 @@ async fn dispatch(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, name: &str
         _ => {}
     }
     let Some(org) = org else {
-        crate::refuse!(BadRequest, "{name} needs an organization: call it on /api/orgs/<slug>/mcp (orgtree_list_orgs names them)");
+        crate::refuse!(BadRequest, "{name} needs an organization (orgtree_list_orgs names them)");
     };
     match name {
         "orgtree_chart" => super::orgview::chart_as_user(engine, org, args).await,
@@ -575,7 +628,7 @@ mod tests {
     fn user_tree_cards_and_request_mapping() {
         for name in ["orgtree_move", "orgtree_reorder", "orgtree_retool", "orgtree_rehire", "orgtree_reallocate"] {
             assert!(names(true).iter().any(|n| n == name), "missing {name}");
-            assert!(!names(false).iter().any(|n| n == name));
+            assert!(names(false).iter().any(|n| n == name), "missing {name} engine-wide");
         }
         assert_eq!(tree_request("move", &json!({"moves":[{"node":"a","new_parent":"b"}]})).unwrap()["op"], "moves");
         assert_eq!(tree_request("move", &json!({"node":"a","new_parent":"b"})).unwrap()["op"], "move");
@@ -598,12 +651,50 @@ mod tests {
     }
 
     #[test]
-    fn orgless_cards_find_and_create_but_do_not_manage() {
+    fn the_engine_wide_endpoint_has_every_tool_once_and_asks_which_organization() {
         let n = names(false);
-        assert!(n.iter().any(|x| x == "orgtree_list_orgs"));
-        assert!(n.iter().any(|x| x == "orgtree_create_org"));
-        assert!(!n.iter().any(|x| x == "orgtree_chart"));
-        assert!(!n.iter().any(|x| x == "orgtree_message"));
+        for name in ORG_TOOLS.iter().chain(ORGLESS_TOOLS) {
+            assert_eq!(n.iter().filter(|x| x == name).count(), 1, "{name} listed once");
+        }
+        for card in cards(false) {
+            let name = card["name"].as_str().unwrap().to_string();
+            let (org, required) = (&card["inputSchema"]["properties"]["org"], card["inputSchema"]["required"].as_array().cloned().unwrap_or_default());
+            match name.as_str() {
+                "orgtree_list_orgs" | "orgtree_list_tiers" | "orgtree_create_org" => assert!(org.is_null(), "{name}: {org}"),
+                // an organization of their own to filter by or to bind a token to
+                "orgtree_accounts" | "orgtree_client_tokens" | "orgtree_settings" => assert!(org.is_object() && !required.contains(&json!("org")), "{name}"),
+                _ => assert!(org["type"] == "string" && required.contains(&json!("org")), "{name}: {required:?}"),
+            }
+        }
+        // an organization's own endpoint asks for none
+        for card in cards(true) {
+            let name = card["name"].as_str().unwrap();
+            if name != "orgtree_accounts" {
+                assert!(card["inputSchema"]["properties"]["org"].is_null(), "{name}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_engine_wide_call_goes_to_the_organization_it_names() {
+        let engine = Engine::for_tests(std::env::temp_dir().join("orgtree-usermcp-org-synthetic"));
+        engine.orgs.insert(crate::orgs::provisional(1, "synthetic-uuid".into(), "acme".into(), "Acme".into()));
+        let call = async |name: &str, args: Value| {
+            let said = handle(&engine, None, &json!({"id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).await;
+            (said["result"]["isError"] == true, said["result"]["content"][0]["text"].as_str().unwrap().to_string())
+        };
+        let (failed, why) = call("orgtree_chart", json!({})).await;
+        assert!(failed && why.contains("`org` is required"), "{why}");
+        let (failed, why) = call("orgtree_chart", json!({"org":"nobody"})).await;
+        assert!(failed && why.contains("no organization `nobody`"), "{why}");
+        // this one is found, and its handler is reached without `org` among its arguments
+        let (failed, why) = call("orgtree_interrupt", json!({"org":"acme","node":" "})).await;
+        assert!(failed && why.contains("`node` is required"), "{why}");
+        // a desktop has no client tokens to manage
+        let (failed, why) = call("orgtree_client_tokens", json!({})).await;
+        assert!(failed && why.contains("not on this user MCP endpoint"), "{why}");
+        let listed = handle(&engine, None, &json!({"id":1,"method":"tools/list"})).await.to_string();
+        assert!(listed.contains("orgtree_hire") && !listed.contains("orgtree_client_tokens"));
     }
 
     #[test]
@@ -642,7 +733,6 @@ mod tests {
         assert_eq!(props["references_only"]["description"], "subscribe: true: the agent's posts wait for a mention of the org or a reply to its posts, which brings them; unsaid: the org's value");
         assert!(!props["references_only"]["description"].as_str().unwrap().contains("org:"), "references_only is the agent's own value only (lead m05a6dc385af3)");
         assert_eq!(props["wake_on_reference"]["type"], "boolean");
-        assert!(!cards(false).iter().any(|c| c["name"] == "orgtree_feed"), "feeds need an organization");
     }
 
     #[test]
@@ -728,7 +818,6 @@ mod tests {
             json!({"action":"settings","mode":"closed"})] {
             assert!(validate_args(true, "orgtree_inbox", &args).is_err());
         }
-        assert!(validate_args(false, "orgtree_interrupt", &json!({"node":"worker"})).is_err());
         assert!(validate_args(true, "orgtree_watchdog", &json!({})).is_err());
     }
 

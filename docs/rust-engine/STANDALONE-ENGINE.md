@@ -157,8 +157,10 @@ standalone mode the engine serves stateless Streamable HTTP MCP (one
 JSON-RPC message per POST, one JSON answer; GET answers 405) behind the
 same token:
 
-- `POST /api/mcp` — `orgtree_list_orgs`, `orgtree_list_tiers`,
-  `orgtree_create_org`: enough to find or bootstrap an org.
+- `POST /api/mcp` — engine-wide: `orgtree_list_orgs`, `orgtree_list_tiers`,
+  `orgtree_create_org`, and since 2026-12-24 every tool of the per-org
+  endpoint too, each with a required `org` (the slug), so one connection can
+  create an organization and staff it.
 - `POST /api/orgs/{slug}/mcp` — `orgtree_chart`, `orgtree_list_orgs`,
   `orgtree_list_tiers`, `orgtree_message`, `orgtree_send_notice`,
   `orgtree_inbox`, `orgtree_work`, `orgtree_hire`, `orgtree_retire`,
@@ -172,7 +174,9 @@ ops (with the user's undo recording), `Who::User` on the docket,
 question-answer paths — so its authority is the user's by construction
 (`tools::usermcp`). Agent-only tools (status, ask, audiences, watchdogs,
 present/send-file, self/session tools…) are not listed; calling one is an
-honest error. Outside standalone mode the routes answer 404.
+honest error. Outside standalone mode the routes answer 404; a desktop serves
+the same tools to other programs on its computer from a listener of its own
+([local-mcp.md](local-mcp.md)).
 
 ### User tool-card boundary (2026-10-23)
 

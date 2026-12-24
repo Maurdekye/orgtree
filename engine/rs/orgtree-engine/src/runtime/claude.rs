@@ -126,6 +126,29 @@ mod fast_mode_tests {
     }
 }
 
+#[cfg(test)]
+mod mcp_source_tests {
+    use super::*;
+
+    /// Claude Code reads the MCP servers in the user's own settings unless it is told not to. Orgtree's
+    /// line for other programs is written there and acts as the user, so no agent may start without
+    /// the flag: a new session, a resumed one or a cache read.
+    #[test]
+    fn every_agents_claude_is_given_its_servers_by_orgtree_alone() {
+        for (resume, keepalive) in [(None, false), (Some("s-1"), false), (Some("s-1"), true)] {
+            let spec = SpawnSpec { exe: "claude".into(), cwd: ".".into(), model: "sonnet".into(), permission_mode: "default".into(), effort: None,
+                identity_file: "identity.md".into(), settings_file: "settings.json".into(), mcp_file: "servers.json".into(),
+                disallowed: vec![], allowed: vec![], add_dirs: vec![], resume: resume.map(str::to_string), new_session: "s-2".into(),
+                env: vec![], env_remove: vec![], keepalive, models_login: None, host: None };
+            let command = command(&spec);
+            let args: Vec<_> = command.as_std().get_args().map(|arg| arg.to_string_lossy().to_string()).collect();
+            let at = args.iter().position(|arg| arg == "--strict-mcp-config").expect("the user's own MCP servers are left out");
+            assert_eq!(args[at + 1..at + 3], ["--mcp-config", "servers.json"]);
+            assert_eq!(args.iter().filter(|arg| *arg == "--mcp-config").count(), 1);
+        }
+    }
+}
+
 #[logged]
 fn req_id(prefix: &str) -> String {
     format!("{prefix}_{}", REQ.fetch_add(1, Ordering::Relaxed))
