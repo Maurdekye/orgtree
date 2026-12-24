@@ -29,6 +29,9 @@ impl Connection {
         Ok(ClientIo { stream: TcpStream::from_std(socket)?,
             connection: Arc::new(Connection { peer, door, socket: handle, closed: AtomicBool::new(false) }) })
     }
+    /// The port of ours it came in at (asked on Windows only, `local_mcp::caller_process`).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn local_port(&self) -> Option<u16> { self.socket.local_addr().ok().map(|at| at.port()) }
     pub fn closed(&self) -> bool { self.closed.load(Ordering::Acquire) }
     pub fn close(&self) {
         self.closed.store(true, Ordering::Release);

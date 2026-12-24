@@ -113,6 +113,9 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/remotes/{id}/retry", post(crate::remote::api::retry))
         .route("/api/remotes/{id}/people", get(crate::remote::api::people))
         // what this desktop lets other computers open (remote_access/api.rs; the owner's own, 404 on a standalone engine)
+        // other programs on this computer (local_mcp/api.rs; this desktop's own, 404 on a standalone engine)
+        .route("/api/local-mcp", get(crate::local_mcp::api::get).put(crate::local_mcp::api::put))
+        .route("/api/local-mcp/key", post(crate::local_mcp::api::new_key))
         .route("/api/remote-access", get(crate::remote_access::api::overview).put(crate::remote_access::api::listening))
         .route("/api/remote-access/stop", post(crate::remote_access::api::stop))
         .route("/api/remote-access/orgs/{slug}", get(crate::remote_access::api::org).put(crate::remote_access::api::switch))
@@ -481,8 +484,9 @@ fn quiet_body(path: &str, headers: &axum::http::HeaderMap) -> bool {
         // A remote engine's token is typed into these bodies; omit them before
         // auth and on rejected/unrecognized descendants too.
         || path == "/api/remotes" || path.starts_with("/api/remotes/")
-        // A one-time code is shown once, in an answer of these routes; omit their bodies
+        // A key or a one-time code is shown once, in an answer of these routes; omit their bodies
         // before auth and on rejected/unrecognized descendants too.
+        || path == "/api/local-mcp" || path.starts_with("/api/local-mcp/")
         || path == "/api/remote-access" || path.starts_with("/api/remote-access/")
         // Template downloads contain copied private AGENTS.md text inside a
         // JSON string. Omit entire request/response bodies before auth and

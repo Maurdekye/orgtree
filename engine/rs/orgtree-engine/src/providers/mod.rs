@@ -11,7 +11,7 @@ pub mod agy_auth;
 mod codex_models;
 pub mod status_refresh;
 pub mod muse_models;
-mod mcp;
+pub mod mcp;
 pub(crate) mod plugins;
 pub(crate) mod skills;
 pub use mcp::McpRegistry;

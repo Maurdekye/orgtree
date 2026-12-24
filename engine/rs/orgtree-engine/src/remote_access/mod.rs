@@ -143,7 +143,7 @@ pub fn host_name(engine: &Engine) -> String {
 
 /// The token of a request at the door: `Authorization: Bearer`, and no other place.
 #[nolog]
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let value = values.next()?.to_str().ok()?;
     // two Authorization headers are nobody's honest request

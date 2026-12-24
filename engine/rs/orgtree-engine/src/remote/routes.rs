@@ -139,6 +139,8 @@ pub const LOCAL: &[&str] = &[
     "/api/remotes/{id}/retry",
     "/api/remotes/shown-as",
     "/api/remotes/{id}/people",
+    "/api/local-mcp",
+    "/api/local-mcp/key",
     "/api/remote-access",
     "/api/remote-access/stop",
     "/api/remote-access/orgs/{slug}",

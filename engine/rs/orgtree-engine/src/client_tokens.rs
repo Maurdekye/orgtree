@@ -186,6 +186,12 @@ impl Registry {
         Some((client.record.scope(), client.record.origin()))
     }
 
+    /// Is this the token of an active client? Asked about text, not by a request: nobody is seen.
+    pub fn is_key(&self, token: &str) -> bool {
+        let hash = hash(token);
+        self.clients.lock().is_ok_and(|clients| clients.iter().any(|client| constant_eq(client.record.hash.as_bytes(), hash.as_bytes())))
+    }
+
     /// Set or clear (`None`) what other people see for one client. Not part of
     /// `manage`: the user's MCP tool does not offer it.
     pub fn set_label(&self, id: &str, label: Option<&str>) -> Result<Value, ApiError> {

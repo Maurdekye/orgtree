@@ -52,6 +52,8 @@ pub struct Engine {
     pub remotes: crate::remote::Remotes,
     /// the computers this desktop lets open some of its organizations (remote_access/mod.rs)
     pub access: crate::remote_access::RemoteAccess,
+    /// other programs on this computer that may act as the user (local_mcp.rs)
+    pub local_mcp: crate::local_mcp::LocalMcp,
 }
 
 pub type EngineRef = Arc<Engine>;
@@ -84,6 +86,7 @@ impl Engine {
         let db = Pool::builder(mgr).max_size(1).runtime(Runtime::Tokio1).build().expect("an unconnected pool");
         let remotes = crate::remote::Remotes::open(&data_root);
         let access = crate::remote_access::RemoteAccess::open(&data_root);
+        let local_mcp = crate::local_mcp::LocalMcp::open(&data_root);
         let catalog = crate::providers::catalog::load_from_data_root(&data_root);
         let providers = crate::providers::Providers::with_catalog(catalog.clone());
         let cfg = Config { data_root, data_root_id: String::new(), desktop_token: String::new(), ui_dir: None, parent_pid: None,
@@ -119,6 +122,7 @@ impl Engine {
             live_feed: Default::default(),
             remotes,
             access,
+            local_mcp,
         })
     }
 }

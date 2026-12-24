@@ -3587,7 +3587,7 @@ impl Actor {
             .unwrap_or_default();
         let mut external = Vec::new();
         if !granted.is_empty() {
-            let registry = self.engine.providers.mcp_registry();
+            let registry = crate::providers::mcp::for_agents(&self.engine, false);
             for (name, cfg) in registry.servers.iter() {
                 if name != "orgtree" && granted.iter().any(|g| g == "*" || g == name) {
                     servers.insert(name.clone(), cfg.clone());
