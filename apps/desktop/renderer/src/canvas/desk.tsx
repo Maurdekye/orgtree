@@ -41,6 +41,7 @@ import { HeldThreadChips } from './hubthreadsui'
 import { HeldFeedChips } from './feeddesk'
 import { mailTargetIdentity } from './mailidentity'
 import { MailIdChip, MailRefChip } from './mailchip'
+import { MailThreadChip } from './threadchip'
 import { dismissUserMention, hasUnseenUserMention, markMentionJumpServed, useAgentMentions, useDeskMentionScope, useFreshMentionHighlight, useOrgMentionCandidates, useSeenMentions } from './agentmentions'
 import { useOrgView } from '../attention/mode'
 import { HaltControl, HaltStatus } from './haltcontrol'
@@ -5395,6 +5396,8 @@ export function ToolChip({ t, slug, nid, onMailLink, onWorkLink, onOpenDoc }: To
         {/* mail sends carry the inline link to the sent mail (user spec): the @mail: chip, straight to the exact mail in
             whichever box holds it. It replaced the "✉ open" button (USER 2026-10-31 m4ad918885ce9, m53e1fd94c038). */}
         {t.mail && onMailLink && <MailRefChip mail={mailTargetIdentity(slug, t.mail)} onOpen={() => onMailLink!(t.mail)} />}
+        {/* a message sent into a hub thread: the thread's own link beside the mail's (threadchip.tsx) */}
+        {!hidden && t.mail?.thread && t.mail.to.startsWith('@net:') && <>{' '}<MailThreadChip org={slug} peer={t.mail.to} name={t.mail.thread} /></>}
         {/* a DOCKET WRITE carries the same affordance (user 2026-09-05): the
             item the write acted on, opened and selected in the docket. `t.work`
             is set from the tool RESULT, so a failed call and the read actions
