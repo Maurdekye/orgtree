@@ -36,7 +36,7 @@ import { setButtonAgent } from '../buttoncolours'
 import { orgNavigationTooltip } from '../shell/orgnavigationbindings'
 import { agentNavProps, agentTooltipProps } from './agentnav'
 import { RetiredBadge } from './retiredbadge'
-import { objectNavProps } from './objectnav'
+import { objectNavProps, useObjectNavRegistry } from './objectnav'
 import { HeldThreadChips } from './hubthreadsui'
 import { HeldFeedChips } from './feeddesk'
 import { mailTargetIdentity } from './mailidentity'
@@ -2430,6 +2430,8 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     if (absorbStrandedDrafts(slug, node.id, node.generation)) setSentHistory(readHistory(slug, node.id))
   }, [slug, node.id, node.generation])
   const replyMenu = useContextMenu()
+  // the window's object menus (objectnavhost.tsx): a mail card asks it for the entries a link to that mail has
+  const objectNav = useObjectNavRegistry()
   // every fold this desk's transcript draws, held above the rows (foldstate.tsx)
   const folds = useFoldState()
   /** THE EVENT THE CONTEXT MENU WAS RAISED ON (user spec 2026-09-12: the
@@ -2495,7 +2497,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     )
     const onInnerObject = Boolean(innerObject && exact.contains(innerObject) && innerObject !== exact)
     ctxTarget.current = onInnerObject ? null : { id: event_id, el: exact }
-    replyMenu.open(e, [{ label: 'Reply', disabled: !source || staleIdentity,
+    const own: Parameters<typeof replyMenu.replace>[0] = [{ label: 'Reply', disabled: !source || staleIdentity,
       title: source ? 'Reply to this exact chat event' : 'This event has no durable source reference yet',
       onSelect: () => { if (source) {
         const mailSource = chat?.pending_mail?.find(m => m.event_id === event_id)?.from
@@ -2540,7 +2542,21 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
           return
         }
         finish(copy)
-      } }])
+      } }]
+    const menuId = replyMenu.open(e, own)
+    // A MAIL IN THE TRANSCRIPT ALSO HAS THE ENTRIES A LINK TO IT HAS (USER 2026-12-24 mc53202f71763: "view in xs
+    // transcript, inbox, outbox, chat, etc."): its View in group and Copy reference, asked of the mail link's own
+    // menu code (objectnavhost.tsx, kind `mail`) with the card as the anchor, so the two never drift. The card says
+    // which box holds the mail (events/segments.tsx `data-mail-box`) and its row which transcript this is
+    // (`data-mail-place`), so the view of this very transcript is left out. The link's "Copy message text" is this
+    // menu's Copy contents; a press on a link, chip or mention inside the mail keeps that object's own menu.
+    const linked = menuId !== undefined && mailId && !onInnerObject && exact.hasAttribute('data-mail-box')
+      ? objectNav?.current?.('mail', mailId, slug, exact) : null
+    if (linked) void Promise.resolve(linked).then(more => {
+      const extra = more.filter(x => x === 'sep' || 'kind' in x || x.label !== 'Copy message text')
+      while (extra[0] === 'sep') extra.shift()
+      if (extra.some(x => x !== 'sep')) replyMenu.replace([...own, 'sep', ...extra], menuId!)
+    }, () => { /* the transcript's own entries stand */ })
   }
   const sameReplyIdentity = useCallback((r: ReplyContext) => r.org === slug && r.agent === node.id
     && r.generation === (node.generation ?? 0), [slug, node.id, node.generation])
@@ -5397,9 +5413,14 @@ export function ToolChip({ t, slug, nid, onMailLink, onWorkLink, onOpenDoc }: To
           agent={id => <MailFrom from={id} />} />}
         {/* mail sends carry the inline link to the sent mail (user spec): the @mail: chip, straight to the exact mail in
             whichever box holds it. It replaced the "✉ open" button (USER 2026-10-31 m4ad918885ce9, m53e1fd94c038). */}
-        {t.mail && onMailLink && <MailRefChip mail={mailTargetIdentity(slug, t.mail)} onOpen={() => onMailLink!(t.mail)} />}
-        {/* a message sent into a hub thread: the thread's own link beside the mail's (threadchip.tsx) */}
-        {!hidden && t.mail?.thread && t.mail.to.startsWith('@net:') && <>{' '}<MailThreadChip org={slug} peer={t.mail.to} name={t.mail.thread} /></>}
+        {/* one link per mail sent: a message to several recipients is one mail each (the engine's `mails`), and
+            each link has the mail link's whole menu. A message sent into a hub thread: the thread's own link beside
+            the mail's (threadchip.tsx) */}
+        {(t.mails?.length ? t.mails : t.mail ? [t.mail] : []).map((m, i) => <Fragment key={m.id || i}>
+          {i > 0 && ' '}
+          {onMailLink && <MailRefChip mail={mailTargetIdentity(slug, m)} onOpen={() => onMailLink!(m)} />}
+          {!hidden && m.thread && m.to.startsWith('@net:') && <>{' '}<MailThreadChip org={slug} peer={m.to} name={m.thread} /></>}
+        </Fragment>)}
         {/* a DOCKET WRITE carries the same affordance (user 2026-09-05): the
             item the write acted on, opened and selected in the docket. `t.work`
             is set from the tool RESULT, so a failed call and the read actions

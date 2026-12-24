@@ -1443,6 +1443,8 @@ export interface ToolChip {
   presentation?: { id: string; title: string; format?: 'markdown' | 'html' }
   /** `thread`: the hub thread a message to a `@net:` contact went out in (absent: the main conversation) */
   mail?: { id: string; to: string; thread?: string }
+  /** a message to several recipients: one mail per recipient (`mail` is the first) */
+  mails?: { id: string; to: string; thread?: string }[]
   /** a successful `orgtree_work` MUTATION names the item it acted on, so the
    *  chip can offer to open it. Absent on a failed call and on the read
    *  actions, neither of which has an item to open. */

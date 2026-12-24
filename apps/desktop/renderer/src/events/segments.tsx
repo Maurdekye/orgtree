@@ -214,7 +214,10 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
   return <section
         {...surface} className={'turn-mail ' + surface.className + (isReactionWake ? ' turn-mail-reaction' : '') + (isNotice ? ' passive event-notice' : '') + (row.urgent ? ' urgent-mail' : '')} data-mail-id={annotation ? undefined : row.id ?? undefined}
         data-reply-mail={annotation ? undefined : row.id ?? undefined} data-reply-event={!annotation && row.id ? `mail:${row.id}` : undefined}
-        data-reply-sender={row.from} data-reply-quote={row.body}>
+        data-reply-sender={row.from} data-reply-quote={row.body}
+        // which box holds this mail: the agent's own, whose transcript shows it. The transcript's right-click menu asks
+        // the mail link's menu code with this card as its anchor (canvas/mailidentity.ts `mailIdentityAt`; desk.tsx)
+        data-mail-box={!annotation && row.id && nid ? 'node' : undefined} data-mail-node={!annotation && row.id && nid ? nid : undefined}>
         <header className="turn-mail-head event-head">{feedDigest ? null : card(row, false, "header")}{row.urgent && <span className="urgentkind" title={row.urgent_reason ? `urgent — ${row.urgent_reason}` : 'urgent'}>urgent</span>}<time>{fmtFull(row.at)}</time><MessageTokens own={own} envelope={envelope} />
           {feedDigest && <><FeedDigestHead d={feedDigest} world={world} onOpen={onOpen} /><span className="event-row-kind">{row.kind}</span></>}
           {!feedDigest && decoded.kind !== 'known' && !ordinaryLegacy && !isReactionWake && <>
