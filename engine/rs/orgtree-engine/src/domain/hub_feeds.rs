@@ -151,6 +151,16 @@ pub(crate) fn over(mailbox: Option<Right>, thread: bool) -> Option<Right> {
     }
 }
 
+/// `over` for one need: a feed thread only ever adds, so a weak link keeps what it may do and the thread may not (the
+/// feed's name and picture, another agent's post).
+#[nolog]
+fn over_for(mailbox: Option<Right>, thread: bool, need: Need) -> Option<Right> {
+    match (mailbox, need) {
+        (Some(Right::Weak), Need::Manage | Need::Remove) => mailbox,
+        _ => over(mailbox, thread),
+    }
+}
+
 /// What a call needs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Need {
@@ -160,6 +170,8 @@ pub enum Need {
     React,
     /// the feed's own name and picture: never with a feed thread
     Manage,
+    /// withdraw one of the org's posts: with a feed thread, only what the agent wrote itself
+    Remove,
 }
 
 impl Need {
@@ -168,7 +180,7 @@ impl Need {
         match self {
             Need::Inspect => "inspect",
             Need::Subscribe => "subscribe",
-            Need::Write | Need::Manage => "write",
+            Need::Write | Need::Manage | Need::Remove => "write",
             Need::React => "react",
         }
     }
@@ -304,7 +316,7 @@ pub async fn require_on(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, n
         Standing::Gated => None,
         Standing::Has(r) => {
             let thread = r != Some(Right::Holder) && super::hub_feed_threads::bound(&**e.db.get().await?, org, agent_id, f).await?;
-            over(r, thread)
+            over_for(r, thread, need)
         }
     };
     decide(has, need)
@@ -332,7 +344,7 @@ pub async fn reach(e: &Arc<Engine>, org: i64, agent_id: i64, raw: Option<&str>, 
         match own.len() {
             0 => {}
             1 => {
-                decide(Some(Right::Thread), need)?;
+                decide(over_for(has, true, need), need)?;
                 return Ok(own.into_iter().next());
             }
             _ => {
@@ -360,7 +372,7 @@ fn decide(has: Option<Right>, need: Need) -> Result<Right> {
             "a feed thread lets you read, post, react and subscribe in that feed; its name and picture need the org mailbox or a weak link to it",
         )),
         (Some(Right::Thread), _) => Ok(Right::Thread),
-        (Some(Right::Weak), Need::Inspect | Need::Write | Need::React | Need::Manage) => Ok(Right::Weak),
+        (Some(Right::Weak), Need::Inspect | Need::Write | Need::React | Need::Manage | Need::Remove) => Ok(Right::Weak),
         (Some(Right::Weak), Need::Subscribe) => Err(refusal(
             need,
             Some(Right::Weak),
@@ -1956,7 +1968,7 @@ async fn replay(e: &Arc<Engine>, org: i64, agent_id: i64, row: i64) -> Result<Se
 /// Withdraw one of the org's own posts (the hub refuses a post that isn't the org's). Its line stays in the store.
 #[logged]
 pub async fn remove(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_id: &str, op: &str) -> Result<()> {
-    if require_on(e, org, agent_id, f, Need::Write).await? == Right::Thread {
+    if require_on(e, org, agent_id, f, Need::Remove).await? == Right::Thread {
         // with a feed thread, only what the agent wrote itself; the same words whether or not the post exists
         let own = e
             .db
@@ -2830,12 +2842,14 @@ pub(crate) enum Which {
     On(i64),
 }
 
-/// SQL: whether the live subscription `s` of the agent `a` is the org mailbox's and not only a feed thread's. Read
-/// without the engine's settings, so an agent whose holder's right comes from its project counts as a feed thread's
-/// while it also has one.
+/// SQL: whether the live subscription `s` of the agent `a` is the org mailbox's and not only a feed thread's: the
+/// holder's right as `right_with` reads it, a live grant that isn't paused (`orginbox::holder_rows`), or a top-level
+/// agent while nobody holds the mailbox.
 const BY_MAILBOX: &str = "(NOT EXISTS (SELECT 1 FROM ot.hub_feed_links l WHERE l.feed_id = s.feed_id AND l.agent_id = s.agent_id AND l.ended_at IS NULL)
-    OR EXISTS (SELECT 1 FROM ot.audiences au WHERE au.org_id = s.org_id AND au.grantee = a.name AND au.grantor = '@extern' AND au.revoked_at IS NULL)
-    OR coalesce(ot.outside_top_level(a.id), false))";
+    OR EXISTS (SELECT 1 FROM ot.audiences au WHERE au.org_id = s.org_id AND au.grantee = a.name AND au.grantor = '@extern' AND au.revoked_at IS NULL AND NOT au.paused)
+    OR (coalesce(ot.outside_top_level(a.id), false)
+        AND NOT EXISTS (SELECT 1 FROM ot.audiences au JOIN ot.agents h ON h.org_id = au.org_id AND h.name = au.grantee
+                         WHERE au.org_id = s.org_id AND au.grantor = '@extern' AND au.revoked_at IS NULL AND NOT au.paused AND h.state = 'live')))";
 
 /// Whether a feed's live subscriptions are feed threads' alone: then a weak link's replies don't come, as when the org
 /// is not subscribed. False with no subscription at all (what then follows is the org subscription's own state).

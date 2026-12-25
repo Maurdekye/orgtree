@@ -39,7 +39,7 @@ fn need_of(action: &str) -> Option<feeds::Need> {
     Some(match action {
         "unsubscribe" => return None,
         "subscribe" => feeds::Need::Subscribe,
-        "remove" => feeds::Need::Write,
+        "remove" => feeds::Need::Remove,
         "name" | "picture" => feeds::Need::Manage,
         _ => feeds::Need::Inspect,
     })

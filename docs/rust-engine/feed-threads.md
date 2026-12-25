@@ -24,7 +24,8 @@ subscription and now look at the MAILBOX's subscriptions only, so that a feed th
 ## 2. What the agent may do, and where it is checked
 
 `hub_feeds::Right` gets `Thread`, and a right is asked for a feed (`require(…, Some(feed), need)`). For one feed the order
-is: mailbox holder, then feed thread, then weak link. Every existing check goes through it:
+is: mailbox holder, then feed thread, then weak link. A feed thread only adds rights: a weak link that also has one keeps
+the feed's name and picture and the removal of any of the org's posts. Every existing check goes through it:
 
 | | with a feed thread, on its feed | checked in |
 | --- | --- | --- |

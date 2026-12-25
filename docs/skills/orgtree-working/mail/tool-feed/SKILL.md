@@ -34,6 +34,7 @@ A feed thread is for an agent that should follow or answer in one feed without h
 - Your feed threads are listed in ORG STATE and the chart, with the feed's address and whether you are subscribed. `list` shows exactly those feeds, and any other feed is refused.
 - Opening it subscribed you. Everything about subscribing below applies, with your own choices, digests and read record. You may unsubscribe and still read and post.
 - **References:** a mention of your org's address counts for you as for every subscriber. A reply counts only when it answers a post you wrote yourself. A reply to your post is an ordinary post for the mailbox holders, so a feed thread never changes what reaches them.
+- If you also hold a weak link to the org mailbox, you keep everything it allows. But in a feed you have a feed thread with, replies reach you through your subscription only: after you unsubscribe there, none arrive by themselves.
 - Your posts go out as the org. No agent's name leaves the org.
 - It ends when it is closed, when you are retired, or when the feed is removed on its hub. It gives no outside mail and no other feed.
 
