@@ -1202,7 +1202,7 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
     // the desktop and the user tools act for the named agent, with that agent's own right (K31)
     let _ = by;
     require_on(e, org, agent_id, f, Need::Subscribe).await?;
-    subscribe_with(e, org, agent_id, f, a, None).await
+    crate::util::boxed(|| subscribe_with(e, org, agent_id, f, a, None)).await
 }
 
 /// `subscribe` once the right is known. `bind`: opening a feed thread (`hub_feed_threads::open`), whose link is
@@ -1298,7 +1298,7 @@ pub(crate) async fn subscribe_with(e: &Arc<Engine>, org: i64, agent_id: i64, f: 
     changed(e, org);
     crate::domain::hub_feed_events::subscribed(e, org, agent_id, f, &choices, org_ro).await;
     if joined {
-        if let Err(err) = crate::domain::hub_feed_intake::settle(e, org).await {
+        if let Err(err) = crate::util::boxed(|| crate::domain::hub_feed_intake::settle(e, org)).await {
             tracing::warn!(org, feed = %f.slug, error = %format!("{err:#}"), "feeds: the org's subscription waits for the next pass");
         }
     }
@@ -1318,12 +1318,12 @@ pub(crate) async fn subscribe_with(e: &Arc<Engine>, org: i64, agent_id: i64, f: 
     // (`limit` above 0) already reads that far (`agent_page`'s fill); without one it is done here, best-effort: a
     // failed read leaves the number unknown until a read, and the subscription stands. Covered already: no request.
     if limit == 0 {
-        if let Err(err) = pages::fill(e, org, &o.h, o.feed, &f.slug, o.head, 1, o.cap, false).await {
+        if let Err(err) = crate::util::boxed(|| pages::fill(e, org, &o.h, o.feed, &f.slug, o.head, 1, o.cap, false)).await {
             tracing::warn!(org, feed = %f.slug, error = %format!("{err:#}"), "feeds: the feed's history was not read at subscribe; its unread number waits for a read");
         }
     }
     let ask = pages::Ask { before: Some(o.head + 1), unread_only: a.unread_only.unwrap_or(true), limit, ours: false, incoming: false };
-    let mut page = agent_page(e, org, agent_id, &o, f, &ask).await?;
+    let mut page = crate::util::boxed(|| agent_page(e, org, agent_id, &o, f, &ask)).await?;
     page.newer = None;
     page.newer_unread = None;
     page.unread_cursor = None;
