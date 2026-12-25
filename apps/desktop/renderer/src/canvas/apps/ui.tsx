@@ -9,6 +9,7 @@ import {desktop} from '../../desktop'
 import {useContextMenu,type MenuEntry} from '../contextmenu'
 import {windowExitStarted} from '../../windowlayout'
 import {customAppsRequest} from '../../api'
+import {noteStallAction} from '../../stallactions'
 import {activateApps,changeApps,createdAt,isRunning,loadAppsMenu,markAppsSeen,useApps} from './store'
 import {devicePopout,lastDocked,rememberDocked,setDevicePopout,useDevicePopout,useEngineHostDesktop} from './devicepopout'
 import {samplePanels,syncPanelRuntime,usePanelCpu} from './runtime'
@@ -216,6 +217,7 @@ function PanelBody({slug,app,panel,shown,behind,layer,frame,motion}:{slug:string
   useLayoutEffect(()=>{const hold=held.current;if(hold&&panel.rev>=hold.rev){held.current=null;setPreview(null)}},[panel.rev])
   fns.current={move,end,cancel}
   useEffect(()=>()=>untrack.current?.(),[])
+  useEffect(()=>{if(!shown)return;noteStallAction('open','app');return()=>noteStallAction('close','app')},[shown])
   return <><section ref={frame} className="settings custom-app-window" data-custom-panel={panel.id} data-motion={motion} data-parked={!shown||undefined} data-detached={surface?.detached||undefined} data-sizing={sizing||undefined} data-centered={panel.placement.mode==='float'&&!surface?.detached||undefined} data-pinned={!!rect||undefined} style={style} onPointerDownCapture={layer?()=>raisePinSurface(layer.key):undefined} onPointerDown={e=>e.stopPropagation()} onWheel={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
     <header className="modalpin-bar on custom-app-title" onPointerDown={e=>start(e,'move')} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={cancel}>
       <AppsIcon/><strong className="modalpin-name" title={app.name+' · '+panel.label}>{app.name} · {panel.label}</strong>

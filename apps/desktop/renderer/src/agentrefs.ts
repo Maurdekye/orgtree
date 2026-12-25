@@ -1,6 +1,7 @@
 /** Exact identity facts for agents a partial tree does not carry.
  * An answer is valid only for the catalog it was read from: a caller asks with
  * its tree's catalog and never sees an answer about a different graph. */
+import { noteStallTrigger } from './stallactions'
 import { MAX_REFERENCES } from './foregroundtree'
 import type { AgentReference, ForegroundReferences } from './foregroundtree'
 
@@ -49,6 +50,7 @@ export class AgentReferences {
         for (const id of batch) this.store(org, id, { catalog, error: true, asked: catalog })
       }).finally(() => {
         keys.forEach(key => this.inflight.delete(key))
+        noteStallTrigger('agent-refs')
         this.listeners.forEach(fn => fn())
       })
     }

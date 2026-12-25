@@ -8,7 +8,8 @@
    Everything is passive: observers and counters, no timer of its own, nothing written while nothing stalls. */
 import { RateCap, STALL_MIN_MS } from '../../../../packages/contracts/stall'
 import { readStreamerStats } from './streamerstats'
-import { mainWindowShown } from './mainwindow'
+import { mainWindowShown, onMainWindowShown } from './mainwindow'
+import { noteStallAction, stallActions, stallTriggers } from './stallactions'
 import type { StallContext, StallCountGetters } from '../../../../packages/contracts/stall'
 
 type Any = Record<string, any>
@@ -236,6 +237,7 @@ export class StallWatch {
       ws: { frames: ws.n, bytes: ws.size },
       react: { commits_in: this.env.commits.count(start, end), commits_2s: this.env.commits.count(start - 2000, start) },
       ctx: getStallContext(),
+      actions: stallActions(start, end), triggers: stallTriggers(start, end),
       selectionchange: { in: this.selections.count(start, end), before_2s: this.selections.count(start - 2000, start) },
       counts: {
         agents: read(getters.agents), projects: read(getters.projects), watchdogs: read(getters.watchdogs), open_panels: read(getters.open_panels),
@@ -290,6 +292,10 @@ export function installStallWatch(win: Any = window as Any): StallWatch | null {
   // key and selection COUNTS only: the handler reads neither the key nor the selection
   doc.addEventListener('keydown', () => watch.noteKey(win.performance.now()), { capture: true, passive: true })
   doc.addEventListener('selectionchange', () => watch.noteSelection(win.performance.now()), { passive: true })
+  // coming back to this window: the native side's show or restore, Chromium's own (a covered window), and the focus
+  onMainWindowShown(shown => { if (shown) noteStallAction('window-shown') })
+  doc.addEventListener('visibilitychange', () => { if (doc.visibilityState === 'visible') noteStallAction('window-shown') })
+  win.addEventListener?.('focus', () => noteStallAction('window-focus'))
   installed = watch
   return watch
 }

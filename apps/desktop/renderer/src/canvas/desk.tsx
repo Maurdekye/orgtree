@@ -3,6 +3,7 @@ import { effectiveReports } from './shared'
 import { Fragment } from 'react'
 import { focusComposerAutomatically, focusComposerBackground } from '../composerfocus'
 import { noteDraftSave } from '../stallwatch'
+import { noteStallAction, noteStallTrigger } from '../stallactions'
 import { resizeComposer } from '../composerautosize'
 import { ShellOutputContext, LiveShellOutput } from '../shelloutput'
 import { DeskModelButton } from './deskmodel'
@@ -253,6 +254,7 @@ export const pulseAgeClock = () => {
   const next = Math.floor(Date.now() / 1000)
   if (next === ageClockSecond) return
   ageClockSecond = next
+  noteStallTrigger('clock')
   for (const fn of [...ageClockSubs]) fn()
 }
 /** the shared second, for a `useSyncExternalStore` snapshot. When no subscriber
@@ -2305,6 +2307,8 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   onRecenter, onJump, maxTop, pxc, bare = false, compact = false,
   compactAt, onMailLink, onWorkLink, onOpenDoc, onPin, openPresentedRequest,
   staleIdentity = false, onDismiss, hidePopout = false, eligible = true, onMakeAttention }: DeskChatProps) {
+  useState(() => noteStallAction('open', 'desk'))
+  useEffect(() => () => noteStallAction('close', 'desk'), [])
   const node = useNodeMetadata(slug, baseNode)
   const orgRecords = useOrgRecords(slug)
   const enterKey = useComposerEnter()

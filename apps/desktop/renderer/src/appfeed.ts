@@ -4,6 +4,7 @@ import { AppFeedConnection } from '../../../../packages/contracts/app-feed-conne
 import type { AppSnapshot } from '../../../../packages/contracts/app-feed'
 import { req } from './api'
 import { onLiveBump } from './livebus'
+import { noteStallTrigger } from './stallactions'
 
 const listeners = new Set<() => void>()
 let revision = 0
@@ -12,7 +13,7 @@ const connection = new AppFeedConnection({
   socket(receive, closed) {
     const protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
     const socket = new WebSocket(`${protocol}//${location.host}/api/app/ws`)
-    socket.onmessage = event => receive(String(event.data))
+    socket.onmessage = event => { noteStallTrigger('app-feed'); receive(String(event.data)) }
     socket.onclose = closed
     socket.onerror = () => socket.close()
     return socket

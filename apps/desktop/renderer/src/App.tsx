@@ -1,5 +1,7 @@
 import { setStreamerOrgs, useStreamerMode } from './streamer'
 import { setStallContext } from './stallwatch'
+import { noteStallTrigger } from './stallactions'
+import type { StallTrigger } from '../../../../packages/contracts/stall'
 import { useAttractMode } from './attract/pref'
 import { SettingsSaveStatus, settingNumber, useSettingsAutosave } from './settingsautosave'
 import { ConflictNotice, conflictSentence, orgSettingWords, saveConflictOf } from './saveconflict'
@@ -473,6 +475,9 @@ function createUsageIndicatorStore(): UsageIndicatorStore {
   }
   return store
 }
+/** what the stall log calls the org socket's frames (stallactions.ts) */
+const FRAME_TRIGGER: Record<string, StallTrigger> = { record_changes: 'records', record_reset: 'records', record_snapshot: 'records', record_subscribed: 'records',
+  agent_runtime: 'runtime', node_stream: 'stream', mail: 'mail', docket_changed: 'docket', documents_changed: 'documents' }
 const UsageIndicatorContext = createContext<UsageIndicatorStore | null>(null)
 
 // Always-mounted isolated host for the six boot-gated side readouts (five
@@ -1534,6 +1539,7 @@ export default function App() {
       try { data = JSON.parse(ev.data) as WsEvent } catch { /* ignore */ }
       // EPIC Mode's tap: null (one check, arguments unevaluated) unless it is on
       epic?.frame(slug, data)
+      noteStallTrigger(FRAME_TRIGGER[data?.type ?? ''] ?? 'other')
       // custom_apps_changed refreshes Apps; custom_apps_history reaches open History lists
       if (customAppsFeed(slug, data as unknown as {type?: unknown; panel?: unknown} | null)) return
       // every docket write: ticket mention chips read their titles again (itemrefs.ts)

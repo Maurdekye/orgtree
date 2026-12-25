@@ -1,4 +1,5 @@
 import { beginOpen } from '../opentiming'
+import { noteStallAction } from '../stallactions'
 import { canvasBox, pinLayerFor, useCanvasBox, usePinSurface, raisePinSurface, readPinSurfaces, pinSnapId, pinSurfaceKey, useDeskOverlap, onViewportGeometry } from './pinspace'
 import { findPinSnap } from './pinSnap'
 import { MovableSurface, PopoutButton, PopoutWindowControls, useOverlayRoot, useCurrentOrg, useSurface, useSurfaceDocument } from '../popout'
@@ -856,6 +857,10 @@ export interface PinFrameProps {
  * class names and handlers, and their children unchanged.
  */
 export function PinFrame(props: PinFrameProps) {
+  // the stall log's "which panel was opening": the first draw is where opening it starts to cost (stallactions.ts)
+  useState(() => noteStallAction('open', props.kind))
+  const opened = useRef(props.kind)
+  useEffect(() => () => noteStallAction('close', opened.current), [])
   const org = useCurrentOrg()
   const pin = useModalPin(props.kind, org)
   // `usage` is deliberately NOT in the always-global list (user correction
