@@ -2,7 +2,7 @@
 
 ## Less lag on the canvas
 
-- **Zooming and opening panels no longer stutter while your agents are busy.** After every change in an organization,
+- **Zooming and opening panels stutter much less while your agents are busy.** After every change in an organization,
   such as a new mail or an updated ticket, each open desk used to redraw all of its messages, and the window stopped
   responding while it did. Now desks redraw only what changed. In a test organization with 44 active agents, tickets and
   mail arriving all the time and two long desks open, the window was blocked 68% of the time while zooming; with this
@@ -13,7 +13,8 @@
 
 ## Known
 
-- The first time something new is drawn, the graphics card can still make the window pause briefly.
+- The first time something new is drawn, the graphics card can still make the window pause, in our records for up to
+  about two seconds.
 - Opening the switchboard with many conversations can still take a moment.
 
 ## Diagnostics
