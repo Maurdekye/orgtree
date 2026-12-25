@@ -30,6 +30,7 @@ import { useCallback, useContext, useEffect, useSyncExternalStore } from 'react'
 import { OrgRecordContext } from './recordsession'
 import { watchNode } from './streamrooms'
 import { readToolTokens } from './tokenmetrics'
+import { noteStallTrigger } from './stallactions'
 import { acceptShellOutput } from './shelloutput'
 import type { ShellOutputFrame } from './shelloutput'
 import type { ToolTokenCount } from './types'
@@ -617,6 +618,7 @@ function patchEntry(e: Entry, p: Partial<Convo>, ownerVersion = e.ownerVersion):
     if (e.s[f as keyof Convo] !== v) { changed = true; break }
   }
   if (!changed) return
+  if (e.subs.size) noteStallTrigger('transcript')
   traceWriting(e, p)
   e.s = { ...e.s, ...p }
   e.subs.forEach((cb) => cb())

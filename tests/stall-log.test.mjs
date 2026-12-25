@@ -234,3 +234,17 @@ test('ST18 main diag:stall drops renderer-loaf from natively hidden/minimized wi
   const windowsSrc = fs.readFileSync(path.resolve(import.meta.dirname, '..', 'apps/desktop/main/windows.ts'), 'utf8')
   assert.match(windowsSrc, /setBackgroundThrottling\(!panelsAwake\.get\(window\)/, 'USER 2026-10-26: hidden panel JS timers stay unthrottled')
 })
+
+test('ST19 what was going on: actions and triggers keep fixed words, times and counts; anything else never lands', async () => {
+  const file = path.join(fresh(), STALL_LOG)
+  const log = new StallLog({ file: () => file })
+  log.write('renderer-loaf', { ms: 900, actions: [
+    { kind: 'zoom-in', what: null, at: -120.44, ms: 300, n: 7, name: 'secret' }, { kind: 'open', what: 'agent-team', at: 5, ms: 0, n: 1 },
+    { kind: 'steal', what: 'agent-team:cora', at: 'x' }], triggers: { docket: 3, 'link-names': 2, cora: 9, records: 'many' } })
+  log.write('renderer-loaf', { ms: 900 })
+  const [a, b] = await lines(file)
+  assert.deepEqual(a.actions, [{ kind: 'zoom-in', at: -120.4, ms: 300, n: 7 }, { kind: 'open', what: 'agent-team', at: 5, ms: 0, n: 1 }, { kind: 'other', what: 'other' }])
+  assert.deepEqual(a.triggers, { docket: 3, 'link-names': 2 })
+  assert.ok(!/cora|secret|many/.test(JSON.stringify(a)))
+  assert.ok(!('actions' in b) && !('triggers' in b), 'an older record gains neither')
+})

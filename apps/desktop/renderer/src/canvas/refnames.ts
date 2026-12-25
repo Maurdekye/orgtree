@@ -16,6 +16,7 @@
 // whatever answer it had, and is not asked again for RETRY_MS.
 
 import { useMemo, useSyncExternalStore } from 'react'
+import { noteStallTrigger } from '../stallactions'
 import type { RefOutcome } from './reflinks'
 import type { RefKind, TypedRef } from './workrefs'
 
@@ -109,6 +110,7 @@ class RefNames {
    *  again from the answers they have, with no read */
   touch(): void {
     this.version++
+    noteStallTrigger('link-names')
     for (const fn of this.subs) fn()
   }
 

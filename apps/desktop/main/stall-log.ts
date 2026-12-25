@@ -8,7 +8,7 @@ import { appendRotating, flushAppends } from './async-append'
 import path from 'node:path'
 import { STREAMER_TYPE_LIST, sensitiveSpans } from '../../../packages/contracts/streamer'
 import type { StreamerType, StreamerTypes } from '../../../packages/contracts/streamer'
-import { RateCap, STALL_CANVAS_BGS, STALL_PANELS, STALL_SCREENS, STALL_SRCS, STALL_WARMUP_OUTCOMES } from '../../../packages/contracts/stall'
+import { RateCap, STALL_ACTIONS, STALL_CANVAS_BGS, STALL_PANELS, STALL_SCREENS, STALL_SRCS, STALL_SURFACES, STALL_TRIGGERS, STALL_WARMUP_OUTCOMES } from '../../../packages/contracts/stall'
 import type { StallSrc } from '../../../packages/contracts/stall'
 
 export const STALL_LOG = path.join('diagnostics', 'ui-stalls.jsonl')
@@ -108,6 +108,13 @@ const context = (v: unknown) => {
     popout: c.popout === null || c.popout === undefined ? null : oneOf(c.popout, STALL_PANELS) }
 }
 
+/** what was going on (renderer/src/stallactions.ts): fixed words, times and counts; an older record has neither */
+const actions = (v: unknown) => v === undefined ? undefined : arr(v, 8).map(x => { const a = rec(x); return compact({
+  kind: oneOf(a.kind, STALL_ACTIONS), what: a.what === null || a.what === undefined ? undefined : oneOf(a.what, STALL_SURFACES),
+  at: num(a.at), ms: num(a.ms), n: int(a.n) }) })
+const triggers = (v: unknown) => { if (v === undefined) return undefined; const t = rec(v)
+  return compact(Object.fromEntries(STALL_TRIGGERS.map(k => [k, int(t[k])]))) }
+
 /** which canvas background was mounted (an enum) and whether its WebGL canvas existed */
 function canvasBg(v: unknown): { theme: string; webgl?: boolean } | undefined {
   if (v === undefined) return undefined
@@ -139,7 +146,7 @@ function body(src: StallSrc, r: Record<string, unknown>): Record<string, unknown
         route: redactRoute(f.route), method: oneOf(f.method, ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']), age_ms: num(f.age_ms) }) }),
       ws: compact({ frames: int(w.frames), bytes: int(w.bytes) }),
       react: compact({ commits_in: int(re.commits_in), commits_2s: int(re.commits_2s) }),
-      ctx: context(r.ctx),
+      ctx: context(r.ctx), actions: actions(r.actions), triggers: triggers(r.triggers),
       counts: compact({ agents: int(c.agents) ?? null, projects: int(c.projects) ?? null, watchdogs: int(c.watchdogs) ?? null,
         open_panels: int(c.open_panels) ?? null, dom_nodes: int(c.dom_nodes), text_nodes: int(c.text_nodes), max_depth: int(c.max_depth),
         dom_partial: bool(c.dom_partial), heap_mb: num(c.heap_mb), highlight_ranges: int(c.highlight_ranges),

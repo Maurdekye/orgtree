@@ -21,6 +21,7 @@ import { ORG_INBOX_CLOSED_TOOLTIP, isHubchatInstalled, orgInboxFeedOpener, orgIn
 import { ORG_INBOX_NOT_HERE } from './threadrefs'
 import type { MenuEntry } from './contextmenu'
 import { parseRef } from './workrefs'
+import { noteStallTrigger } from '../stallactions'
 import type { HubFeed, HubFeedThread, ToastFn } from '../types'
 import { getFeedPicture, lookupOrgFeeds, orgFeedThreadAction } from '../api'
 import type { FeedLookupItem } from '../api'
@@ -141,6 +142,7 @@ let version = 0
 
 function notify(): void {
   version++
+  noteStallTrigger('hub-feeds')
   for (const fn of listeners) fn()
 }
 

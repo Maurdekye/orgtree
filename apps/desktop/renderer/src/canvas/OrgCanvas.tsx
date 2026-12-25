@@ -27,6 +27,7 @@ import { placedInstance, useModalInstances } from './modalinstances'
 import { useCanvasAttract } from '../attract/canvas'
 import { useAttractRefuseQuestions } from '../attract/pref'
 import { registerStallCounts } from '../stallwatch'
+import { noteStallZoom } from '../stallactions'
 import { reportAttract } from '../streamrooms'
 import type { AttractPanel } from '../attract/canvas'
 import type { ReleaseVia } from '../attract/attract'
@@ -2486,6 +2487,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
       animRef.current = null
     }
     const from = { ...viewRef.current }
+    noteStallZoom(from.z, to.z)
     const glidingIn = to.z > from.z && from.z < Z_DESK
     animBusyRef.current = true
     glidingInRef.current = glidingIn
@@ -3378,6 +3380,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
         if (wasGlide) setView(v)
         return
       }
+      noteStallZoom(v.z, nv.z)
       // zooming MID-DRAG: keep the pan's origin agreeing with the camera this
       // zoom just wrote, or the next pointermove reverts it — see the camera
       // invariant above rebasePan. This is the doorway the user's bug came in.

@@ -19,6 +19,7 @@
 import type { HubFeedThread, HubThread, HubThreadPreset, HubThreadRequest, NetHub } from '../types'
 import type { TypedRef } from '../../../../../packages/contracts/reference-tokens'
 import type { InboxDragMode } from './shared'
+import { noteStallTrigger } from '../stallactions'
 
 /** The org mailbox as far as threads read it (the tree's `org_inbox`). */
 export interface ThreadInbox {
@@ -705,6 +706,7 @@ export function hubThreadHubsOf(org: string): readonly ThreadHub[] | null {
 /** Something a thread link is judged by changed without the list changing (the window's org mailbox registered). */
 export function touchHubThreads(): void {
   version++
+  noteStallTrigger('hub-threads')
   for (const fn of [...listeners]) fn()
 }
 export const subscribeHubThreads = (fn: () => void): (() => void) => { listeners.add(fn); return () => { listeners.delete(fn) } }

@@ -23,6 +23,22 @@ export type StallPanel = typeof STALL_PANELS[number]
 /** What the app tells the stall recorder about the view: fixed enums only, never a name, id or title. */
 export interface StallContext { screen: StallScreen; panel: StallPanel; popout: StallPanel | null }
 
+/** What was going on when it stalled (renderer/src/stallactions.ts): fixed words only. */
+export const STALL_ACTIONS = ['zoom-in', 'zoom-out', 'pan', 'open', 'close', 'window-shown', 'window-focus'] as const
+/** the kinds of surface an `open` or `close` names: a desk, an app window, or a panel's kind without its target
+ *  (renderer/src/modalkinds.ts). A panel missing here is recorded as `other`; tests/stallactions.test.tsx finds it. */
+export const STALL_SURFACES = ['desk', 'app', 'add-secondary-account', 'advanced-org', 'agent-docket', 'agent-gallery', 'agent-list', 'agent-team',
+  'app-settings', 'attention-desk', 'attention-queue', 'changelog', 'clear-account-mark', 'connections', 'data-location-move-result', 'defaults',
+  'delete-previous-data-location', 'doc', 'doc-docket', 'docket', 'draft-project-settings', 'draft-scope', 'gallery', 'inbox', 'langserver-browser',
+  'lineage', 'live-helpers', 'move-data-location', 'node-config', 'node-inbox', 'openrouter-picker', 'org-inbox', 'org-settings', 'project-desk',
+  'project-listeners', 'project-slots', 'provider-configuration', 'team-docket', 'team-gallery', 'usage', 'usage-history', 'watchdog', 'other'] as const
+/** the kinds of change that can make the page draw again */
+export const STALL_TRIGGERS = ['records', 'runtime', 'stream', 'mail', 'docket', 'documents', 'app-feed', 'transcript', 'link-names', 'hub-threads',
+  'hub-feeds', 'agent-refs', 'clock', 'other'] as const
+export type StallAction = typeof STALL_ACTIONS[number]
+export type StallSurface = typeof STALL_SURFACES[number]
+export type StallTrigger = typeof STALL_TRIGGERS[number]
+
 /** Counts the app registers getters for (null when nothing registered one). */
 export interface StallCountGetters { agents?: () => number; projects?: () => number; watchdogs?: () => number; open_panels?: () => number }
 
