@@ -41,6 +41,8 @@ export interface RefNameReader {
   read(org: string, ids: { kind: RefKind; id: string }[]): Promise<Map<string, unknown>>
   /** what the chip shows for one row of `org` */
   name(kind: RefKind, row: unknown, org: string): RefName
+  /** surfaces draw more of the row than `name` says (`refNames.row`), so any change of the row is announced */
+  rowShown?: boolean
 }
 
 type Known = { row: unknown } | { absent: true }
@@ -56,6 +58,7 @@ export const refKey = (kind: RefKind, id: string) => `${kind}:${id}`
  *  (`<contact address>/<name>`, hubthreads.ts `threadKey`). */
 export const refTarget = (ref: TypedRef): string => ref.kind === 'mail' ? `${ref.box ?? ''}/${ref.node ?? ''}/${ref.id}`
   : ref.kind === 'thread' ? `${ref.contact ?? ''}/${ref.id}` : ref.id
+const same = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b)
 const split = (key: string) => { const at = key.indexOf(':'); return { kind: key.slice(0, at) as RefKind, id: key.slice(at + 1) } }
 
 class RefNames {
@@ -160,10 +163,17 @@ class RefNames {
           const part = all.slice(i, i + reader.batch)
           try {
             const found = await reader.read(org, part.map(split))
-            for (const key of part) this.keep(org, key, found.has(key) ? { row: found.get(key) } : { absent: true })
-            for (const key of part) this.failed.delete(org + '\0' + key)
-            this.version++
-            for (const fn of this.subs) fn()
+            // ⚠ ANNOUNCED ONLY WHEN SOMETHING SHOWN CHANGED. Every ticket change in the org reads the kept ticket names
+            // again, and the version moves the link world of every open desk: each message of each transcript is drawn
+            // again. In a busy org that was a stall of 0.5 to 2.9 s about once a second, for names that were the same.
+            let moved = false
+            for (const key of part) {
+              const next: Known = found.has(key) ? { row: found.get(key) } : { absent: true }
+              moved = this.shows(org, reader, key, next) || moved
+              this.keep(org, key, next)
+              this.failed.delete(org + '\0' + key)
+            }
+            if (moved) this.touch()
           } catch {
             for (const key of part) this.failed.set(org + '\0' + key, Date.now())
           } finally {
@@ -174,6 +184,16 @@ class RefNames {
       this.reading.delete(org)
       if (this.queued.get(org)?.size) this.flush(org)
     })()
+  }
+
+  /** does `next` show anything the kept answer did not? */
+  private shows(org: string, reader: RefNameReader, key: string, next: Known): boolean {
+    const prior = this.known.get(org)?.get(key)
+    if (!prior || 'absent' in prior !== 'absent' in next) return true
+    if ('absent' in prior || 'absent' in next || same(prior.row, next.row)) return false
+    if (reader.rowShown) return true
+    const { kind } = split(key)
+    return !same(reader.name(kind, prior.row, org), reader.name(kind, next.row, org))
   }
 
   private keep(org: string, key: string, value: Known): void {

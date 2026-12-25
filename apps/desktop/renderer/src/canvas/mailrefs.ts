@@ -58,6 +58,7 @@ refNames.register({
   kinds: ['mail'],
   // one message per read: a mailbox answers for a message, and one that fails must not fail its neighbours
   batch: 1,
+  rowShown: true,          // a reply's preview draws its attachments too (mailreply.tsx)
   async read(org, ids) {
     const found = new Map<string, unknown>()
     for (const { id } of ids) {
