@@ -423,7 +423,9 @@ export function useAgentOutcome(org: string, agents: ReadonlyMap<string, unknown
     // ⚠ A NEW FUNCTION ONLY WHEN A VERDICT IT GAVE HAS CHANGED. The tree's `foreground` is a new object after every
     // change in the org. A function made from each one gave every open desk a new link world, and with it every message
     // of its transcript was drawn again: with two desks of 380 rows more than half of the time was blocked while
-    // tickets and mail arrived. The kept function always judges by the newest tree.
+    // tickets and mail arrived. The kept function always judges by the newest tree. (Today the engine refuses the exact
+    // lookups, so an unknown agent stays `pending`. Should it answer them one day: a record tree's `catalog_revision` is
+    // new after every change, so such a link would go ready -> pending -> ready and redraw its desk twice each time.)
     const last = kept.current
     if (last && last.org === org) {
       last.judge = judge
@@ -433,7 +435,8 @@ export function useAgentOutcome(org: string, agents: ReadonlyMap<string, unknown
     }
     const own = { org, judge, given: new Map<string, RefOutcome>(), fn: (id: string): RefOutcome => {
       const outcome = own.judge(id)
-      own.given.set(id, outcome)
+      // the FIRST answer stays: some link was drawn with it, and a later, different one must still be seen as a change
+      if (!own.given.has(id)) own.given.set(id, outcome)
       return outcome
     } }
     kept.current = own
