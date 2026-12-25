@@ -32,6 +32,7 @@ export function docFlare(org: string, row: Pick<DocumentRef, 'id' | 'at' | 'view
 refNames.register({
   kinds: ['doc'],
   batch: 64,
+  rowShown: true,          // `useDocumentRef` draws its slug and read times too
   async read(org, ids) {
     const rows = await getDocumentRefs(org, ids.map(x => x.id))
     const found = new Map<string, unknown>()
