@@ -707,6 +707,13 @@ pub(crate) fn label(engine: &Engine, org_id: i64, hub: &str) -> String {
     }
 }
 
+/// Whether the org is connected to its hub row `hub` now.
+#[nolog]
+pub(crate) fn is_connected(engine: &Engine, org_id: i64, hub: &str) -> bool {
+    let parts = engine.net.parts.load_full();
+    parts.iter().any(|p| p.org_id == org_id && p.registered.contains(hub) && p.hubs.iter().any(|(h, _)| h == hub)) && super::connected(engine, org_id, hub)
+}
+
 /// What each of the org's enabled hubs says of feeds (`hub_feeds::hubs`): a connected hub's features are read from
 /// its `/healthz` when due; one that is not connected says so, with what was last read of it.
 #[logged]

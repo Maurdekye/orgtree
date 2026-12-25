@@ -141,6 +141,8 @@ struct Ctx {
     thread_binder: bool,
     /// holds a weak link to one or more hub threads
     thread_weak: bool,
+    /// has a feed thread with one or more feeds (`ot.hub_feed_links`)
+    feed_thread: bool,
     org_md: Option<String>,
     /// the instructions for all orgs, as published now (nonblank only)
     app_md: Option<String>,
@@ -3257,7 +3259,8 @@ impl Actor {
                                    AND au.grantor = '@extern-weak' AND au.revoked_at IS NULL),
                         EXISTS (SELECT 1 FROM ot.hub_thread_links l WHERE l.node_id = a.id AND l.role = 'primary' AND l.ended_at IS NULL AND NOT l.pending),
                         EXISTS (SELECT 1 FROM ot.hub_thread_links l WHERE l.node_id = a.id AND l.role = 'weak' AND l.ended_at IS NULL AND NOT l.pending),
-                        a.extra->'antigravity_transport'
+                        a.extra->'antigravity_transport',
+                        EXISTS (SELECT 1 FROM ot.hub_feed_links l WHERE l.agent_id = a.id AND l.ended_at IS NULL)
                    FROM ot.agents a JOIN ot.orgs o ON o.id = a.org_id
                    -- the superior is the nearest AGENT above: a project is
                    -- transparent for reporting (docs/rust-engine/PROJECT-NODES.md)
@@ -3459,7 +3462,7 @@ impl Actor {
             own_team_charter: r.get(22),
             superior: r.get(23),
             extern_holder: r.get(24),
-            extern_weak: r.get(32), thread_binder: r.get(33), thread_weak: r.get(34),
+            extern_weak: r.get(32), thread_binder: r.get(33), thread_weak: r.get(34), feed_thread: r.get(36),
             cascade,
             agy_extra: match r.get::<_, Option<Value>>(35) {
                 Some(v) if !v.is_null() => json!({ "antigravity_transport": v }),
@@ -3555,7 +3558,7 @@ impl Actor {
             codex_sandbox: if lane == prompt::Lane::Codex { Some(sandbox) } else { None },
             mcp_servers: external,
             extern_holder: ctx.extern_holder,
-            extern_weak: ctx.extern_weak, thread_binder: ctx.thread_binder, thread_weak: ctx.thread_weak,
+            extern_weak: ctx.extern_weak, thread_binder: ctx.thread_binder, thread_weak: ctx.thread_weak, feed_thread: ctx.feed_thread,
             folder_notes,
             own_notes,
             skills_dir: &skills,

@@ -1608,7 +1608,7 @@ fn build_tool_feed() -> Value {
 fn build_tool_thread() -> Value {
     tool(
         "orgtree_thread",
-        "Hub threads: named side conversations with one @net: contact. list; create (optional agent/project link, role=weak, preset=<name>, or picture=<path> + crop); grant binds (one OR SEVERAL binders while several mailbox holders are allowed, else moves with right over both) or adds a weak link; revoke; close, reopen; picture sets (path+crop) or removes (remove=true) the thread picture; request; deny. Only way to bind; a binding gives that thread's mail only, its name grants nothing.",
+        "Hub threads: named side conversations with one @net: contact. list; create (optional agent/project link, role=weak, preset=<name>, or picture=<path> + crop); grant binds (one OR SEVERAL binders while several mailbox holders are allowed, else moves with right over both) or adds a weak link; revoke; close, reopen; picture sets (path+crop) or removes (remove=true) the thread picture; request; deny. Only way to bind; a binding gives that thread's mail only, its name grants nothing. With feed: a feed thread, one agent reads, posts and subscribes in that feed alone (create, close, list).",
         json!({
             "action": { "type": "string", "enum": ["list", "create", "grant", "revoke", "close", "reopen", "picture", "request", "deny"] },
             "peer": { "type": "string", "description": "the contact, @net:<address>" },
@@ -1631,6 +1631,10 @@ fn build_tool_thread() -> Value {
                 "description": "optional square crop for picture"
             },
             "remove": { "type": "boolean", "description": "picture: true to remove the thread picture" },
+            "feed": { "type": "string", "description": "create, close, list: a feed thread's feed, @feed:<hub>/<slug>, with agent, instead of peer and thread" },
+            "wake": { "type": "boolean", "description": "create with feed: new posts wake the agent (default true)" },
+            "wake_on_reference": { "type": "boolean", "description": "create with feed: a mention of the org or a reply to the agent's post wakes it (default true)" },
+            "references_only": { "type": "boolean", "description": "create with feed: posts reach it only with such a post" },
         }),
         &["action"],
     )
@@ -1981,7 +1985,9 @@ mod startup_card_tests {
             // size sentence on the orgtree_feed card; no other card changed
             // cap 17003 -> 17159 (lead K58, 2026-12-18 ma14c2987820e, docket feeds-flags-tools-and-docs-the-digest-s-reason-a): +156,
             // exactly the bytes the orgtree_feed card grows by for the two subscription flags; no other card changed
-            assert!(total <= 17159,"description total {total}");
+            // cap 17159 -> 17265 (USER 2026-12-25 m35573fb7bd41, docket feed-threads-bind-one-feed-to-one-agent-read-pos): +106,
+            // exactly the bytes of the feed thread sentence on the orgtree_thread card; no other card changed
+            assert!(total <= 17265,"description total {total}");
         }
     }
 

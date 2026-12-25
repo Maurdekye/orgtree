@@ -63,16 +63,22 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
             &[&feed],
         )
         .await?;
+    // or with a feed thread with this feed (docs/rust-engine/feed-threads.md)
+    let threads: Vec<i64> = tx.query("SELECT agent_id FROM ot.hub_feed_links WHERE feed_id = $1 AND ended_at IS NULL", &[&feed]).await?.iter().map(|r| r.get(0)).collect();
     let mut holders: Vec<Holder> = Vec::new();
     for s in &subs {
         let agent: i64 = s.get(0);
+        let thread = threads.contains(&agent);
         match hub_feeds::standing(e, tx, cx.org, agent).await? {
-            hub_feeds::Standing::Has(Some(Right::Holder)) => holders.push(Holder::of(s)),
+            hub_feeds::Standing::Has(Some(Right::Holder)) => holders.push(Holder::of(s, true)),
+            hub_feeds::Standing::Has(_) if thread => holders.push(Holder::of(s, false)),
             // the org's gates end nothing (K37); under the kill switch the rows are written and wait for its
             // release (K44), by the right with the switch left out
             hub_feeds::Standing::Gated => {
                 if hub_feeds::right_past_switch(e, tx, cx.org, agent).await? == Some(Right::Holder) {
-                    holders.push(Holder::of(s));
+                    holders.push(Holder::of(s, true));
+                } else if thread && hub_feeds::mailbox_open(tx, cx.org).await? {
+                    holders.push(Holder::of(s, false));
                 }
             }
             // a lost holder's right ends its subscriptions, every feed's (K37): after the page's commit, as no row is
@@ -80,10 +86,12 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
             hub_feeds::Standing::Has(_) => out.lost_right.push(agent),
         }
     }
-    let org_wakes = holders.iter().any(|h| h.wake);
+    let org_wakes = holders.iter().any(|h| h.by_mailbox && h.wake);
     // the org's own limit for the feed (K55 org level), on its permanent row
     let org_ro: bool = tx.query_one("SELECT org_references_only FROM ot.hub_feeds WHERE id = $1", &[&feed]).await?.get(0);
-    let org_on = tx.query_opt("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?.is_some();
+    // and a weak link's replies come with the mailbox's subscriptions, never with a feed thread's alone
+    let org_on = tx.query_opt("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?.is_some()
+        && (holders.iter().any(|h| h.by_mailbox) || !subs.iter().any(|s| threads.contains(&s.get::<_, i64>(0))));
     // the delivery's claim (pages::claim): the head and the org subscription's start as found before the page, read
     // under the feed row's lock that the page's first stored post would take (the same order), and the lowest and
     // highest seq of its posts
@@ -117,7 +125,17 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
                 }
                 let seq = p.seq as i64;
                 let refr = if holders.is_empty() { None } else { reference::reference(e, tx, cx.org, feed, &cx.addr, p, ours).await? };
+                // who wrote the post this one answers, for the replies of a feed thread (`reference::for_reader`)
+                let parent: Option<(i64, bool)> = match &p.reply_to {
+                    Some(parent) if !ours && !holders.is_empty() => tx
+                        .query_opt("SELECT agent_id, by_thread FROM ot.hub_feed_sent WHERE feed_id = $1 AND post_id = $2 AND agent_id IS NOT NULL ORDER BY id LIMIT 1", &[&feed, parent])
+                        .await?
+                        .map(|r| (r.get(0), r.get(1))),
+                    _ => None,
+                };
                 for h in &holders {
+                    let own = parent.filter(|(a, by_thread)| *a == h.agent && (*by_thread || !h.by_mailbox)).and(p.reply_to.as_deref());
+                    let refr = reference::for_reader(refr.as_ref(), h.by_mailbox, own);
                     if seq <= h.start || Some(h.agent) == writer || read(tx, feed, h.agent, seq).await? {
                         continue;
                     }
@@ -134,7 +152,7 @@ pub(crate) async fn apply(e: &Engine, tx: &tokio_postgres::Transaction<'_>, cx: 
                         .query_opt("SELECT agent_id FROM ot.hub_feed_sent WHERE feed_id = $1 AND post_id = $2 ORDER BY id LIMIT 1", &[&feed, parent])
                         .await?
                         .and_then(|r| r.get(0));
-                    if let Some(a) = author.filter(|a| Some(*a) != writer && !holders.iter().any(|h| h.agent == *a)) {
+                    if let Some(a) = author.filter(|a| Some(*a) != writer && !threads.contains(a) && !holders.iter().any(|h| h.agent == *a)) {
                         let right = match hub_feeds::standing(e, tx, cx.org, a).await? {
                             hub_feeds::Standing::Has(r) => r,
                             // under the kill switch the reply waits too (K44)
@@ -316,13 +334,15 @@ struct Holder {
     start: i64,
     wake_on_reference: bool,
     references_only: bool,
+    /// it holds the org mailbox; false: it receives through its feed thread
+    by_mailbox: bool,
 }
 
 impl Holder {
     /// From a row of `agent_id, wake, start, wake_on_reference, references_only`.
     #[nolog]
-    fn of(r: &tokio_postgres::Row) -> Self {
-        Holder { agent: r.get(0), wake: r.get(1), start: r.get(2), wake_on_reference: r.get(3), references_only: r.get(4) }
+    fn of(r: &tokio_postgres::Row, by_mailbox: bool) -> Self {
+        Holder { agent: r.get(0), wake: r.get(1), start: r.get(2), wake_on_reference: r.get(3), references_only: r.get(4), by_mailbox }
     }
 }
 
@@ -651,6 +671,10 @@ pub(crate) async fn pass(e: &std::sync::Arc<Engine>, orgs: &[i64]) {
             if let Err(err) = drain(e, org, feed).await {
                 tracing::warn!(org, feed, error = %format!("{err:#}"), "feeds: a drain failed; the feed stays due");
             }
+        }
+        // after the drains, which may be how the org hears that a feed is gone
+        if let Err(err) = crate::util::boxed(|| crate::domain::hub_feed_threads::end_gone(e, org)).await {
+            tracing::warn!(org, error = %format!("{err:#}"), "feeds: the feed threads of a removed feed end at the next pass");
         }
     }
 }

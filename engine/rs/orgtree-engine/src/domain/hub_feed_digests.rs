@@ -465,12 +465,23 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
         feeds::Standing::Gated => return Ok(None),
         feeds::Standing::Has(r) => r,
     };
+    // a feed thread is a right on its feed alone: that feed is written whatever became of the mailbox's right
+    let threads = crate::domain::hub_feed_threads::feeds_of(&*tx, org, agent).await?;
     let lost = right != Some(feeds::Right::Holder)
-        && tx.query_opt("SELECT 1 FROM ot.hub_feed_agent_subs WHERE org_id = $1 AND agent_id = $2 AND ended_at IS NULL LIMIT 1", &[&org, &agent]).await?.is_some();
-    let writes = right.is_some() && !lost;
+        && tx
+            .query_opt(
+                "SELECT 1 FROM ot.hub_feed_agent_subs s WHERE s.org_id = $1 AND s.agent_id = $2 AND s.ended_at IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM ot.hub_feed_links l WHERE l.feed_id = s.feed_id AND l.agent_id = s.agent_id AND l.ended_at IS NULL) LIMIT 1",
+                &[&org, &agent],
+            )
+            .await?
+            .is_some();
+    let mailbox_writes = right.is_some() && !lost;
     let mut out = Written { grown: vec![], wakes: false };
     for pf in due {
-        if !writes {
+        let thread = threads.iter().any(|f| f.hub == pf.feed.hub && f.slug == pf.feed.slug);
+        let right = feeds::over(right, thread);
+        if !(mailbox_writes || thread) {
             feeds::take_feed(&tx, org, agent, &pf.feed, pf.through_row).await?;
             continue;
         }

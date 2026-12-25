@@ -126,11 +126,12 @@ fn cards(org_scoped: bool) -> Vec<Value> {
             // hub threads (USER 2026-12-03 m3bdf028e3871, plan section 4.4): the agents' operations with the user as the actor.
             // The user grants, so it never asks: no `request`.
             "orgtree_thread" => *card = user_card("orgtree_thread",
-                "Hub threads as the user: named side conversations with one @net: contact. list; create (optionally binding agent or project in the same step, role=weak for a weak link, or preset=<template preset>); grant binds (one OR SEVERAL binders while several mailbox holders are allowed) or adds a weak link; revoke; close, reopen; picture with remove=true removes a thread picture; deny refuses a request. A binding gives that thread's mail only; its name grants nothing.",
+                "Hub threads as the user: named side conversations with one @net: contact. list; create (optionally binding agent or project in the same step, role=weak for a weak link, or preset=<template preset>); grant binds (one OR SEVERAL binders while several mailbox holders are allowed) or adds a weak link; revoke; close, reopen; picture with remove=true removes a thread picture; deny refuses a request. A binding gives that thread's mail only; its name grants nothing. With feed and agent instead of peer and thread: create opens a feed thread (that agent reads, posts and subscribes in that one feed without the org mailbox; optional wake, wake_on_reference, references_only), close ends it, list shows them.",
                 json!({"action":{"type":"string","enum":["list","create","grant","revoke","close","reopen","picture","deny"]},
                     "peer":{"type":"string"},"thread":{"type":"string"},"agent":{"type":"string"},"project":{"type":"string"},
                     "role":{"type":"string","enum":["primary","weak"]},"preset":{"type":"string"},"reason":{"type":"string"},
-                    "remove":{"type":"boolean"}}), &["action"]),
+                    "remove":{"type":"boolean"},"feed":{"type":"string","description":"@feed:<hub>/<slug>"},
+                    "wake":{"type":"boolean"},"wake_on_reference":{"type":"boolean"},"references_only":{"type":"boolean"}}), &["action"]),
             // feeds (design rev 14 section 6.1 "the same operations exist for you in the desktop and the user tools";
             // lead K31, m8f0da592d84a): the desktop's Feeds tab, nothing more. People post in Hubchat.
             "orgtree_feed" => *card = user_card("orgtree_feed", super::feed::USER_DESC,

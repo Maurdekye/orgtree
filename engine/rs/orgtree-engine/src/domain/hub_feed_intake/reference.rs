@@ -98,8 +98,10 @@ pub(crate) async fn reference(
     let mention = mentions(&p.body, addr);
     let mut reply_to = None;
     if let Some(parent) = p.reply_to.as_deref() {
-        let sent = tx.query_opt("SELECT agent_id FROM ot.hub_feed_sent WHERE feed_id = $1 AND post_id = $2 ORDER BY id LIMIT 1", &[&feed, &parent]).await?;
+        let sent = tx.query_opt("SELECT agent_id, by_thread FROM ot.hub_feed_sent WHERE feed_id = $1 AND post_id = $2 ORDER BY id LIMIT 1", &[&feed, &parent]).await?;
         let to_ours = match sent {
+            // written through a feed thread: a reply to its writer alone (`for_reader`)
+            Some(r) if r.get::<_, bool>(1) => false,
             Some(r) => match r.get::<_, Option<i64>>(0) {
                 Some(writer) => crate::domain::hub_feeds::right_past_switch(e, tx, org, writer).await? != Some(crate::domain::hub_feeds::Right::Weak),
                 None => true,
@@ -112,6 +114,18 @@ pub(crate) async fn reference(
         }
     }
     Ok((mention || reply_to.is_some()).then_some(crate::domain::hub_feeds::Reference { mention, reply_to }))
+}
+
+/// The reference as one subscriber has it. A mention of the org's address is one for every subscriber. A mailbox
+/// holder's replies are those `reference` found (`of_org`); a feed thread's are only those to a post its agent wrote
+/// itself, so neither changes what the other gets. `own_reply`: the post answers one this subscriber wrote through its
+/// feed thread, or, for a feed thread, any it wrote.
+#[nolog]
+pub(crate) fn for_reader(of_org: Option<&crate::domain::hub_feeds::Reference>, by_mailbox: bool, own_reply: Option<&str>) -> Option<crate::domain::hub_feeds::Reference> {
+    let mention = of_org.is_some_and(|r| r.mention);
+    let replies = if by_mailbox { of_org.and_then(|r| r.reply_to.clone()) } else { None };
+    let reply_to = replies.or_else(|| own_reply.map(str::to_string));
+    (mention || reply_to.is_some()).then_some(crate::domain::hub_feeds::Reference { mention, reply_to })
 }
 
 #[cfg(test)]

@@ -228,6 +228,10 @@ pub async fn chart(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
             out.truncate(out.len() - 1);
             out.push_str(&format!("Your hub threads: {}.\n\n", crate::domain::hub_threads::threads_line(&links)));
         }
+        if let Some(line) = crate::domain::hub_feed_threads::own_line(&crate::domain::hub_feed_threads::own(engine, &**client, me.org_id, me.id).await?) {
+            out.truncate(out.len() - 1);
+            out.push_str(&format!("Your feed threads: {line}.\n\n"));
+        }
     }
     out.push_str("user\n");
     let mut lines = 0usize;
@@ -509,6 +513,15 @@ pub async fn state_inspect(engine: &Arc<Engine>, caller: &Caller, args: &Value) 
         for (_, row) in &mut records {
             if row["name"].as_str() == Some(caller.name.as_str()) {
                 row["thread_links"] = serde_json::json!(mine.iter().map(|(peer, name, role)| serde_json::json!({"peer": peer, "thread": name, "role": role})).collect::<Vec<_>>());
+            }
+        }
+    }
+    // and its feed threads, the same way
+    let mine = crate::domain::hub_feed_threads::own(engine, &*tx, caller.org_id, caller.agent_id).await?;
+    if !mine.is_empty() {
+        for (_, row) in &mut records {
+            if row["name"].as_str() == Some(caller.name.as_str()) {
+                row["feed_threads"] = serde_json::json!(mine.iter().map(|(feed, c)| serde_json::json!({"feed": feed, "subscribed": c.is_some()})).collect::<Vec<_>>());
             }
         }
     }
