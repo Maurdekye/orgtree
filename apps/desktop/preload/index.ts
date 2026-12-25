@@ -38,7 +38,12 @@ if (process.isMainFrame && expectedOrigin && location.origin === expectedOrigin 
     })
   }
   // whether another window covers this one is known only here (main/window-priority.ts)
-  const pageVisible = () => { try { ipcRenderer.send('desktop:page-visible', document.visibilityState === 'visible') } catch { /* priority only */ } }
+  // ⚠ not while the page goes away: Chromium then calls it hidden once more, and that last word can reach main after the
+  // next page took over (measured: tests/window-priority-native.probe.ts), leaving a visible window below normal
+  let leaving = false
+  window.addEventListener('pagehide', () => { leaving = true })
+  window.addEventListener('pageshow', () => { leaving = false })
+  const pageVisible = () => { if (leaving) return; try { ipcRenderer.send('desktop:page-visible', document.visibilityState === 'visible') } catch { /* priority only */ } }
   document.addEventListener('visibilitychange', pageVisible)
   pageVisible()
   let windowIdentity: OrgWindowIdentity | null = null

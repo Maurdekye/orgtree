@@ -80,11 +80,44 @@ test('WP5 a refused priority breaks nothing, and the other processes are still s
   assert.doesNotThrow(() => b.set({ shown: true }, 'show')); assert.deepEqual(set.at(-1), [20, 'normal'])
 })
 
+test('WP7 a covered page that gives way to one without a report does not leave the window below normal', () => {
+  for (const event of ['did-start-navigation', 'did-navigate', 'render-process-gone']) {
+    const { p, now } = setup(), w = fakeWindow(10), id = w.webContents.id
+    p.track(w); p.pageVisible(id, false); assert.equal(now.get(10), 'below', 'positive control')
+    w.webContents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false })
+    w.webContents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true })
+    assert.equal(now.get(10), 'below', 'a frame inside the page, or a step within it, keeps the report')
+    w.webContents.emit(event, { isMainFrame: true, isSameDocument: false }); assert.equal(now.get(10), 'normal', event)
+    w.set({ shown: false }, 'hide'); assert.equal(now.get(10), 'below')
+    w.set({ shown: true }, 'show'); assert.equal(now.get(10), 'normal', event + ', then shown')
+    p.pageVisible(id, false); assert.equal(now.get(10), 'below', 'the new page reports for itself')
+  }
+})
+
+test('WP8 every way back from minimized ends at normal, also without `restore`', () => {
+  for (const event of ['restore', 'maximize', 'unmaximize', 'enter-full-screen', 'leave-full-screen', 'focus']) {
+    const { p, now } = setup(), w = fakeWindow(10)
+    p.track(w); w.set({ small: true }, 'minimize'); assert.equal(now.get(10), 'below')
+    w.set({ small: false }, event); assert.equal(now.get(10), 'normal', event)
+  }
+})
+
+test('WP9 a window loads at normal until it has been shown once', () => {
+  const { p, now } = setup(), w = fakeWindow(10)
+  w.shown = false
+  p.track(w); w.webContents.emit('did-finish-load'); p.pageVisible(w.webContents.id, false)
+  assert.equal(now.get(10), 'normal')
+  p.pageVisible(w.webContents.id, true); w.set({ shown: true }, 'show'); assert.equal(now.get(10), 'normal')
+  w.set({ shown: false }, 'hide'); assert.equal(now.get(10), 'below')
+})
+
 test('WP6 the app wires it: the switch before ready, every window and pop-out, and the page report from the preload', () => {
   const main = readFileSync('apps/desktop/main/index.ts', 'utf8'), preload = readFileSync('apps/desktop/preload/index.ts', 'utf8')
   assert.match(main, /for \(const sw of prioritySwitches\(process\.platform\)\) app\.commandLine\.appendSwitch\(sw\)/)
   assert.ok(main.indexOf('prioritySwitches(process.platform)') < main.indexOf('void app.whenReady().then('), 'before the app is ready')
   assert.match(main, /windowPriority\.track\(window\)/); assert.match(main, /windowPriority\.track\(child\)/)
-  assert.match(main, /ipcMain\.on\(PAGE_VISIBLE_CHANNEL, \(event, visible\) => windowPriority\.pageVisible\(event\.sender\.id, visible\)\)/)
+  assert.match(main, /ipcMain\.on\(PAGE_VISIBLE_CHANNEL, \(event, visible\) => \{ if \(event\.senderFrame\) windowPriority\.pageVisible\(event\.sender\.id, visible\) \}\)/)
+  assert.match(preload, /addEventListener\('pagehide', \(\) => \{ leaving = true \}\)/)
+  assert.match(preload, /const pageVisible = \(\) => \{ if \(leaving\) return;/)
   assert.ok(preload.includes(`ipcRenderer.send('${PAGE_VISIBLE_CHANNEL}', document.visibilityState === 'visible')`))
 })
