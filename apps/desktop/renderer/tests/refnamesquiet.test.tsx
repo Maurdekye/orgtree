@@ -63,8 +63,34 @@ test('RQ2 a kind whose whole row is shown announces any change of the row', asyn
   off()
 })
 
+test('RQ4 a link whose read failed is read again by itself, and nothing is announced until it answers', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() })
+  let told = 0, reads = 0, down = true
+  refNames.register({ ...reader(false), kinds: ['app'], async read(_org, ids) {
+    reads++
+    if (down) throw Error('the engine is restarting')
+    return new Map(ids.map(({ kind, id }) => [refKey(kind, id), { title: 'Back', at: 1 }]))
+  } })
+  const off = refNames.subscribe(() => { told++ })
+  refNames.get('rq4', 'app', 'x'); refNames.get('rq4', 'app', 'y'); await settle()
+  assert.equal(reads, 1); assert.equal(told, 0)
+  t.mock.timers.tick(9_000); await settle()
+  assert.equal(reads, 1, 'not before the retry time')
+  t.mock.timers.tick(1_500); await settle()
+  assert.equal(reads, 2, 'asked again once, for both, without a redraw'); assert.equal(told, 0)
+  t.mock.timers.tick(10_500); await settle()
+  assert.equal(reads, 2, 'the second wait is longer')
+  down = false
+  t.mock.timers.tick(10_000); await settle()
+  assert.equal(reads, 3); assert.equal(told, 1, 'the answer is announced')
+  assert.deepEqual(refNames.row('rq4', 'app', 'x'), { title: 'Back', at: 1 })
+  t.mock.timers.tick(3_600_000); await settle()
+  assert.equal(reads, 3, 'and it stops asking')
+  off()
+})
+
 test('RQ3 a finished tool call does not redraw for a running call\'s token count', async () => {
-  // a read of `result` is a draw of that call's times
+  // a read of `writing_secs` is a draw of that call's times
   let finished = 0, running = 0
   const counting = (tool: Record<string, unknown>, draw: () => void): ToolChip =>
     new Proxy(tool, { get(t, k) { if (k === 'writing_secs') draw(); return t[k as string] } }) as unknown as ToolChip
@@ -78,7 +104,8 @@ test('RQ3 a finished tool call does not redraw for a running call\'s token count
   const v = await mountView(at(10, turn), el => el)
   assert.match(v.el.textContent ?? '', /~10t/, 'positive control: the running call shows its live count')
   assert.match(v.el.textContent ?? '', /7t/, 'and the finished one its own')
-  finished = 0; running = 0
+  assert.ok(finished > 0 && running > 0, 'positive control: the first draw is counted')
+  finished = 0
   await v.render(at(2500, turn))
   assert.match(v.el.textContent ?? '', /~2\.5kt/, 'the live count moved')
   assert.equal(finished, 0, 'the finished call was drawn again for another call\'s count')
