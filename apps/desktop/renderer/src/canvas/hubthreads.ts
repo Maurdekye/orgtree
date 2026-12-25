@@ -465,7 +465,8 @@ export function threadRowActions(t: Pick<HubThread, 'open' | 'known' | 'binder'>
 export function feedThreadRows(list: readonly HubFeedThread[] | null | undefined): { key: string; feed: HubFeedThread; threads: HubFeedThread[] }[] {
   const by = new Map<string, HubFeedThread[]>()
   for (const t of list ?? []) {
-    const key = `${t.hub}/${t.slug}`
+    // by the hub's own id: one hub saved under two URLs is one hub (feedrefs.ts `sameFeed`)
+    const key = `${(t.hub_id ?? '').replace(/-/g, '').toLowerCase() || t.hub}/${t.slug}`
     by.set(key, [...(by.get(key) ?? []), t])
   }
   const word = (t: HubFeedThread) => ((t.name ?? '').trim() || t.slug).toLowerCase()
