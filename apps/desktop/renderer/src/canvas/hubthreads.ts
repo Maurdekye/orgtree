@@ -16,13 +16,15 @@
 //
 // ⚠ THE FEED SAYS WHETHER THERE ARE THREADS AT ALL. `org_inbox.threads` is an ARRAY on an engine that knows
 // threads and absent on an older one: without it the desktop offers no thread UI, as with `org_inbox.weak`.
-import type { HubThread, HubThreadPreset, HubThreadRequest, NetHub } from '../types'
+import type { HubFeedThread, HubThread, HubThreadPreset, HubThreadRequest, NetHub } from '../types'
 import type { TypedRef } from '../../../../../packages/contracts/reference-tokens'
 import type { InboxDragMode } from './shared'
 
 /** The org mailbox as far as threads read it (the tree's `org_inbox`). */
 export interface ThreadInbox {
   threads?: HubThread[] | null
+  /** the feed threads (docs/rust-engine/feed-threads.md): one entry per feed and agent; absent on an engine without */
+  feed_threads?: HubFeedThread[] | null
   /** the org allows several org-mailbox holders, and with them several binders per thread */
   multi_holder_enabled?: boolean
   thread_requests?: HubThreadRequest[] | null
@@ -139,10 +141,21 @@ export function hubsWithoutThreads(hubs: readonly ThreadHub[]): string {
   return `Mail hub${names.length > 1 ? 's' : ''} ${names.join(' and ')} ${names.length > 1 ? 'have' : 'has'} no thread support: threads need Mail hub 2.7.0 or later.`
 }
 
+/** The org has no hub to ask at all: none is in its list, or none is switched on. null when one is, and when the hubs
+ *  are not told. A thread or a feed in the record of an org without hubs says that it had one. */
+export function noHubWhy(hubs: readonly Pick<NetHub, 'enabled'>[] | null | undefined,
+  inbox?: (ThreadInbox & { feeds?: readonly unknown[] | null }) | null): string | null {
+  if (!hubs || hubs.some((h) => h.enabled !== false)) return null
+  if (hubs.length) return 'No mail hub of this organization is switched on. Threads need one.'
+  return inbox?.threads?.length || inbox?.feed_threads?.length || inbox?.feeds?.length
+    ? 'The mail hub was removed from this organization. Threads need a mail hub.'
+    : 'This organization has no mail hub. Threads need one.'
+}
+
 /** Why NO thread can be made in this org at all (`hubThreadsSupport` says `hub`): its enabled hubs, named. */
-export function noThreadsHubWhy(hubs?: readonly ThreadHub[] | null): string {
+export function noThreadsHubWhy(hubs?: readonly ThreadHub[] | null, inbox?: ThreadInbox | null): string {
   const on = (hubs ?? []).filter((h) => h.enabled !== false)
-  return on.length ? hubsWithoutThreads(on) : NO_THREADS_HUB
+  return on.length ? hubsWithoutThreads(on) : noHubWhy(hubs, inbox) ?? NO_THREADS_HUB
 }
 
 export const NO_THREAD_PICTURES_HUB = 'This mail hub has no thread pictures yet.'
@@ -347,7 +360,7 @@ export function tileThreadChoice(inbox: ThreadInbox | null | undefined,
   if (kind === 'project') return { offer: false }
   const support = hubThreadsSupport(inbox, hubs)
   if (support === 'none') return { offer: false }
-  return support === 'hub' ? { offer: true, disabled: NO_THREADS_HUB } : { offer: true }
+  return support === 'hub' ? { offer: true, disabled: noHubWhy(hubs, inbox) ?? NO_THREADS_HUB } : { offer: true }
 }
 
 // ------------------------------------------------------------------ status (lifecycle + per-thread last seen)
@@ -447,15 +460,29 @@ export const THREAD_NOT_ON_HUB = 'The hub has not made this thread yet'
  *  can be bound. A weak link can always be added (its own row removes it). An open thread can be closed and a
  *  closed one reopened; both stay bound, since a closed thread keeps its links. Closing and reopening go to the
  *  hub, so they wait for a hub that has threads and for a thread the hub has made. */
-export function threadRowActions(t: Pick<HubThread, 'open' | 'known' | 'binder'>, support: ThreadSupport, multi = false): ThreadRowActions {
+export function threadRowActions(t: Pick<HubThread, 'open' | 'known' | 'binder'>, support: ThreadSupport, multi = false, hubWhy = NO_THREADS_HUB): ThreadRowActions {
   // `multi`: the org allows several holders, so a bound thread is offered ANOTHER binder (a grant adds), not a move
   const bound: ThreadRowAction[] = multi ? ['bind', 'unbind'] : ['move', 'unbind']
   const actions: ThreadRowAction[] = [...(t.binder ? bound : ['bind'] as const), 'weak', t.open ? 'close' : 'reopen']
   const disabled: Partial<Record<ThreadRowAction, string>> = {}
   const state: ThreadRowAction = t.open ? 'close' : 'reopen'
-  if (support !== 'ok') disabled[state] = NO_THREADS_HUB
+  if (support !== 'ok') disabled[state] = hubWhy
   else if (!t.known) disabled[state] = THREAD_NOT_ON_HUB
   return { actions, disabled }
+}
+
+/** The feed threads as rows of the Threads tab: one row per feed with every agent that has a thread with it, by the
+ *  feed's name (its slug without one). */
+export function feedThreadRows(list: readonly HubFeedThread[] | null | undefined): { key: string; feed: HubFeedThread; threads: HubFeedThread[] }[] {
+  const by = new Map<string, HubFeedThread[]>()
+  for (const t of list ?? []) {
+    // by the hub's own id: one hub saved under two URLs is one hub (feedrefs.ts `sameFeed`)
+    const key = `${(t.hub_id ?? '').replace(/-/g, '').toLowerCase() || t.hub}/${t.slug}`
+    by.set(key, [...(by.get(key) ?? []), t])
+  }
+  const word = (t: HubFeedThread) => ((t.name ?? '').trim() || t.slug).toLowerCase()
+  return [...by].map(([key, threads]) => ({ key, feed: threads[0]!, threads }))
+    .sort((a, b) => word(a.feed) < word(b.feed) ? -1 : word(a.feed) > word(b.feed) ? 1 : a.key < b.key ? -1 : 1)
 }
 
 /** The window's whole list of threads: the engine's (`all`, open and closed, read when the Threads tab or a

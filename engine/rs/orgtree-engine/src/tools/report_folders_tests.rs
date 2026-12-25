@@ -138,7 +138,7 @@ fn render(scope: &Value, lane: Lane) -> String {
     identity(&Identity {
         name: "worker", title: "", org_name: "Proof", org_slug: "proof", scratch: "D:/proof",
         charter: None, team_charter: None, cascade: &[], superior: Some("coordinator"), org_md: None, app_md: None, lane, scope,
-        codex_sandbox: None, mcp_servers: &[], extern_holder: true, extern_weak: false, thread_binder: false, thread_weak: false, folder_notes: &[],
+        codex_sandbox: None, mcp_servers: &[], extern_holder: true, extern_weak: false, thread_binder: false, thread_weak: false, feed_thread: false, folder_notes: &[],
         own_notes: &[], skills_dir: "D:/skills", builtin_skills: false, suggest_agent_feedback: true, headless: false,
     })
 }

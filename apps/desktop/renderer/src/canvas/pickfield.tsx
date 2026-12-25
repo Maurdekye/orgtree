@@ -19,6 +19,7 @@ import { keepMentionItemInView } from './agentmentions'
 import { TierChip } from './identity'
 import { useEsc } from './shared'
 import { NetMark, netMention } from './netmentions'
+import { FeedHex, feedInitials } from './feedmarks'
 import { PICK_MAX, pickMatches, pickMoreLine, pickStep } from './pick'
 import type { PickOption } from './pick'
 
@@ -56,6 +57,7 @@ function PickMark({ o }: { o: PickOption }): ReactNode {
   if (o.kind === 'project') return <TierChip tier="project" agentName={o.id} />
   if (o.kind === 'agent') return <TierChip tier={o.tier} />
   if (o.kind === 'net') return <span className="mention-net-mark" aria-hidden="true"><NetMark info={netMention(o.id.startsWith('@') ? o.id : '@net:' + o.id)} /></span>
+  if (o.kind === 'feed') return <span className="mention-feed-mark"><FeedHex initials={feedInitials(o.label, o.id)} /></span>
   return null
 }
 

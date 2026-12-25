@@ -6,7 +6,8 @@
 //! - `feed.subscribed` `{feed, agent, wake, wake_on_reference, references_only, org_references_only}`: an agent
 //!   subscribed, or changed any of its three choices (K55; interface 8.8: `references_only` is the agent's own
 //!   value, `org_references_only` the org's for the feed). The org's switch emits nothing (its notice line tells).
-//! - `feed.unsubscribed` `{feed, agent, why}`: `why` is `agent`, `user`, `retired` or `right lost`.
+//! - `feed.unsubscribed` `{feed, agent, why}`: `why` is `agent`, `user`, `retired`, `right lost`, or for a feed
+//!   thread `thread closed` or `feed removed`.
 //! - `feed.post.waiting` `{feed, posts}`: a digest became deliverable to its agent, or grew. Seen by that agent
 //!   only; never for the org's own posts or for catch-up (the digest is only written for live posts of others).
 //!
@@ -26,7 +27,7 @@ pub const UNSUBSCRIBED: &str = "feed.unsubscribed";
 pub const POST_WAITING: &str = "feed.post.waiting";
 
 /// Why a subscription ended, as `feed.unsubscribed` says it.
-pub const WHY: [&str; 4] = ["agent", "user", "retired", "right lost"];
+pub const WHY: [&str; 6] = ["agent", "user", "retired", "right lost", super::hub_feed_threads::CLOSED, super::hub_feed_threads::FEED_GONE];
 
 /// `feed.subscribed` for `agent` on `feed` (`@feed:<hub>/<slug>`): its three stored choices and the org's value.
 #[nolog]
@@ -106,7 +107,7 @@ pub async fn choices_changed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &
 }
 
 /// After commit: the agent's subscription ended. `why`: "agent" (it unsubscribed itself), "user" (the desktop or
-/// the user tool), "retired" (`nodes_gone`) or "right lost".
+/// the user tool), "retired" (`nodes_gone`), "right lost", or a feed thread's two (`hub_feed_threads`).
 #[logged]
 pub async fn unsubscribed(engine: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, why: &str) {
     let (feed, agent) = names(engine, org, agent_id, f).await;
@@ -142,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn unsubscribed_names_why_from_the_allowed_four_only() {
+    fn unsubscribed_names_why_from_the_allowed_ones_only() {
         for why in WHY {
             let e = unsubscribed_event(7, 4, "scout", FEED, why);
             assert_eq!(e.name, UNSUBSCRIBED);

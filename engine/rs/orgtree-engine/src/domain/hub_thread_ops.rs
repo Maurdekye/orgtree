@@ -167,6 +167,15 @@ pub struct Args {
     pub crop: Option<crate::profile_pictures::image::Crop>,
     #[serde(default)]
     pub remove: Option<bool>,
+    /// a feed thread's feed, `@feed:<hub>/<slug>` (`hub_feed_threads`); the three flags are its subscription's
+    #[serde(default)]
+    pub feed: Option<String>,
+    #[serde(default)]
+    pub wake: Option<bool>,
+    #[serde(default)]
+    pub wake_on_reference: Option<bool>,
+    #[serde(default)]
+    pub references_only: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,7 +197,7 @@ impl Node {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Want {
+pub(super) enum Want {
     Agent(String),
     Project(String),
 }
@@ -208,7 +217,7 @@ fn given(v: &Option<String>) -> Option<&str> {
 }
 
 #[nolog]
-fn label(actor: &Actor) -> String {
+pub(super) fn label(actor: &Actor) -> String {
     match actor {
         Actor::User => "@user".into(),
         Actor::Agent { name, .. } => name.clone(),
@@ -216,7 +225,7 @@ fn label(actor: &Actor) -> String {
 }
 
 #[nolog]
-fn spoken(actor: &Actor) -> String {
+pub(super) fn spoken(actor: &Actor) -> String {
     match actor {
         Actor::User => "The user".into(),
         Actor::Agent { name, .. } => name.clone(),
@@ -282,7 +291,7 @@ pub fn links_line(links: &[(String, String, String)]) -> Option<String> {
 // ------------------------------------------------------------------ reading the tree
 
 #[nolog]
-async fn standing<C: GenericClient + Sync>(c: &C, org_id: i64, actor: &Actor) -> Result<Standing> {
+pub(super) async fn standing<C: GenericClient + Sync>(c: &C, org_id: i64, actor: &Actor) -> Result<Standing> {
     let Actor::Agent { id, name } = actor else {
         return Ok(Standing { user: true, ..Standing::default() });
     };
@@ -325,7 +334,7 @@ async fn rel_of<C: GenericClient + Sync>(c: &C, me: i64, node: &Node) -> Result<
 }
 
 #[nolog]
-async fn rel<C: GenericClient + Sync>(c: &C, actor: &Actor, node: &Node) -> Result<Rel> {
+pub(super) async fn rel<C: GenericClient + Sync>(c: &C, actor: &Actor, node: &Node) -> Result<Rel> {
     match actor {
         Actor::User => Ok(Rel::default()),
         Actor::Agent { id, .. } => rel_of(c, *id, node).await,
@@ -333,7 +342,7 @@ async fn rel<C: GenericClient + Sync>(c: &C, actor: &Actor, node: &Node) -> Resu
 }
 
 #[nolog]
-async fn find<C: GenericClient + Sync>(c: &C, org_id: i64, want: &Want) -> Result<Node> {
+pub(super) async fn find<C: GenericClient + Sync>(c: &C, org_id: i64, want: &Want) -> Result<Node> {
     let (name, kind) = match want {
         Want::Agent(n) => (n, "agent"),
         Want::Project(n) => (n, "project"),
@@ -408,7 +417,7 @@ async fn multi_holder<C: GenericClient + Sync>(c: &C, org_id: i64) -> Result<boo
 /// The org's row lock (ordered against inbound routing and the other link writers) and, unless the call
 /// only removes, the closed-mailbox refusal: nothing is bound while the org mailbox is closed.
 #[nolog]
-async fn admit(tx: &tokio_postgres::Transaction<'_>, org_id: i64, must_be_open: bool) -> Result<()> {
+pub(super) async fn admit(tx: &tokio_postgres::Transaction<'_>, org_id: i64, must_be_open: bool) -> Result<()> {
     let raw: Value = tx.query_one("SELECT settings FROM ot.orgs WHERE id = $1 FOR NO KEY UPDATE", &[&org_id]).await?.get(0);
     if must_be_open {
         super::orginbox::check(&raw)?;
@@ -478,7 +487,7 @@ async fn post<C: GenericClient + Sync>(c: &C, org_id: i64, to: &Desk, body: &str
 }
 
 #[nolog]
-async fn audit<C: GenericClient + Sync>(c: &C, org_id: i64, op: &str, by: &str, subject: Option<i64>, detail: Value) -> Result<()> {
+pub(super) async fn audit<C: GenericClient + Sync>(c: &C, org_id: i64, op: &str, by: &str, subject: Option<i64>, detail: Value) -> Result<()> {
     c.execute(
         "INSERT INTO ot.events (org_id, op, actor, subject_agent_id, detail, via) VALUES ($1, $2, $3, $4, $5, $6)",
         &[&org_id, &op, &by, &subject, &detail, &crate::caller::via_of(by)],
@@ -2118,6 +2127,12 @@ async fn apply_preset(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &s
 #[logged]
 pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> Result<Value> {
     let action = a.action.trim();
+    if super::hub_feed_threads::asked(a) {
+        return crate::util::boxed(|| super::hub_feed_threads::run(engine, org_id, actor, a)).await;
+    }
+    if a.wake.is_some() || a.wake_on_reference.is_some() || a.references_only.is_some() {
+        refuse!(BadRequest, "wake, wake_on_reference and references_only go with feed=@feed:<hub>/<slug>");
+    }
     if action == "list" {
         if given(&a.picture).is_some() || a.crop.is_some() || a.remove.is_some() {
             refuse!(BadRequest, "picture, crop and remove only go with action=picture (or picture/crop with action=create)");
@@ -2126,7 +2141,15 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
             Some(p) => Some(hub_threads::peer_of(p)?),
             None => None,
         };
-        return list(engine, org_id, actor, peer.as_deref()).await;
+        let mut out = list(engine, org_id, actor, peer.as_deref()).await?;
+        if peer.is_none() {
+            // only with one to show: an org without feed threads reads the answer it always read
+            let feeds = super::hub_feed_threads::listed(engine, org_id, actor).await?;
+            if !feeds.is_empty() {
+                out["feed_threads"] = json!(feeds);
+            }
+        }
+        return Ok(out);
     }
     if !matches!(action, "create" | "apply_preset" | "grant" | "revoke" | "close" | "reopen" | "request" | "deny" | "picture") {
         refuse!(BadRequest, "action is list, create, grant, revoke, close, reopen, picture, request or deny, not {action:?}");

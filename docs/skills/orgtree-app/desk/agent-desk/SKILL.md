@@ -127,7 +127,8 @@ link shows in the weak-link badge style. See
 Each feed the agent is subscribed to shows the same way (4.14.0): the feed's chip
 (at this size its hexagon is plain, in the feed's colour, without initials; a
 picture still shows), which opens the org mailbox window's Feeds tab at that feed (also when Hubchat is
-installed), and ✕ to unsubscribe the agent. The feeds themselves are in
+installed), and ✕ to unsubscribe the agent. A feed the agent has a thread with
+shows the same chip, also while it isn't subscribed; its ✕ closes the thread. The feeds themselves are in
 [the org mailbox's Feeds tab](../inbox-screens/SKILL.md#feeds-in-the-org-mailbox).
 
 Idle age measures time since the last completed turn ended, including killed turns, across every harness. Open or legacy records without a completion time retain their start-time fallback. Active time measures the current turn's admission; ordinary Antigravity mid-turn hook mail keeps that original active clock. The card and tray use the same idle reference. Halted and usage-freeze clocks retain their own timestamps. The idle, active and halted ages read on the common age scale (seconds, minutes, hours up to 36 hours, then days, weeks, months and years: 45s, 12m, 5h, 3d, 3w), and hovering one shows the full local date and time it counts from. A usage freeze's reset or wake countdown is not an age and keeps its own wording.

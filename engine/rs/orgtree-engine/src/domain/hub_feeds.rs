@@ -132,11 +132,33 @@ pub fn resolve_mention<'a>(hubs: &[&'a str], hub: Option<&str>, via: Option<&'a 
 
 /// The feed rights (design 6.3): the same as for outside mail, never a second copy of that logic (lead,
 /// 2026-12-17 mce2de160aaa3). Holder: reads, subscribes, writes. Weak: inspects, posts and reacts, never
-/// subscribes.
+/// subscribes. Thread: a feed thread (`hub_feed_threads`, USER 2026-12-25 m35573fb7bd41), a right on ONE feed: reads,
+/// subscribes, posts and reacts there; only `right_in`, `require_on` and `reach`, which know the feed, give it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Right {
     Holder,
+    Thread,
     Weak,
+}
+
+/// The right on one feed: the mailbox holder's first, then the feed thread's, then a weak link's.
+#[nolog]
+pub(crate) fn over(mailbox: Option<Right>, thread: bool) -> Option<Right> {
+    match mailbox {
+        Some(Right::Holder) => mailbox,
+        _ if thread => Some(Right::Thread),
+        other => other,
+    }
+}
+
+/// `over` for one need: a feed thread only ever adds, so a weak link keeps what it may do and the thread may not (the
+/// feed's name and picture, another agent's post).
+#[nolog]
+fn over_for(mailbox: Option<Right>, thread: bool, need: Need) -> Option<Right> {
+    match (mailbox, need) {
+        (Some(Right::Weak), Need::Manage | Need::Remove) => mailbox,
+        _ => over(mailbox, thread),
+    }
 }
 
 /// What a call needs.
@@ -146,6 +168,10 @@ pub enum Need {
     Subscribe,
     Write,
     React,
+    /// the feed's own name and picture: never with a feed thread
+    Manage,
+    /// withdraw one of the org's posts: with a feed thread, only what the agent wrote itself
+    Remove,
 }
 
 impl Need {
@@ -154,7 +180,7 @@ impl Need {
         match self {
             Need::Inspect => "inspect",
             Need::Subscribe => "subscribe",
-            Need::Write => "write",
+            Need::Write | Need::Manage | Need::Remove => "write",
             Need::React => "react",
         }
     }
@@ -241,6 +267,16 @@ fn multi_of(e: &Engine, raw: &serde_json::Value) -> bool {
     settings["org_inbox_multi_holder"].as_bool().unwrap_or(false)
 }
 
+/// Whether the org mailbox is open, the kill switch left out: a feed thread's rows are written while it is, as a
+/// holder's are (`right_past_switch`).
+#[logged]
+pub(crate) async fn mailbox_open<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64) -> Result<bool> {
+    Ok(match c.query_opt("SELECT settings FROM ot.orgs WHERE id = $1", &[&org]).await? {
+        Some(o) => orginbox::check(&o.get::<_, serde_json::Value>(0)).is_ok(),
+        None => false,
+    })
+}
+
 /// The right with the kill switch left out, while the org mailbox is open (K44, lead m61c1fcd4597c): under the
 /// switch the intake still writes the rows, which wait for its release as outside mail does, and ends nothing by
 /// it (K37). None while the org mailbox is closed.
@@ -256,25 +292,96 @@ pub(crate) async fn right_past_switch<C: tokio_postgres::GenericClient + Sync>(e
     right_with(c, org, agent_id, multi_of(e, &raw)).await
 }
 
-/// The right a call needs, or the coded refusal naming what is missing (HTTP 403, `code: "feed_right"`).
+/// The org-mailbox right a call needs, or the coded refusal naming what is missing (HTTP 403, `code: "feed_right"`).
+/// It knows no feed, so it never sees a feed thread: a call about one feed asks `require_on`.
 #[logged]
 pub async fn require(e: &Arc<Engine>, org: i64, agent_id: i64, need: Need) -> Result<Right> {
-    let has = match standing_ending(e, org, agent_id).await? {
+    decide(right_ending(e, org, agent_id).await?, need)
+}
+
+/// `standing_ending` as a right: the org's gates shut are none.
+#[logged]
+async fn right_ending(e: &Arc<Engine>, org: i64, agent_id: i64) -> Result<Option<Right>> {
+    Ok(match standing_ending(e, org, agent_id).await? {
         Standing::Gated => None,
         Standing::Has(r) => r,
+    })
+}
+
+/// The right a call about the feed `f` needs: the org mailbox's or the agent's feed thread with `f`, or the coded
+/// refusal. Every operation on one feed goes through here.
+#[logged]
+pub async fn require_on(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, need: Need) -> Result<Right> {
+    let has = match standing_ending(e, org, agent_id).await? {
+        Standing::Gated => None,
+        Standing::Has(r) => {
+            let thread = r != Some(Right::Holder) && super::hub_feed_threads::bound(&**e.db.get().await?, org, agent_id, f).await?;
+            over_for(r, thread, need)
+        }
     };
+    decide(has, need)
+}
+
+/// The right first, whatever is named (K41): checked before a feed is looked up on a hub or read from the store. With
+/// the org mailbox's right for `need`: None, and the caller locates the feed as it always did. Else the feed `raw`
+/// names (`parse_ref`'s parts) among the agent's own feed threads, matched in the store alone. Else the refusal, one
+/// text whatever is named. A bare slug that two of its feed threads share is refused with both addresses.
+#[logged]
+pub async fn reach(e: &Arc<Engine>, org: i64, agent_id: i64, raw: Option<&str>, need: Need) -> Result<Option<FeedRef>> {
+    let has = match standing_ending(e, org, agent_id).await? {
+        Standing::Gated => return Err(decide(None, need).err().unwrap_or_else(|| anyhow::anyhow!("feeds: no right"))),
+        Standing::Has(r) => r,
+    };
+    if has == Some(Right::Holder) {
+        return Ok(None);
+    }
+    if let Some((hub, slug)) = raw.and_then(|r| parse_ref(r).ok()) {
+        let own: Vec<FeedRef> = super::hub_feed_threads::feeds_of(&**e.db.get().await?, org, agent_id)
+            .await?
+            .into_iter()
+            .filter(|f| f.slug == slug && hub.as_deref().map_or(true, |h| hub_key(&f.hub_id).starts_with(h)))
+            .collect();
+        match own.len() {
+            0 => {}
+            1 => {
+                decide(over_for(has, true, need), need)?;
+                return Ok(own.into_iter().next());
+            }
+            _ => {
+                let mut names = Vec::new();
+                for f in &own {
+                    names.push(ref_text(e, org, f).await);
+                }
+                crate::refuse!(BadRequest, "you have a feed thread with more than one feed called {slug}: name one of {}", names.join(", "))
+            }
+        }
+    }
+    decide(has, need).map(|_| None)
+}
+
+/// How an agent without a right gets one (coordinator m1a7e06fb1d58).
+const ASK_FOR_THREAD: &str = "A feed thread gives an agent one feed: to read, post and subscribe there without the org mailbox. The user, a mailbox holder, a top-level agent or any superior of yours can open one for you: orgtree_thread action=create feed=<the feed> agent=<your name>";
+
+#[nolog]
+fn decide(has: Option<Right>, need: Need) -> Result<Right> {
     match (has, need) {
         (Some(Right::Holder), _) => Ok(Right::Holder),
-        (Some(Right::Weak), Need::Inspect | Need::Write | Need::React) => Ok(Right::Weak),
+        (Some(Right::Thread), Need::Manage) => Err(refusal(
+            need,
+            Some(Right::Thread),
+            "a feed thread lets you read, post, react and subscribe in that feed; its name and picture need the org mailbox or a weak link to it",
+        )),
+        (Some(Right::Thread), _) => Ok(Right::Thread),
+        (Some(Right::Weak), Need::Inspect | Need::Write | Need::React | Need::Manage | Need::Remove) => Ok(Right::Weak),
         (Some(Right::Weak), Need::Subscribe) => Err(refusal(
             need,
             Some(Right::Weak),
-            "subscribing to a feed needs the org mailbox (holder); you hold a weak link to it, so you may read the feed, post and react, and replies to your own posts reach you while the org is subscribed",
+            &format!("subscribing to a feed needs the org mailbox (holder); you hold a weak link to it, so you may read the feed, post and react, and replies to your own posts reach you while the org is subscribed. {ASK_FOR_THREAD}"),
         )),
         (None, _) => Err(refusal(
             need,
             None,
-            "using a feed needs the same right as outside mail: the org mailbox (holder) or a weak link to it, while the org mailbox is open; you have neither. Ask your superior",
+            &format!("using a feed needs the same right as outside mail: the org mailbox (holder) or a weak link to it, while the org mailbox is open; you have neither. Ask your superior. {ASK_FOR_THREAD}"),
         )),
     }
 }
@@ -283,6 +390,7 @@ pub async fn require(e: &Arc<Engine>, org: i64, agent_id: i64, need: Need) -> Re
 fn refusal(need: Need, has: Option<Right>, detail: &str) -> anyhow::Error {
     let has = match has {
         Some(Right::Holder) => json!("holder"),
+        Some(Right::Thread) => json!("thread"),
         Some(Right::Weak) => json!("weak"),
         None => serde_json::Value::Null,
     };
@@ -737,36 +845,73 @@ pub async fn hubs(e: &Arc<Engine>, org: i64) -> Result<Vec<HubSupport>> {
 
 #[logged]
 pub async fn list(e: &Arc<Engine>, org: i64, agent_id: i64, a: ListArgs) -> Result<FeedList> {
-    require(e, org, agent_id, Need::Inspect).await?;
+    let has = right_ending(e, org, agent_id).await?;
+    if has.is_none() {
+        // an agent with feed threads and no mailbox right sees those feeds, from the store; no hub is asked
+        let own = if gates(e, &**e.db.get().await?, org).await?.is_some() { super::hub_feed_threads::feeds_of(&**e.db.get().await?, org, agent_id).await? } else { Vec::new() };
+        if own.is_empty() {
+            decide(None, Need::Inspect)?;
+        }
+        if a.q.is_some() {
+            return Err(refusal(Need::Inspect, Some(Right::Thread), "searching the hubs' feeds needs the org mailbox or a weak link to it; list without q shows the feeds you have a feed thread with"));
+        }
+        return own_list(e, org, agent_id, own).await;
+    }
     let (rows, next, hubs) = list_page(e, org, a.q.as_deref(), a.mine, a.limit, a.cursor.as_deref()).await?;
-    let c = e.db.get().await?;
     let mut items = Vec::with_capacity(rows.len());
+    let c = e.db.get().await?;
     for (f, wf) in rows {
-        let known = c
-            .query_opt(
-                "SELECT f.id, coalesce(f.head, 0), f.picture_meta, s.wake, s.wake_on_reference, s.references_only, f.org_references_only
-                   FROM ot.hub_feeds f
-                   LEFT JOIN ot.hub_feed_agent_subs s ON s.feed_id = f.id AND s.agent_id = $4 AND s.ended_at IS NULL
-                  WHERE f.org_id = $1 AND f.hub = $2 AND f.slug = $3",
-                &[&org, &f.hub, &f.slug, &agent_id],
-            )
-            .await?;
-        let (mode, unread, picture, choices, org_references_only) = match known {
-            Some(r) => {
-                let choices = r.get::<_, Option<bool>>(3).map(|wake| Choices { wake, wake_on_reference: r.get(4), references_only: r.get(5) });
-                let mode = match choices.map(|c| c.wake) {
-                    Some(true) => Mode::Wakeful,
-                    Some(false) => Mode::Passive,
-                    None => Mode::Off,
-                };
-                let picture = r.get::<_, Option<serde_json::Value>>(2).and_then(|v| serde_json::from_value::<PictureMeta>(v).ok());
-                (mode, pages::unread_total(&**c, r.get(0), agent_id, r.get(1)).await?, picture, choices, r.get(6))
-            }
-            None => (Mode::Off, Unread::Unavailable("not counted until the feed is read".into()), None, None, false),
-        };
-        items.push(FeedItem { feed: f, name: wf.name, name_by: wf.name_by, name_at: wf.name_at, picture, mode, unread, choices, org_references_only });
+        items.push(item(&**c, org, agent_id, f, wf.name, wf.name_by, wf.name_at).await?);
     }
     Ok(FeedList { items, next, hubs })
+}
+
+/// The feeds an agent has a feed thread with, as `list` shows them, from the store alone.
+#[logged]
+async fn own_list(e: &Arc<Engine>, org: i64, agent_id: i64, own: Vec<FeedRef>) -> Result<FeedList> {
+    let c = e.db.get().await?;
+    let mut items = Vec::with_capacity(own.len());
+    for f in own {
+        let r = c.query_one("SELECT name, name_by, name_at FROM ot.hub_feeds WHERE org_id = $1 AND hub = $2 AND slug = $3", &[&org, &f.hub, &f.slug]).await?;
+        items.push(item(&**c, org, agent_id, f, r.get(0), r.get(1), r.get(2)).await?);
+    }
+    Ok(FeedList { items, next: None, hubs: Vec::new() })
+}
+
+/// One feed of an agent's list: its own mode, choices and unread number.
+#[logged]
+async fn item<C: tokio_postgres::GenericClient + Sync>(
+    c: &C,
+    org: i64,
+    agent_id: i64,
+    f: FeedRef,
+    name: Option<String>,
+    name_by: Option<String>,
+    name_at: Option<DateTime<Utc>>,
+) -> Result<FeedItem> {
+    let known = c
+        .query_opt(
+            "SELECT f.id, coalesce(f.head, 0), f.picture_meta, s.wake, s.wake_on_reference, s.references_only, f.org_references_only
+               FROM ot.hub_feeds f
+               LEFT JOIN ot.hub_feed_agent_subs s ON s.feed_id = f.id AND s.agent_id = $4 AND s.ended_at IS NULL
+              WHERE f.org_id = $1 AND f.hub = $2 AND f.slug = $3",
+            &[&org, &f.hub, &f.slug, &agent_id],
+        )
+        .await?;
+    let (mode, unread, picture, choices, org_references_only) = match known {
+        Some(r) => {
+            let choices = r.get::<_, Option<bool>>(3).map(|wake| Choices { wake, wake_on_reference: r.get(4), references_only: r.get(5) });
+            let mode = match choices.map(|c| c.wake) {
+                Some(true) => Mode::Wakeful,
+                Some(false) => Mode::Passive,
+                None => Mode::Off,
+            };
+            let picture = r.get::<_, Option<serde_json::Value>>(2).and_then(|v| serde_json::from_value::<PictureMeta>(v).ok());
+            (mode, pages::unread_total(c, r.get(0), agent_id, r.get(1)).await?, picture, choices, r.get(6))
+        }
+        None => (Mode::Off, Unread::Unavailable("not counted until the feed is read".into()), None, None, false),
+    };
+    Ok(FeedItem { feed: f, name, name_by, name_at, picture, mode, unread, choices, org_references_only })
 }
 
 /// One page of the hubs' `list` across the org's feeds hubs, one hub at a time in the hubs' order, with one
@@ -826,7 +971,7 @@ pub(crate) async fn list_page(
 
 #[logged]
 pub async fn read(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: ReadArgs) -> Result<ReadPage> {
-    require(e, org, agent_id, Need::Inspect).await?;
+    require_on(e, org, agent_id, f, Need::Inspect).await?;
     let o = open(e, org, f).await?;
     let limit = limit_of(a.limit, o.cap, false)?;
     let before = match &a.cursor {
@@ -964,7 +1109,7 @@ pub(crate) async fn agent_page(e: &Arc<Engine>, org: i64, agent_id: i64, o: &Ope
 
 #[logged]
 pub async fn cursor_before(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, seq: u64) -> Result<String> {
-    require(e, org, agent_id, Need::Inspect).await?;
+    require_on(e, org, agent_id, f, Need::Inspect).await?;
     let Some(feed) = known(e, org, f).await? else {
         crate::refuse!(NotFound, "the org has not read #{} yet; read it without a cursor", f.slug);
     };
@@ -1055,12 +1200,24 @@ pub(crate) fn post_from(p: &crate::net::feeds::WPost, ours: bool) -> Post {
 pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor, agent_id: i64, f: &FeedRef, a: SubscribeArgs) -> Result<Subscribed> {
     // the desktop and the user tools act for the named agent, with that agent's own right (K31)
     let _ = by;
-    require(e, org, agent_id, Need::Subscribe).await?;
+    require_on(e, org, agent_id, f, Need::Subscribe).await?;
+    subscribe_with(e, org, agent_id, f, a, None).await
+}
+
+/// `subscribe` once the right is known. `bind`: opening a feed thread (`hub_feed_threads::open`), whose link is
+/// written in the subscription's own transaction, after its authority is checked again there under the org's row lock.
+/// The link's row comes after the org subscription's row lock: its foreign key takes the feed's row, which a page's
+/// transaction takes after that lock too.
+#[logged]
+pub(crate) async fn subscribe_with(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: SubscribeArgs, bind: Option<super::hub_feed_threads::Bind<'_>>) -> Result<Subscribed> {
     let o = open(e, org, f).await?;
     let limit = limit_of(a.limit, o.cap, true)?;
     let (was, choices, org_ro, joined) = {
         let mut c = e.db.get().await?;
         let tx = c.transaction().await?;
+        if let Some(b) = &bind {
+            b.admit(&tx, org).await?;
+        }
         let cur = tx
             .query_opt(
                 "SELECT id, wake, wake_on_reference, references_only FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND agent_id = $2 AND ended_at IS NULL FOR UPDATE",
@@ -1082,6 +1239,9 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
                     &[&id, &now.wake, &now.wake_on_reference, &now.references_only],
                 )
                 .await?;
+            }
+            if let Some(b) = &bind {
+                b.link(&tx, org, o.feed).await?;
             }
             tx.commit().await?;
             if now != old {
@@ -1114,6 +1274,9 @@ pub async fn subscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Actor
         tx.execute("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 FOR UPDATE", &[&o.feed]).await?;
         let stored: i64 = tx.query_one("SELECT coalesce(head, 0) FROM ot.hub_feeds WHERE id = $1", &[&o.feed]).await?.get(0);
         let start = o.head.max(stored);
+        if let Some(b) = &bind {
+            b.link(&tx, org, o.feed).await?;
+        }
         tx.execute(
             "INSERT INTO ot.hub_feed_agent_subs (org_id, feed_id, agent_id, wake, start, wake_on_reference, references_only) VALUES ($1, $2, $3, $4, $5, $6, $7)",
             &[&org, &o.feed, &agent_id, &choices.wake, &start, &choices.wake_on_reference, &choices.references_only],
@@ -1201,10 +1364,13 @@ pub async fn unsubscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Act
             .await?
             == 1;
         // K54: what still waits goes with the subscription: this agent's, or the whole feed's when the org leaves
-        let target = crate::domain::hub_feed_digests::Target { feed: Some(feed), agent: if leaving { None } else { Some(agent_id) } };
-        let told = crate::domain::hub_feed_digests::forget(&*tx, org, &[target]).await?;
+        let mut targets = vec![crate::domain::hub_feed_digests::Target { feed: Some(feed), agent: if leaving { None } else { Some(agent_id) } }];
+        if !leaving {
+            targets.extend(mailbox_left(&*tx, org, &[feed]).await?);
+        }
+        let told = crate::domain::hub_feed_digests::forget(&*tx, org, &targets).await?;
         tx.commit().await?;
-        (was, leaving, Ending { ended: vec![(agent_id, f.clone())], forgot: vec![target], told, leaving })
+        (was, leaving, Ending { ended: vec![(agent_id, f.clone())], forgot: targets, told, leaving })
     };
     // the change, the mailboxes, the event, the second sweep and the org's hub unsubscribe (`after_ending`)
     after_ending(e, org, x, Some(why)).await;
@@ -1215,7 +1381,7 @@ pub async fn unsubscribe(e: &Arc<Engine>, org: i64, by: &crate::domain::ops::Act
 #[logged]
 pub async fn subscribers(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &FeedRef, cursor: Option<String>, limit: Option<u32>) -> Result<SubscribersPage> {
     if let Some(a) = agent_id {
-        require(e, org, a, Need::Inspect).await?;
+        require_on(e, org, a, f, Need::Inspect).await?;
     }
     let h = hub_for(e, org, f).await?;
     let q = crate::net::feeds::subscribers_query(h.sel(), &f.slug, limit, cursor.as_deref());
@@ -1485,8 +1651,10 @@ pub async fn desktop_rows_of(e: &Arc<Engine>, org: i64) -> Result<serde_json::Va
 }
 
 #[logged]
-pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: SendArgs) -> Result<SendResult> {
-    require(e, org, agent_id, Need::Write).await?;
+pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, mut a: SendArgs) -> Result<SendResult> {
+    let by_thread = require_on(e, org, agent_id, f, Need::Write).await? == Right::Thread;
+    // a feed thread is with a feed that exists: it never makes one
+    a.create = a.create && !by_thread;
     if a.body.trim().is_empty() && a.files.is_empty() {
         crate::refuse!(BadRequest, "a post needs text or at least one file");
     }
@@ -1520,9 +1688,9 @@ pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, a: Send
             Some(id) => Some(id),
             None => c
                 .query_opt(
-                    "INSERT INTO ot.hub_feed_sent (org_id, hub, slug, agent_id, agent_name, op, state, digest, request) VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8)
+                    "INSERT INTO ot.hub_feed_sent (org_id, hub, slug, agent_id, agent_name, op, state, digest, request, by_thread) VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8, $9)
                      ON CONFLICT (org_id, op) DO NOTHING RETURNING id",
-                    &[&org, &f.hub, &f.slug, &agent_id, &name, &op, &digest, &json!({ "create": a.create, "name": a.name, "return_unread": a.return_unread })],
+                    &[&org, &f.hub, &f.slug, &agent_id, &name, &op, &digest, &json!({ "create": a.create, "name": a.name, "return_unread": a.return_unread }), &by_thread],
                 )
                 .await?
                 .map(|r| r.get::<_, i64>(0)),
@@ -1800,7 +1968,19 @@ async fn replay(e: &Arc<Engine>, org: i64, agent_id: i64, row: i64) -> Result<Se
 /// Withdraw one of the org's own posts (the hub refuses a post that isn't the org's). Its line stays in the store.
 #[logged]
 pub async fn remove(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_id: &str, op: &str) -> Result<()> {
-    require(e, org, agent_id, Need::Write).await?;
+    if require_on(e, org, agent_id, f, Need::Remove).await? == Right::Thread {
+        // with a feed thread, only what the agent wrote itself; the same words whether or not the post exists
+        let own = e
+            .db
+            .get()
+            .await?
+            .query_opt("SELECT 1 FROM ot.hub_feed_sent WHERE org_id = $1 AND hub = $2 AND slug = $3 AND post_id = $4 AND agent_id = $5 LIMIT 1", &[&org, &f.hub, &f.slug, &post_id, &agent_id])
+            .await?
+            .is_some();
+        if !own {
+            return Err(refusal(Need::Write, Some(Right::Thread), "with a feed thread you can remove only posts you wrote yourself"));
+        }
+    }
     let h = hub_for(e, org, f).await?;
     let ask = crate::net::feeds::remove_body(h.sel(), &f.slug, post_id, op);
     answered(e, org, f, crate::net::feeds::call(e, org, h.post(crate::net::feeds::http(), "/api/feeds/remove", &ask, None)).await?)?;
@@ -1816,7 +1996,7 @@ pub async fn remove(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_
 #[logged]
 #[allow(clippy::too_many_arguments)]
 pub async fn react(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_id: &str, add: bool, emoji: &str, op: &str) -> Result<Vec<Reaction>> {
-    require(e, org, agent_id, Need::React).await?;
+    require_on(e, org, agent_id, f, Need::React).await?;
     let h = hub_for(e, org, f).await?;
     let ask = crate::net::feeds::react_body(h.sel(), &f.slug, post_id, add, emoji, op);
     let v = answered(e, org, f, crate::net::feeds::call(e, org, h.post(crate::net::feeds::http(), "/api/feeds/reactions", &ask, None)).await?)?;
@@ -1857,7 +2037,7 @@ pub async fn react(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_i
 
 #[logged]
 pub async fn set_name(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, name: Option<&str>, op: &str) -> Result<Named> {
-    require(e, org, agent_id, Need::Write).await?;
+    require_on(e, org, agent_id, f, Need::Manage).await?;
     let h = hub_for(e, org, f).await?;
     let ask = crate::net::feeds::name_body(h.sel(), &f.slug, name, op);
     let v = answered(e, org, f, crate::net::feeds::call(e, org, h.post(crate::net::feeds::http(), "/api/feeds/name", &ask, None)).await?)?;
@@ -1883,7 +2063,7 @@ pub async fn set_name(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, nam
 pub async fn set_picture(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, png: Option<Vec<u8>>, op: &str) -> Result<PictureMeta> {
     use base64::Engine as _;
     use sha2::Digest as _;
-    require(e, org, agent_id, Need::Write).await?;
+    require_on(e, org, agent_id, f, Need::Manage).await?;
     // checked here before the hub sees it: a square PNG of at most 512 pixels, only IHDR, IDAT and IEND
     let checked = match &png {
         Some(bytes) => {
@@ -1929,7 +2109,7 @@ async fn keep_picture(e: &Arc<Engine>, org: i64, f: &FeedRef, meta: &PictureMeta
 #[nolog]
 pub async fn picture(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &FeedRef) -> Result<Option<PictureRecord>> {
     if let Some(a) = agent_id {
-        require(e, org, a, Need::Inspect).await?;
+        require_on(e, org, a, f, Need::Inspect).await?;
     }
     let h = hub_for(e, org, f).await?;
     let q = crate::net::feeds::feed_query(h.sel(), &f.slug);
@@ -1978,7 +2158,7 @@ pub(crate) async fn picture_owed(e: &Arc<Engine>, org: i64, f: &FeedRef, hd: &cr
 /// The right is checked on every call, the copy's too.
 #[logged]
 pub async fn fetch_file(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, post_id: &str, file_id: &str) -> Result<std::path::PathBuf> {
-    require(e, org, agent_id, Need::Inspect).await?;
+    require_on(e, org, agent_id, f, Need::Inspect).await?;
     kept_file(e, org, f, post_id, file_id).await
 }
 
@@ -2108,7 +2288,7 @@ fn bounded(name: &str, max: usize) -> String {
 #[nolog]
 pub async fn body(e: &Arc<Engine>, org: i64, agent_id: Option<i64>, f: &FeedRef, post_id: &str) -> Result<String> {
     if let Some(a) = agent_id {
-        require(e, org, a, Need::Inspect).await?;
+        require_on(e, org, a, f, Need::Inspect).await?;
     }
     let h = hub_for(e, org, f).await?;
     let mut q = crate::net::feeds::feed_query(h.sel(), &f.slug);
@@ -2432,9 +2612,10 @@ pub async fn set_org_references_only(e: &Arc<Engine>, org: i64, by: &crate::doma
 
 /// The recheck at delivery, per row, with the agent's right as the digest pass read it once for the whole pass
 /// (K54 completion, lead m56fe91f19cc8; the pass ends a lost right's subscriptions after its commit, never here).
-/// Post: the holder's right and the agent's subscription stand (a weak link cannot hold a subscription, design 6.3,
-/// so one whose right weakened receives nothing through it). Reply: a right and the org still subscribed. On the
-/// caller's client (C2's transaction).
+/// Post: the holder's right or a feed thread (`right` is the agent's on this feed, `over`) and the agent's subscription
+/// stand (a weak link cannot hold a subscription, design 6.3, so one whose right weakened receives nothing through it).
+/// Reply: a right and the org still subscribed by its mailbox, not only by feed threads. On the caller's client (C2's
+/// transaction).
 #[logged]
 pub async fn may_receive<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, agent_id: i64, right: Option<Right>, d: &Delivery) -> Result<bool> {
     // a post the agent has read meanwhile is neither shown nor counted, held or not (K55 point 5)
@@ -2449,12 +2630,14 @@ pub async fn may_receive<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i6
     };
     Ok(match d.why {
         Why::Post => {
-            has == Right::Holder
+            matches!(has, Right::Holder | Right::Thread)
                 && c.query_opt("SELECT 1 FROM ot.hub_feed_agent_subs WHERE feed_id = $1 AND agent_id = $2 AND ended_at IS NULL", &[&feed, &agent_id])
                     .await?
                     .is_some()
         }
-        Why::Reply => c.query_opt("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?.is_some(),
+        Why::Reply => {
+            c.query_opt("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = $1 AND state = 'on'", &[&feed]).await?.is_some() && !only_threads(c, org, feed).await?
+        }
     })
 }
 
@@ -2571,7 +2754,8 @@ pub async fn after_ending(e: &Arc<Engine>, org: i64, x: Ending, why: Option<&str
 pub async fn nodes_gone(tx: &tokio_postgres::Transaction<'_>, org: i64, ids: &[i64]) -> Result<Ending> {
     let every_feed: Vec<crate::domain::hub_feed_digests::Target> =
         ids.iter().map(|id| crate::domain::hub_feed_digests::Target { feed: None, agent: Some(*id) }).collect();
-    end_subs(tx, org, ids, "retired", &every_feed).await
+    tx.execute("UPDATE ot.hub_feed_links SET ended_at = now(), ended_why = 'retired' WHERE agent_id = ANY($1) AND ended_at IS NULL", &[&ids]).await?;
+    end_subs(tx, org, ids, "retired", Which::All, &every_feed).await
 }
 
 /// The start-up repair for installs that ran 4.14.0-alpha.1 or alpha.2, whose retire, dissolve and delete ended no
@@ -2615,6 +2799,7 @@ async fn repair_nodes(e: &Arc<Engine>, org: i64) -> Result<()> {
                 "SELECT a.id FROM ot.agents a
                   WHERE a.org_id = $1 AND a.state <> 'live'
                     AND (EXISTS (SELECT 1 FROM ot.hub_feed_agent_subs s WHERE s.agent_id = a.id AND s.ended_at IS NULL)
+                      OR EXISTS (SELECT 1 FROM ot.hub_feed_links l WHERE l.agent_id = a.id AND l.ended_at IS NULL)
                       OR EXISTS (SELECT 1 FROM ot.hub_feed_deliveries d WHERE d.agent_id = a.id AND d.state = 'pending')
                       OR EXISTS (SELECT 1 FROM ot.mail m WHERE m.recipient_agent_id = a.id AND m.org_id = a.org_id AND m.kind = 'feed' AND m.state = 'pending'))
                   ORDER BY a.id",
@@ -2640,10 +2825,78 @@ async fn repair_nodes(e: &Arc<Engine>, org: i64) -> Result<()> {
 pub const RIGHT_LOST: &str = "right lost";
 
 /// K37 (lead mdc938adaad71): an agent that no longer has the holder's right is unsubscribed from every feed, as a
-/// retired one is; the org's subscription leaves with its last agent. A right that comes back restores nothing.
+/// retired one is, except those it has a feed thread with; the org's subscription leaves with its last agent. A right
+/// that comes back restores nothing.
 #[logged]
 pub(crate) async fn end_lost<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, agent_id: i64) -> Result<Ending> {
-    end_subs(c, org, &[agent_id], RIGHT_LOST, &[]).await
+    end_subs(c, org, &[agent_id], RIGHT_LOST, Which::NotThreads, &[]).await
+}
+
+/// Which of the agents' subscriptions an ending takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Which {
+    All,
+    /// those on feeds the agent has no feed thread with
+    NotThreads,
+    /// the one on this feed (its row id)
+    On(i64),
+}
+
+/// SQL: whether the live subscription `s` of the agent `a` is the org mailbox's and not only a feed thread's: the
+/// holder's right as `right_with` reads it, a live grant that isn't paused (`orginbox::holder_rows`), or a top-level
+/// agent while nobody holds the mailbox.
+const BY_MAILBOX: &str = "(NOT EXISTS (SELECT 1 FROM ot.hub_feed_links l WHERE l.feed_id = s.feed_id AND l.agent_id = s.agent_id AND l.ended_at IS NULL)
+    OR EXISTS (SELECT 1 FROM ot.audiences au WHERE au.org_id = s.org_id AND au.grantee = a.name AND au.grantor = '@extern' AND au.revoked_at IS NULL AND NOT au.paused)
+    OR (coalesce(ot.outside_top_level(a.id), false)
+        AND NOT EXISTS (SELECT 1 FROM ot.audiences au JOIN ot.agents h ON h.org_id = au.org_id AND h.name = au.grantee
+                         WHERE au.org_id = s.org_id AND au.grantor = '@extern' AND au.revoked_at IS NULL AND NOT au.paused AND h.state = 'live')))";
+
+/// Whether a feed's live subscriptions are feed threads' alone: then a weak link's replies don't come, as when the org
+/// is not subscribed. False with no subscription at all (what then follows is the org subscription's own state).
+#[logged]
+async fn only_threads<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, feed: i64) -> Result<bool> {
+    let r = c
+        .query_one(
+            &format!("SELECT count(*) > 0 AND NOT coalesce(bool_or({BY_MAILBOX}), false) FROM ot.hub_feed_agent_subs s JOIN ot.agents a ON a.id = s.agent_id WHERE s.org_id = $1 AND s.feed_id = $2 AND s.ended_at IS NULL"),
+            &[&org, &feed],
+        )
+        .await?;
+    Ok(r.get(0))
+}
+
+/// What an ending also takes on feeds the mailbox has just left while a feed thread keeps the org subscribed: what
+/// waits there for agents that aren't subscribed themselves (a weak link's replies), exactly as when the org leaves.
+#[logged]
+async fn mailbox_left<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, feeds: &[i64]) -> Result<Vec<crate::domain::hub_feed_digests::Target>> {
+    let mut out = Vec::new();
+    for feed in feeds {
+        if !only_threads(c, org, *feed).await? {
+            continue;
+        }
+        let rows = c
+            .query(
+                "SELECT x.agent FROM (
+                   SELECT d.agent_id AS agent FROM ot.hub_feed_deliveries d WHERE d.org_id = $1 AND d.feed_id = $2 AND d.state = 'pending'
+                   UNION
+                   SELECT m.recipient_agent_id FROM ot.mail m JOIN ot.hub_feeds f ON f.id = $2
+                    WHERE m.org_id = $1 AND m.kind = 'feed' AND m.state = 'pending'
+                      AND m.extra->'feed_digest'->>'hub' = f.hub AND m.extra->'feed_digest'->>'slug' = f.slug) x
+                  WHERE x.agent IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM ot.hub_feed_agent_subs s WHERE s.feed_id = $2 AND s.agent_id = x.agent AND s.ended_at IS NULL)
+                  ORDER BY x.agent",
+                &[&org, feed],
+            )
+            .await?;
+        out.extend(rows.iter().map(|r| crate::domain::hub_feed_digests::Target { feed: Some(*feed), agent: Some(r.get(0)) }));
+    }
+    Ok(out)
+}
+
+/// The agent's right on one feed with the org's gates left out: what remains of it when its feed thread ends.
+#[logged]
+pub(crate) async fn mailbox_right<C: tokio_postgres::GenericClient + Sync>(e: &Engine, c: &C, org: i64, agent_id: i64) -> Result<Option<Right>> {
+    let raw: serde_json::Value = c.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org]).await?.get(0);
+    right_with(c, org, agent_id, multi_of(e, &raw)).await
 }
 
 /// The agent's standing, read in a transaction of its own; found without the holder's right (the org's gates open),
@@ -2674,25 +2927,34 @@ pub(crate) async fn standing_ending(e: &Arc<Engine>, org: i64, agent_id: i64) ->
 /// One call keeps the order rows by id, then mail by id, for the whole transaction (see `forget`). The subscription
 /// rows are locked by ascending id first, so two endings of one agent never cross.
 #[logged]
-async fn end_subs<C: tokio_postgres::GenericClient + Sync>(
+pub(crate) async fn end_subs<C: tokio_postgres::GenericClient + Sync>(
     tx: &C,
     org: i64,
     ids: &[i64],
     why: &str,
+    which: Which,
     extra: &[crate::domain::hub_feed_digests::Target],
 ) -> Result<Ending> {
     use crate::domain::hub_feed_digests::Target;
     if ids.is_empty() && extra.is_empty() {
         return Ok(Ending::default());
     }
+    let (spare, on) = match which {
+        Which::All => (false, None),
+        Which::NotThreads => (true, None),
+        Which::On(f) => (false, Some(f)),
+    };
     let ended = tx
         .query(
             "UPDATE ot.hub_feed_agent_subs s SET ended_at = now(), ended_why = $3
                FROM ot.hub_feeds f
               WHERE s.ended_at IS NULL AND f.id = s.feed_id
-                AND s.id IN (SELECT id FROM ot.hub_feed_agent_subs WHERE org_id = $1 AND agent_id = ANY($2) AND ended_at IS NULL ORDER BY id FOR UPDATE)
+                AND s.id IN (SELECT id FROM ot.hub_feed_agent_subs WHERE org_id = $1 AND agent_id = ANY($2) AND ended_at IS NULL
+                             AND ($5::bigint IS NULL OR feed_id = $5)
+                             AND NOT ($4 AND EXISTS (SELECT 1 FROM ot.hub_feed_links l WHERE l.feed_id = hub_feed_agent_subs.feed_id AND l.agent_id = hub_feed_agent_subs.agent_id AND l.ended_at IS NULL))
+                           ORDER BY id FOR UPDATE)
              RETURNING s.agent_id, f.id, f.hub, coalesce(f.hub_id, ''), f.slug",
-            &[&org, &ids, &why],
+            &[&org, &ids, &why, &spare, &on],
         )
         .await?;
     let mut feeds: Vec<i64> = ended.iter().map(|r| r.get(1)).collect();
@@ -2721,6 +2983,8 @@ async fn end_subs<C: tokio_postgres::GenericClient + Sync>(
         }
     }
     targets.extend(left.iter().map(|f| Target { feed: Some(*f), agent: None }));
+    feeds.retain(|f| !left.contains(f));
+    targets.extend(mailbox_left(tx, org, &feeds).await?);
     targets.extend_from_slice(extra);
     let told = crate::domain::hub_feed_digests::forget(tx, org, &targets).await?;
     let mut out: Vec<(i64, FeedRef)> = ended.iter().map(|r| (r.get(0), FeedRef { hub: r.get(2), hub_id: r.get(3), slug: r.get(4) })).collect();
@@ -2746,7 +3010,9 @@ pub async fn desktop_rows_upto<C: tokio_postgres::GenericClient + Sync>(c: &C, o
                     f.gone_at IS NOT NULL,
                     EXISTS (SELECT 1 FROM ot.hub_feed_org_subs o WHERE o.feed_id = f.id AND o.state = 'on'),
                     coalesce((SELECT jsonb_agg(jsonb_build_object('name', a.name, 'wake', s.wake, 'wake_on_reference', s.wake_on_reference,
-                                                          'references_only', s.references_only) ORDER BY a.name)
+                                                          'references_only', s.references_only,
+                                                          'thread', EXISTS (SELECT 1 FROM ot.hub_feed_links l WHERE l.feed_id = f.id AND l.agent_id = s.agent_id AND l.ended_at IS NULL))
+                                                 ORDER BY a.name)
                                 FROM ot.hub_feed_agent_subs s JOIN ot.agents a ON a.id = s.agent_id
                                WHERE s.feed_id = f.id AND s.ended_at IS NULL), '[]'::jsonb),
                     f.org_references_only
@@ -2794,11 +3060,14 @@ pub async fn desktop_rows_upto<C: tokio_postgres::GenericClient + Sync>(c: &C, o
 #[cfg(test)]
 mod tests;
 pub(crate) mod pages;
+pub(crate) mod rehome;
 
 #[cfg(test)]
 pub(crate) mod rights_tests;
 #[cfg(test)]
 mod desktop_tests;
+#[cfg(test)]
+mod rehome_tests;
 #[cfg(test)]
 mod outbox_tests;
 #[cfg(test)]

@@ -14,7 +14,7 @@ import type { HubFeed } from '../types'
 import { DOG_H, DOG_W } from './shared'
 import { THREAD_FOLD_W } from './hubthreads'
 import { FEED_FOLD, feedChipId, feedChips } from './feedchipids'
-import { feedPicture, hubFeedsOf, hubFeedsVersion, openFeedInOrgInbox, subscribeHubFeeds } from './feedrefs'
+import { feedHubWord, feedPicture, hubFeedsOf, hubFeedsVersion, openFeedInOrgInbox, subscribeHubFeeds } from './feedrefs'
 import { FeedHex, feedInitials } from './feedmarks'
 import { feedSubscriptionWords } from './connectionlist'
 import { objectNavProps } from './objectnav'
@@ -45,8 +45,7 @@ export function HubFeedChips({ org, inbox, position, onHot, onFold }: {
       const id = feedChipId(f), p = position(id)
       if (!p) return null
       const name = (f.name ?? '').trim()
-      const h = hubs.find(x => x.id === f.hub)
-      const where = (h?.name || '').trim() || h?.address || f.hub
+      const where = feedHubWord(hubs, f)
       return (
         <button key={id} type="button" className="wd-chip feed-tile-chip"
           style={{ transform: `translate(${p.x}px, ${p.y}px)`, width: DOG_W, height: DOG_H }}

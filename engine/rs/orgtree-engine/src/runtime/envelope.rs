@@ -341,6 +341,11 @@ pub async fn org_state(engine: &Arc<Engine>, agent_id: i64) -> Result<OrgState> 
         audiences.push(' ');
         audiences.push_str(&line);
     }
+    // Its feed threads beside them, with the feed's address and whether it is subscribed (coordinator 2026-12-25
+    // m1a7e06fb1d58); as above, nothing for an agent that has none.
+    if let Some(line) = crate::domain::hub_feed_threads::own_line(&crate::domain::hub_feed_threads::own(engine, &**client, org_id, agent_id).await?) {
+        audiences.push_str(&format!(" Your feed threads: {line}."));
+    }
     let peer_policy = crate::domain::peer_mail::describe(policy_parent.as_deref(),
         crate::domain::peer_mail::enabled(parent_scope.as_ref().unwrap_or(&Value::Null)));
     let rows: Vec<Row> = client

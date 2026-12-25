@@ -21,8 +21,8 @@ import { ORG_INBOX_CLOSED_TOOLTIP, isHubchatInstalled, orgInboxFeedOpener, orgIn
 import { ORG_INBOX_NOT_HERE } from './threadrefs'
 import type { MenuEntry } from './contextmenu'
 import { parseRef } from './workrefs'
-import type { HubFeed } from '../types'
-import { getFeedPicture, lookupOrgFeeds } from '../api'
+import type { HubFeed, HubFeedThread, ToastFn } from '../types'
+import { getFeedPicture, lookupOrgFeeds, orgFeedThreadAction } from '../api'
 import type { FeedLookupItem } from '../api'
 
 /** A hub as feeds need it: the `net` group's row id (`id`), the hub's own id (`hub_id`, absent until read), its
@@ -133,7 +133,8 @@ export function hubchatFeedLink(hubId: string, slug: string): string {
 
 // ------------------------------------------------------------------------------------------------ the store
 
-interface Known { feeds: readonly HubFeed[]; hubs: readonly FeedHub[] }
+/** `threads`: the feed threads; null for an engine without them */
+interface Known { feeds: readonly HubFeed[]; hubs: readonly FeedHub[]; threads: readonly HubFeedThread[] | null }
 const known = new Map<string, Known>()
 const listeners = new Set<() => void>()
 let version = 0
@@ -144,8 +145,8 @@ function notify(): void {
 }
 
 /** What the desktop knows of `org`'s feeds now: `org_inbox.feeds` and the `net` group's hubs. */
-export function setHubFeeds(org: string, value: { feeds?: readonly HubFeed[] | null; hubs?: readonly FeedHub[] | null }): void {
-  const next: Known = { feeds: value.feeds ?? [], hubs: value.hubs ?? [] }
+export function setHubFeeds(org: string, value: { feeds?: readonly HubFeed[] | null; hubs?: readonly FeedHub[] | null; threads?: readonly HubFeedThread[] | null }): void {
+  const next: Known = { feeds: value.feeds ?? [], hubs: value.hubs ?? [], threads: value.threads ?? null }
   const prior = known.get(org)
   if (prior && feedsSig(prior) === feedsSig(next)) return
   known.set(org, next)
@@ -154,10 +155,28 @@ export function setHubFeeds(org: string, value: { feeds?: readonly HubFeed[] | n
 
 /** Everything a rendered feed surface depends on, in one string, so an unchanged poll touches nothing. */
 function feedsSig(k: Known): string {
-  return JSON.stringify([k.feeds, k.hubs.map(h => [h.id, h.hub_id ?? null, h.name ?? null, h.address ?? null, h.features ?? null])])
+  return JSON.stringify([k.feeds, k.threads, k.hubs.map(h => [h.id, h.hub_id ?? null, h.name ?? null, h.address ?? null, h.features ?? null])])
 }
 
 export function hubFeedsOf(org: string): Known | undefined { return known.get(org) }
+
+/** One feed, whichever of the org's rows of its hub named it (one hub saved under two URLs is one hub). */
+export const sameFeed = (a: { hub: string; hub_id?: string | null; slug: string }, b: { hub: string; hub_id?: string | null; slug: string }): boolean =>
+  a.slug === b.slug && (a.hub === b.hub || (!!bareHubId(a.hub_id) && bareHubId(a.hub_id) === bareHubId(b.hub_id)))
+/** The feed threads of `org`, in the record's order; [] for none and for an engine without them. */
+export const feedThreadsOf = (org: string): readonly HubFeedThread[] => known.get(org)?.threads ?? []
+
+/** Open or close one feed thread, for every surface that offers it: the engine's answer is the result (a toast, its
+ *  note when nothing changed, or its refusal). */
+export function sendFeedThread(org: string, toast: ToastFn, action: 'create' | 'close', feed: string, agent: string, after?: () => void): void {
+  const at = `#${parseRef(feed)?.id ?? feed}`
+  void orgFeedThreadAction(org, { action, feed, agent }).then((r) => {
+    toast([r.changed === false && r.note ? r.note
+      : action === 'create' ? `${agent} has a thread with ${at}` : `${agent} no longer has a thread with ${at}`])
+    after?.()
+  }).catch((e: Error) => toast([`error: ${e.message}`]))
+}
+export const closeFeedThreadWords = (t: Pick<HubFeedThread, 'agent' | 'slug'>): string => `Close ${t.agent}'s thread with #${t.slug}`
 
 /** THE ORG ON SCREEN in this window (its canvas sets it, and clears it when it goes), for the one feed list that
  *  belongs to no org: App settings › Mail hub (K27, lead 2026-12-17) shows the feeds the org on screen uses on this
@@ -305,6 +324,13 @@ export interface FeedRefAnswer {
 }
 
 const hubWord = (h: FeedHub): string => (h.name || '').trim() || h.address || h.id
+/** What a feed's hub is called: its name, else its address. The record keeps only an internal id of a hub that was
+ *  removed from the org, and that id is never shown. */
+export function feedHubWord(hubs: readonly FeedHub[] | null | undefined, f: { hub: string; hub_id?: string | null }): string {
+  const bare = bareHubId(f.hub_id)
+  const h = hubs?.find(x => x.id === f.hub) ?? (bare ? hubs?.find(x => bareHubId(x.hub_id) === bare) : undefined)
+  return (h?.name || '').trim() || h?.address || 'a removed hub'
+}
 /** A hub that says it has no feeds. Absent features are "not known", and conclude nothing. */
 const noFeeds = (h: FeedHub): boolean => Array.isArray(h.features) && !h.features.includes('feeds')
 
@@ -316,8 +342,11 @@ function readyAnswer(org: string, k: Known, hub: FeedHub, slug: string, feed: Hu
   const full = feed?.ref || feedMention(hub.hub_id ?? '', slug, k.hubs.map(h => h.hub_id)) || undefined
   const name = (feed?.name ?? found?.name ?? '').trim()
   const picture = feedPicture(org, hub.id, slug, feed ? feed.picture : found?.picture)
+  const bound = (k.threads ?? []).filter(t => sameFeed(t, { hub: hub.id, hub_id: hub.hub_id, slug })).map(t => t.agent)
   return {
-    outcome: 'ready', label: name || `#${slug}`, title: `#${slug} · ${where} · Open feed`,
+    outcome: 'ready', label: name || `#${slug}`,
+    // who is bound to it, as a contact thread's hover says (hubthreads.ts `threadTitle`)
+    title: `#${slug} · ${where} · Open feed` + (bound.length ? `\nBound to ${bound.join(', ')}` : ''),
     hub: hub.id, ...(hub.hub_id ? { hubId: hub.hub_id } : {}), ...(full ? { full } : {}), ...(feed ? { feed } : {}),
     ...(!feed && name ? { name } : {}), ...(picture ? { picture } : {}),
   }
@@ -382,8 +411,9 @@ export function openFeed(hub: string, slug: string, hubId?: string | null): bool
 
 /** THE MENU of a feed chip (K19; objectnavhost.tsx, kind `feed`; `token` is the full mention): "Open in Hubchat"
  *  and "Open in the org mailbox", as a thread link's menu offers Hubchat and its own window. Each is disabled with
- *  its reason. Copy reference is the shared menu's (the chip's `data-copy-ref`). */
-export function feedMenuEntries(org: string, token: string): MenuEntry[] {
+ *  its reason. Copy reference is the shared menu's (the chip's `data-copy-ref`). Then, as a contact thread's menu names
+ *  its binders, each agent with a feed thread on it: "Go to" and "Close … thread". */
+export function feedMenuEntries(org: string, token: string, toast?: ToastFn, focusAgent?: (id: string) => void): MenuEntry[] {
   const ref = parseRef(token)
   const a = ref?.kind === 'feed' ? feedRefAnswer(org, ref) : null
   const why = !a ? `${token} is not a feed` : a.outcome !== 'ready' || !a.hub ? a.title : null
@@ -392,11 +422,16 @@ export function feedMenuEntries(org: string, token: string): MenuEntry[] {
   const hubchatWhy = why ?? (!isHubchatInstalled() ? 'Hubchat is not installed on this computer'
     : !a?.hubId ? 'This hub does not say its id, so Hubchat cannot find the feed' : null)
   const inboxWhy = why ?? (route === 'closed' ? ORG_INBOX_CLOSED_TOOLTIP : route === 'none' ? ORG_INBOX_NOT_HERE : null)
+  const threads = a?.hub ? feedThreadsOf(org).filter(t => sameFeed(t, { hub: a.hub!, hub_id: a.hubId, slug })) : []
   return [
     { label: 'Open in Hubchat', disabled: !!hubchatWhy, title: hubchatWhy ?? undefined,
       onSelect: () => { if (!hubchatWhy && a?.hubId) window.open(hubchatFeedLink(a.hubId, slug), '_blank', 'noopener') } },
     { label: 'Open in the org mailbox', disabled: !!inboxWhy, title: inboxWhy ?? undefined,
       onSelect: () => { if (!inboxWhy && a?.hub) openFeedInOrgInbox(a.hub, slug) } },
+    ...(threads.length && (focusAgent || toast) ? ['sep' as const] : []),
+    ...(focusAgent ? threads.map((t): MenuEntry => ({ label: `Go to ${t.agent}`, onSelect: () => focusAgent(t.agent) })) : []),
+    ...(toast ? threads.map((t): MenuEntry => ({ label: `Close ${t.agent}'s thread`, title: closeFeedThreadWords(t),
+      onSelect: () => sendFeedThread(org, toast, 'close', t.feed, t.agent) })) : []),
   ]
 }
 

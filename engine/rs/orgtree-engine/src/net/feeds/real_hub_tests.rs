@@ -63,6 +63,8 @@ struct RealHub {
     dir: PathBuf,
     admin: tokio_postgres::Config,
     db: String,
+    exe: PathBuf,
+    db_url: String,
 }
 
 impl RealHub {
@@ -125,7 +127,25 @@ impl RealHub {
         println!("[hub] pid {:?} at {url}, up in {} ms, /healthz {health}", child.id(), began.elapsed().as_millis());
         assert!(health["features"].as_array().is_some_and(|f| f.iter().any(|x| x == "feeds")), "the hub lists no feeds: {health}");
         let hub_id = health["hub_id"].as_str().unwrap_or_else(|| panic!("/healthz has no hub_id: {health}")).to_string();
-        RealHub { child, url, hub_id, dir, admin, db }
+        let db_url = format!("{base}/{db}");
+        RealHub { child, url, hub_id, dir, admin, db, exe, db_url }
+    }
+
+    /// One command of the hub's operator (`orgtree-mailhub ...`), beside the running hub on its database.
+    #[nolog]
+    async fn operator(&self, args: &[&str]) {
+        let mut cmd = tokio::process::Command::new(&self.exe);
+        for (k, _) in std::env::vars() {
+            if k.starts_with("HUB_") {
+                cmd.env_remove(k);
+            }
+        }
+        cmd.args(args).env("HUB_DATABASE_URL", &self.db_url).env("HUB_DATA", self.dir.join("hub-data")).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        #[cfg(windows)]
+        cmd.creation_flags(crate::winproc::CREATE_NO_WINDOW);
+        let out = tokio::time::timeout(Duration::from_secs(60), cmd.output()).await.expect("the operator's command ends").unwrap();
+        println!("[operator] {args:?} -> {} {}{}", out.status, String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        assert!(out.status.success(), "{args:?}");
     }
 
     #[nolog]
@@ -275,6 +295,12 @@ async fn connect(w: &World, hub: &RealHub) -> String {
     assert!(!crate::net::offline(), "network mail is paused for this run (ORGTREE_NET_OFFLINE or a safe start): the engine can't meet the hub");
     let net = json!({ "autoconnect": false, "hubs": [{ "id": "h1", "address": hub.url, "enabled": true }] });
     w.c.execute("UPDATE ot.orgs SET net = $2 WHERE id = $1", &[&w.org, &net]).await.unwrap();
+    meet(w, hub).await
+}
+
+/// `connect` with the org's hubs and identity as the database holds them: what an engine does when it starts.
+#[nolog]
+async fn meet(w: &World, hub: &RealHub) -> String {
     crate::net::start(&w.e);
     crate::net::kick(&w.e);
     let began = Instant::now();
@@ -1068,6 +1094,191 @@ async fn step13(s: &Scene) {
     }
 }
 
+/// The live feed threads and subscriptions of an agent, by slug.
+#[nolog]
+async fn feed_threads(w: &World, agent: i64) -> (Vec<String>, Vec<String>) {
+    let mut out = Vec::new();
+    for table in ["hub_feed_links", "hub_feed_agent_subs"] {
+        let q = format!("SELECT f.slug FROM ot.{table} x JOIN ot.hub_feeds f ON f.id = x.feed_id WHERE x.agent_id = $1 AND x.ended_at IS NULL ORDER BY f.slug");
+        out.push(w.c.query(&q, &[&agent]).await.unwrap().iter().map(|r| r.get::<_, String>(0)).collect::<Vec<_>>());
+    }
+    let subs = out.pop().unwrap();
+    (out.pop().unwrap(), subs)
+}
+
+/// Whether the delivery row of `post_row` for an agent wakes it (None: it has none).
+#[nolog]
+async fn wakes(w: &World, post_row: i64, agent: i64) -> Option<bool> {
+    w.c.query_opt("SELECT wake FROM ot.hub_feed_deliveries WHERE post_row = $1 AND agent_id = $2", &[&post_row, &agent]).await.unwrap().map(|r| r.get(0))
+}
+
+/// Waited for: `done` within 60 s.
+#[nolog]
+async fn until<F: std::future::Future<Output = bool>>(s: &Scene, what: &str, done: impl Fn() -> F) {
+    let began = Instant::now();
+    while !done().await {
+        assert!(began.elapsed() < Duration::from_secs(60), "not within 60 s: {what}{}", s.hub.logs());
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    println!("[engine] {what} after {} ms", began.elapsed().as_millis());
+}
+
+/// 14. (feed threads) two agents without any outside right get a feed thread with the scenario's feed, one of them a
+///     second feed too. The hub still sees one subscription of the org. Posts reach each by its own flags, a reply to
+///     one's post is a reference for it alone, and no agent's name leaves the org. Answers the two agents.
+#[nolog]
+async fn step14(s: &Scene) -> (Caller, Caller) {
+    println!("== step 14");
+    let w = &s.w;
+    let mut made = Vec::new();
+    for name in ["reader", "second"] {
+        let id: i64 = w
+            .c
+            .query_one(
+                "INSERT INTO ot.agents(org_id,name,parent_id,kind,tier,state,scope,born) VALUES($1,$2,$3,'agent','sol','live','{}','2026-12-25') RETURNING id",
+                &[&w.org, &name, &w.ids["boss"]],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        made.push(Caller { org_id: w.org, org_slug: "feeds-r".into(), agent_id: id, name: name.into() });
+    }
+    let (second, reader) = (made.pop().unwrap(), made.pop().unwrap());
+    let no = refused(&w.e, &reader, "orgtree_feed", json!({ "action": "read", "feed": s.feed })).await;
+    assert!(no.contains("A feed thread gives an agent one feed"), "{no}");
+
+    let two = s.feed.replace(SLUG, "e2e-two");
+    s.tool(&s.front, "orgtree_message", json!({ "metadata": { "to": two, "create": true }, "body": "The second feed" })).await;
+    let open = user_tool(s, "orgtree_thread", json!({ "action": "create", "feed": s.feed, "agent": "reader" })).await;
+    assert_eq!((open["changed"].clone(), open["feed_thread"]["subscribed"].clone(), open["feed_thread"]["connected"].clone()), (json!(true), json!(true), json!(true)), "{open}");
+    user_tool(s, "orgtree_thread", json!({ "action": "create", "feed": two, "agent": "reader" })).await;
+    user_tool(s, "orgtree_thread", json!({ "action": "create", "feed": s.feed, "agent": "second", "wake": false })).await;
+    let both = vec!["e2e-news".to_string(), "e2e-two".to_string()];
+    assert_eq!(feed_threads(w, reader.agent_id).await, (both.clone(), both));
+    assert_eq!(hub_subscribers(&s.hub, &s.bob, &s.us).await.0, 1, "the hub sees the org once, whoever is subscribed in it");
+
+    let (post, row) = bob_says(s, "bob-14a", "News for everyone", None).await;
+    assert_eq!((wakes(w, row, reader.agent_id).await, wakes(w, row, second.agent_id).await), (Some(true), Some(false)), "each by its own flags");
+    until(s, "the reader's digest", || async { w.c.query_opt("SELECT 1 FROM ot.mail WHERE recipient_agent_id = $1 AND kind = 'feed' AND strpos(body, $2) > 0", &[&reader.agent_id, &post]).await.unwrap().is_some() }).await;
+    let page = s.tool(&reader, "orgtree_feed", json!({ "action": "read", "feed": s.feed })).await;
+    assert_eq!(post_in(&page, &post)["body"], json!("News for everyone"));
+
+    let sent = s.tool(&reader, "orgtree_message", json!({ "metadata": { "to": s.feed, "reply_to": post }, "body": "An answer from the feed thread" })).await;
+    let answer = sent["post"].as_str().unwrap().to_string();
+    let on_hub = hub_posts(&s.hub, &s.bob).await.into_iter().find(|p| p["id"] == json!(answer)).expect("the answer is on the hub");
+    assert_eq!(on_hub["from"], json!(s.us), "it goes out as the org");
+    assert!(!on_hub.to_string().contains("reader"), "no agent's name leaves the org: {on_hub}");
+    let (_, row) = bob_says(s, "bob-14b", "Thanks", Some(&answer)).await;
+    assert_eq!((wakes(w, row, reader.agent_id).await, wakes(w, row, second.agent_id).await), (Some(true), Some(false)), "a reply to the reader's post is a reference for the reader alone");
+    let front: (bool, Option<String>) = {
+        let r = w.c.query_one("SELECT ref_mention, ref_reply_to FROM ot.hub_feed_deliveries WHERE post_row = $1 AND agent_id = $2", &[&row, &w.ids["front"]]).await.unwrap();
+        (r.get(0), r.get(1))
+    };
+    assert_eq!(front, (false, None), "and none for the holder");
+    (reader, second)
+}
+
+/// 15. (feed threads) the hub's operator removes the second feed: its feed thread ends and the agent is told. The org
+///     leaves the hub and comes back: the feed thread waits, shown as not connected, and goes on.
+#[nolog]
+async fn step15(s: &Scene, reader: &Caller) {
+    println!("== step 15");
+    let w = &s.w;
+    s.hub.operator(&["feed", "remove", "e2e-two", "--reason", "the test removes it"]).await;
+    until(s, "the removed feed's thread ends", || async { feed_threads(w, reader.agent_id).await == (vec!["e2e-news".to_string()], vec!["e2e-news".to_string()]) }).await;
+    // the notice is written after the ending's commit
+    until(s, "the agent is told", || async { w.c.query_one("SELECT count(*) FROM ot.mail WHERE recipient_agent_id = $1 AND body LIKE '%was removed on its mail hub%'", &[&reader.agent_id]).await.unwrap().get::<_, i64>(0) == 1 }).await;
+
+    let enabled = |on: bool| {
+        let c = &w.c;
+        let e = &w.e;
+        async move {
+            c.execute("UPDATE ot.orgs SET net = jsonb_set(net, '{hubs,0,enabled}', $2) WHERE id = $1", &[&w.org, &json!(on)]).await.unwrap();
+            crate::net::kick(e);
+        }
+    };
+    let connected = || async { crate::domain::hub_feed_threads::rows(&w.e, &w.c, w.org, Some(&[reader.agent_id])).await.unwrap()[0]["connected"] == json!(true) };
+    enabled(false).await;
+    until(s, "the feed thread shows as not connected", || async { !connected().await }).await;
+    assert_eq!(feed_threads(w, reader.agent_id).await.0, ["e2e-news"], "it is kept");
+    enabled(true).await;
+    until(s, "the feed thread is connected again", connected).await;
+    let (_, row) = bob_says(s, "bob-15", "After coming back", None).await;
+    assert_eq!(wakes(w, row, reader.agent_id).await, Some(true));
+}
+
+/// 16. (feed threads) closing one agent's feed thread and retiring the other's agent; a move keeps it.
+#[nolog]
+async fn step16(s: &Scene, reader: &Caller, second: &Caller) {
+    println!("== step 16");
+    let w = &s.w;
+    user_tool(s, "orgtree_thread", json!({ "action": "close", "feed": s.feed, "agent": "second" })).await;
+    let handle = w.e.orgs.by_id(w.org).unwrap();
+    let req = json!({ "op": "move", "node": "reader", "new_parent": "plain" });
+    crate::util::boxed(|| crate::domain::ops::run(&w.e, &handle, crate::domain::ops::Actor::User, &req)).await.unwrap();
+    let (_, row) = bob_says(s, "bob-16a", "After the close and the move", None).await;
+    assert_eq!((wakes(w, row, reader.agent_id).await, wakes(w, row, second.agent_id).await), (Some(true), None));
+    refused(&w.e, second, "orgtree_feed", json!({ "action": "read", "feed": s.feed })).await;
+}
+
+/// 17. (feed threads) a restart: the first engine stops, another starts on the same database, and the feed thread goes
+///     on; then the agent is retired and nothing reaches it any more.
+#[nolog]
+async fn step17(mut s: Scene, reader: Caller) -> Scene {
+    println!("== step 17");
+    s.w.e.shutdown.cancel();
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    s.w.e = crate::domain::hub_feeds::rights_tests::engine_on(s.w.org);
+    let us = meet(&s.w, &s.hub).await;
+    assert_eq!(us, s.us, "the same org on the hub");
+    let (post, row) = bob_says(&s, "bob-17a", "After the restart", None).await;
+    assert_eq!(wakes(&s.w, row, reader.agent_id).await, Some(true));
+    let page = s.tool(&reader, "orgtree_feed", json!({ "action": "read", "feed": s.feed })).await;
+    assert_eq!(post_in(&page, &post)["body"], json!("After the restart"));
+    let handle = s.w.e.orgs.by_id(s.w.org).unwrap();
+    let req = json!({ "op": "retire", "node": "reader" });
+    crate::util::boxed(|| crate::domain::ops::run(&s.w.e, &handle, crate::domain::ops::Actor::User, &req)).await.unwrap();
+    assert_eq!(feed_threads(&s.w, reader.agent_id).await, (Vec::new(), Vec::new()));
+    let (_, row) = bob_says(&s, "bob-17b", "After the retirement", None).await;
+    assert_eq!(wakes(&s.w, row, reader.agent_id).await, None);
+    s
+}
+
+/// 18. the hub is taken out of the org's hubs and added again under a new row, with a post in between: front, a holder
+///     subscribed since step 3, keeps its choices and gets the post and the next one.
+#[nolog]
+async fn step18(s: &Scene) {
+    println!("== step 18");
+    let w = &s.w;
+    let front = w.ids["front"];
+    let net: Value = w.c.query_one("SELECT net FROM ot.orgs WHERE id = $1", &[&w.org]).await.unwrap().get(0);
+    let choices = || async { w.c.query("SELECT f.hub, s.wake, s.wake_on_reference, s.references_only FROM ot.hub_feed_agent_subs s JOIN ot.hub_feeds f ON f.id = s.feed_id WHERE s.agent_id = $1 AND s.ended_at IS NULL AND f.slug = $2", &[&front, &SLUG]).await.unwrap().iter().map(|r| (r.get::<_, String>(0), r.get::<_, bool>(1), r.get::<_, bool>(2), r.get::<_, bool>(3))).collect::<Vec<_>>() };
+    let before = choices().await;
+    assert_eq!(before.len(), 1);
+    let hubs = |list: Value| {
+        let (c, e) = (&w.c, &w.e);
+        async move {
+            c.execute("UPDATE ot.orgs SET net = jsonb_set(net, '{hubs}', $2) WHERE id = $1", &[&w.org, &list]).await.unwrap();
+            crate::net::kick(e);
+        }
+    };
+    hubs(json!([])).await;
+    until(s, "the hub is gone", || async { !crate::net::feeds::is_connected(&w.e, w.org, "h1") }).await;
+    let (st, away) = s.hub.call(&s.bob.auth, "POST", "/api/feeds/send", Some(json!({ "feed_id": SLUG, "op": "bob-18a", "body": "While you were away" }))).await;
+    assert_eq!(st, 200, "{away}");
+    let mut again = net["hubs"].clone();
+    again[0]["id"] = json!("h9");
+    hubs(again).await;
+    until(s, "the hub is back under a new row", || async { crate::net::feeds::is_connected(&w.e, w.org, "h9") }).await;
+    let (_, row) = bob_says(s, "bob-18b", "And after", None).await;
+    assert!(wakes(w, row, front).await.is_some(), "the holder goes on receiving");
+    let missed = stored(w, &s.hub, away["post_id"].as_str().unwrap()).await;
+    assert!(wakes(w, missed, front).await.is_some(), "and what came while the hub was away");
+    let after = choices().await;
+    assert_eq!((after[0].0.as_str(), after[0].1, after[0].2, after[0].3), ("h9", before[0].1, before[0].2, before[0].3), "with its own choices");
+    assert_eq!(hub_subscribers(&s.hub, &s.bob, &s.us).await.0, 1);
+}
+
 /// The lead's scenario (m379c7ca85781, m5dc0d57601e8, m8d323ee9e610; the flags' steps 10 to 13, m559c66c4033a),
 /// each step in a frame of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1094,6 +1305,13 @@ async fn the_engine_meets_the_real_hub() {
     boxed(|| step12(&s)).await;
     boxed(|| step13(&s)).await;
     println!("== steps 10 to 13 passed");
+    let (reader, second) = boxed(|| step14(&s)).await;
+    boxed(|| step15(&s, &reader)).await;
+    boxed(|| step16(&s, &reader, &second)).await;
+    let s = boxed(|| step17(s, reader)).await;
+    println!("== steps 14 to 17 passed");
+    boxed(|| step18(&s)).await;
+    println!("== step 18 passed");
     let Scene { hub, w, .. } = s;
     w.e.shutdown.cancel();
     tokio::time::sleep(Duration::from_millis(500)).await;

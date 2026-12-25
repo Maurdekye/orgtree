@@ -338,6 +338,8 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
             // `feeds` array tells the desktop this engine knows feeds
             let feeds = crate::domain::hub_feeds::desktop_rows(client, org_id, &crate::net::feeds::org_hub_ids(engine, org_id)).await?;
             let may_subscribe = crate::domain::hub_feeds::may_subscribe_with(engine, client, org_id).await?;
+            // feed threads (docs/rust-engine/feed-threads.md section 7); the array tells the desktop this engine knows them
+            let feed_threads = crate::domain::hub_feed_threads::rows(engine, client, org_id, None).await?;
             let uses_feeds = feeds.as_array().is_some_and(|a| !a.is_empty());
             json!({ "org_inbox": {
                 "mode": crate::domain::orginbox::mode(&org["settings"]),
@@ -356,6 +358,7 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
                 "thread_presets": threads["thread_presets"],
                 "feeds": feeds,
                 "may_subscribe": may_subscribe,
+                "feed_threads": feed_threads,
                 "multi_holder_enabled": settings["org_inbox_multi_holder"].as_bool().unwrap_or(false),
                 "enabled": settings["org_inbox_enabled"].as_bool().unwrap_or(true), "visible": settings["org_inbox_enabled"].as_bool().unwrap_or(true)
                     && (total > 0 || !holders.is_empty() || !weak.is_empty()

@@ -3697,6 +3697,12 @@ lead's clarifications live with the feeds team (design revision 14, sections 6.1
   anything it doesn't understand completely renders as the raw text (never a half card). Change the engine's digest
   text and this parser together (`tests/feeddigest.test.ts`). The mail's text, its copy and raw view stay as they
   were (user 2026-12-19 14:08Z/14:10Z; lead m64ab1be4f777).
+- **Feed threads** ([feed-threads](../rust-engine/feed-threads.md) section 7; user 2026-12-25 "build it") are drawn from
+  `org_inbox.feed_threads`, kept in the same store (`feedThreadsOf`); without that array there is no control that opens
+  one. Every surface sends through `sendFeedThread` and names the close with `closeFeedThreadWords`. A feed is one chip
+  and one badge per agent: with a thread its ✕ closes the thread, else it unsubscribes. Match feeds with `sameFeed`
+  (one hub saved under two URLs), never by the hub row alone. The canvas is unchanged: a feed chip still means a
+  subscription, draws no line and takes no drop (K32).
 
 [decided: user, feeds design rev 14; lead K18/K19/K23/K27/K32 2026-12-17; coordinator 2026-12-17 23:06Z; verified:
 `canvas/{feedrefs.ts,feedchipids.ts,feedmarks,feedchips,feeddesk,feedstab,refmd}.tsx`, `tests/feed*.test.tsx`,

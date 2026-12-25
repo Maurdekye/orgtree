@@ -85,8 +85,8 @@ async fn the_desktop_sees_each_used_feed_with_its_subscribers_and_sort_inputs() 
     assert_eq!(
         b["agents"],
         json!([
-            { "name": "a1", "wake": true, "wake_on_reference": true, "references_only": false },
-            { "name": "a2", "wake": false, "wake_on_reference": true, "references_only": true }
+            { "name": "a1", "wake": true, "wake_on_reference": true, "references_only": false, "thread": false },
+            { "name": "a2", "wake": false, "wake_on_reference": true, "references_only": true, "thread": false }
         ]),
         "each agent's own stored values; the desktop derives the effective one"
     );

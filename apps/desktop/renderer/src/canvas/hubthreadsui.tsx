@@ -26,13 +26,16 @@ import { ModalOverPins } from './modalpin'
 import './orglogo.css'
 import { SquareCrop } from './SquareCrop'
 import { ORG_INBOX_NOT_HERE } from './threadrefs'
+import { closeFeedThreadWords, feedHubWord, hubFeedsOf, hubFeedsVersion, sendFeedThread, subscribeHubFeeds } from './feedrefs'
+import { FeedLink } from './feeddesk'
+import { parseRef } from './workrefs'
 import {
-  NO_THREADS_HUB, THREAD_FOLD, THREAD_FOLD_W, heldHubThreads, hubThreadHubsOf, hubThreadOf, hubThreadsOf, hubThreadsSupport,
+  feedThreadRows, NO_THREADS_HUB, THREAD_FOLD, THREAD_FOLD_W, heldHubThreads, hubThreadHubsOf, hubThreadOf, hubThreadsOf, hubThreadsSupport,
   hubThreadsVersion, mergeThreads, parseThreadKey, presetLinksWords, subscribeHubThreads, threadAddress, threadChipClass,
-  newThreadOff, noThreadsHubWhy, threadBinders, threadChipId, threadChips, threadContacts, threadKey, threadNeedsSeenTick, threadNodeChoices, threadNodeWords, threadPeer, threadPictureWhyNot, threadRef,
+  newThreadOff, noHubWhy, noThreadsHubWhy, threadBinders, threadChipId, threadChips, threadContacts, threadKey, threadNeedsSeenTick, threadNodeChoices, threadNodeWords, threadPeer, threadPictureWhyNot, threadRef,
   presetBinderArg, threadRequestRow, threadRequestWords, threadRowActions, threadRows, threadNameNote, threadSlug, threadTitle, threadsSig, validThreadName,
 } from './hubthreads'
-import type { ThreadInbox, ThreadNode } from './hubthreads'
+import type { ThreadInbox, ThreadNode, ThreadRow } from './hubthreads'
 import {
   ThreadPictureMark, closeThreadPictureEditor, hasThreadPictureHost, openThreadPictureEditor,
   registerThreadPictureHost, seedThreadPicture, useThreadPictureEditor,
@@ -371,6 +374,14 @@ export function threadContactOptions(contacts: readonly { address: string; name:
   return contacts.map((c) => ({ id: c.address, kind: 'net' as const, label: c.name ?? c.address, hint: c.name ? c.address : undefined,
     at: mailAt.get(c.address.toLowerCase()) ?? 0 }))
 }
+/** The org's feeds as the same picker lists them, for an engine that has feed threads: by name with `#slug` beside it,
+ *  the one with the newest post first. Picking one gives its full mention. */
+export function threadFeedOptions(org: string): PickOption[] {
+  return (hubFeedsOf(org)?.feeds ?? []).filter((f) => !f.gone).map((f) => {
+    const name = (f.name ?? '').trim()
+    return { id: f.ref, kind: 'feed' as const, label: name || `#${f.slug}`, hint: name ? `#${f.slug}` : undefined, at: Date.parse(f.newest_at ?? '') || 0 }
+  })
+}
 const pickedLink = (o: PickOption): Link => ({ name: o.id, kind: o.kind === 'project' ? 'project' : 'agent' })
 /** The stored form of a chosen binder (`a:<agent>`, `p:<project>`, hubthreads.ts `presetBinderArg`), and back. */
 const binderKey = (o: PickOption): string => !o.id ? '' : o.id === '@extern' ? '@extern' : (o.kind === 'project' ? 'p:' : 'a:') + o.id
@@ -432,6 +443,11 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
   const [showClosed, setShowClosed] = useState(false)
   // "Open a thread…" on the tile: the create form opens with that agent as the binder
   useEffect(() => { if (newBinder) setBinder('a:' + newBinder) }, [newBinder, newBinderSeq])
+  // FEED THREADS (docs/rust-engine/feed-threads.md): in the same form and the same list as contact threads. A feed in
+  // the contact field needs no name, and an agent (never a project) handles it.
+  useSyncExternalStore(subscribeHubFeeds, hubFeedsVersion, hubFeedsVersion)
+  const feedRows = feedThreadRows(inbox?.feed_threads)
+  const toFeed = inbox?.feed_threads && parseRef(contact.trim())?.kind === 'feed' ? contact.trim() : null
   const merged = mergeThreads(all, inbox?.threads)
   const nowMs = useSeenTick(support !== 'none' && merged.some(threadNeedsSeenTick))
   if (support === 'none') return null
@@ -439,14 +455,118 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
   const closedCount = allRows.filter((r) => !r.thread.open).length
   const rows = showClosed ? allRows : allRows.filter((r) => r.thread.open)
   const contacts = threadContactOptions(threadContacts(net), mailAt)
+  const targets = inbox?.feed_threads ? [...contacts, ...threadFeedOptions(slug)] : contacts
   const peer = threadPeer(contact), slugName = threadSlug(title)
   // per contact: off when every hub that reaches the one typed says it has no threads (hubthreads.ts `newThreadOff`)
-  const contactWhy = support === 'ok' ? newThreadOff(contact, net?.hubs ?? null) : null
-  const canCreate = support === 'ok' && !contactWhy && !!peer && validThreadName(slugName)
+  const contactWhy = support === 'ok' && !toFeed ? newThreadOff(contact, net?.hubs ?? null) : null
+  const feedAgent = toFeed && binder.startsWith('a:') ? binder.slice(2) : null
+  const canCreate = support === 'ok' && (toFeed ? !!feedAgent : !contactWhy && !!peer && validThreadName(slugName))
   const binders = threadNodeOptions(threadNodeChoices(nodes, 'binder'), nodes)
+  const feedAgents = threadNodeChoices(nodes, 'weak')
   // no hub of the org has threads: said with the hubs named, on Create and on a preset's Use alike
-  const hubWhy = support === 'hub' ? noThreadsHubWhy(net?.hubs ?? null) : undefined
+  const hubWhy = support === 'hub' ? noThreadsHubWhy(net?.hubs ?? null, inbox) : undefined
   const requests = inbox?.thread_requests ?? [], presets = inbox?.thread_presets ?? []
+  // one contact thread's row; `i` is its place among the open ones, or among the closed ones, which come last
+  const contactRow = ({ key, thread: t, pending }: ThreadRow, i: number) => {
+    const { actions, disabled } = threadRowActions(t, support, multi, noHubWhy(net?.hubs, inbox) ?? undefined)
+    const picWhy = threadPictureWhyNot(t, net?.hubs ?? null)
+    const binders = threadBinders(t)
+    const base = { peer: t.peer, thread: t.name }
+    return (
+      <div key={key} role="listitem" className={'org-threads-row' + (t.open ? '' : ' closed') + (!t.open && i === 0 ? ' first-closed' : '')}>
+        <span className="org-threads-id">
+          <button type="button" className="org-threads-pic-btn"
+            disabled={!!picWhy}
+            title={picWhy ?? (t.picture?.sha256 ? `Change picture for ${t.name}` : `Set picture for ${t.name}`)}
+            aria-label={t.picture?.sha256 ? `Change picture for ${t.name}` : `Set picture for ${t.name}`}
+            onClick={() => openThreadPictureEditor({ org: slug, peer: t.peer, name: t.name, onSaved: again })}>
+            <ThreadPictureMark org={slug} peer={t.peer} name={t.name} picture={t.picture} />
+            <span className="org-threads-pic-edit" aria-hidden="true"><EditIcon fontSize="inherit" /></span>
+          </button>
+          <ThreadLink org={slug} peer={t.peer} name={t.name} hideMark />
+          <HubContactChip address={threadPeer(t.peer)} thread={t.name} />
+          {/* its lifecycle only: open says nothing, and no side's activity is listed here (USER
+              2026-12-04, on Hubchat's list: "just remove the whole "active / active now" labels from
+              threads generally"); the link's hover still tells both sides' status */}
+          {!t.open ? <span className="org-threads-state">closed</span> : pending ? <span className="org-threads-state">pending</span> : null}
+        </span>
+        <span className="org-threads-links">
+          {binders.length ? binders.map((b) => (
+            <span key={b.kind + ':' + b.name} className="badge aud-badge free">
+              {/* THE CHIP OF THE MAILBOX'S OWN HOLDERS (HolderChips in mail.tsx, the Mailbox tab beside this
+                  one): the audience badge with the hearing mark, the tier chip, the name as the badge's own
+                  text and the icon ✕. USER 2026-12-04 md23462e065a1: "these chips on the org mailbox threads
+                  tab look wrong": a link chip inside a plain badge took the settings button's bold 14 px. */}
+              <HearingIcon fontSize="inherit" />
+              {/* a project is named by its mark alone, as among the mailbox's holders (no "project " before it);
+                  and no `thread-held` here: its 3 px gap is the desk's thread chip's, not this badge's 5 px */}
+              <AgentName id={b.name} onFocus={onFocusAgent}
+                tier={b.kind === 'project' ? 'project' : tierOf.get(b.name)} />
+              <button type="button" className="chip-x" title={`Unbind ${threadNodeWords(b)}`} aria-label={`Unbind ${threadNodeWords(b)}`}
+                onClick={() => sendThread(slug, toast, { action: 'revoke', ...base, ...linkArg(b), role: 'primary' },
+                  `${threadNodeWords(b)} no longer holds the thread ${t.name}`, again)}><CloseIcon fontSize="inherit" /></button>
+            </span>
+          )) : <span className="org-threads-nobinder">no binder</span>}
+          {(t.weak ?? []).map((w) => (
+            <span key={w.name} className="badge aud-badge free weak-link">
+              <HearingIcon fontSize="inherit" />
+              <AgentName id={w.name} tier={tierOf.get(w.name)} onFocus={onFocusAgent} />
+              <button type="button" className="chip-x" title={`Remove ${w.name}'s weak link`} aria-label={`Remove ${w.name}'s weak link`}
+                onClick={() => sendThread(slug, toast, { action: 'revoke', ...base, agent: w.name, role: 'weak' },
+                  `${w.name} no longer has a weak link to ${t.name}`, again)}><CloseIcon fontSize="inherit" /></button>
+            </span>
+          ))}
+        </span>
+        <span className="org-threads-actions">
+          {(actions.includes('bind') || actions.includes('move')) && (
+            <NodePick label={!t.binder ? 'Bind to…' : multi ? 'Add a binder…' : 'Move to…'} nodes={nodes} choices={threadNodeChoices(nodes, 'binder', t)}
+              onPick={(l) => sendThread(slug, toast, { action: 'grant', ...base, ...linkArg(l), role: 'primary' },
+                `${threadNodeWords(l)} ${multi && t.binder ? 'also holds' : 'now holds'} the thread ${t.name}`, again)} />
+          )}
+          {actions.includes('weak') && (
+            <NodePick label="Add weak link…" nodes={nodes} choices={threadNodeChoices(nodes, 'weak', t)}
+              onPick={(l) => sendThread(slug, toast, { action: 'grant', ...base, agent: l.name, role: 'weak' },
+                `${l.name} has a weak link to ${t.name}`, again)} />
+          )}
+          {actions.includes('close') && (
+            <button type="button" disabled={!!disabled.close} title={disabled.close}
+              onClick={() => sendThread(slug, toast, { action: 'close', ...base }, `Thread ${t.name} closed`, again)}>Close</button>
+          )}
+          {actions.includes('reopen') && (
+            <button type="button" disabled={!!disabled.reopen} title={disabled.reopen}
+              onClick={() => sendThread(slug, toast, { action: 'reopen', ...base }, `Thread ${t.name} reopened`, again)}>Reopen</button>
+          )}
+        </span>
+      </div>
+    )
+  }
+  // one feed's row: the feed where a contact thread has its name and contact, a badge per agent that has a thread with it
+  const feedRow = ({ key, feed: f, threads }: ReturnType<typeof feedThreadRows>[number]) => {
+    const choices = feedAgents.filter((n) => !threads.some((t) => t.agent === n.id))
+    return (
+      <div key={'feed:' + key} role="listitem" className="org-threads-row" data-feed={f.slug} data-hub={f.hub}>
+        <span className="org-threads-id">
+          <FeedLink org={slug} feed={{ hub: f.hub, slug: f.slug, ref: f.feed }} />
+          <span className="org-feeds-hub dim">on {feedHubWord(net?.hubs, f)}</span>
+          {!f.connected && <span className="org-threads-state">not connected</span>}
+        </span>
+        <span className="org-threads-links">
+          {threads.map((t) => (
+            <span key={t.agent} className="badge aud-badge free">
+              <HearingIcon fontSize="inherit" />
+              <AgentName id={t.agent} onFocus={onFocusAgent} tier={tierOf.get(t.agent)} />
+              <button type="button" className="chip-x" title={closeFeedThreadWords(t)} aria-label={closeFeedThreadWords(t)}
+                onClick={() => sendFeedThread(slug, toast, 'close', t.feed, t.agent)}><CloseIcon fontSize="inherit" /></button>
+            </span>
+          ))}
+        </span>
+        <span className="org-threads-actions">
+          <NodePick label="Add an agent…" nodes={nodes} choices={choices}
+            onPick={(l) => sendFeedThread(slug, toast, 'create', f.feed, l.name)} />
+        </span>
+      </div>
+    )
+  }
   return (
     <div className="org-threads">
       {hubWhy && <div className="dim org-threads-note" role="note">{hubWhy}</div>}
@@ -454,6 +574,7 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
       <form className="org-threads-new" aria-label="New thread" onSubmit={(e) => {
         e.preventDefault()
         if (!canCreate) return
+        if (toFeed) { sendFeedThread(slug, toast, 'create', toFeed, feedAgent!, () => { setContact(''); again() }); return }
         const to: Link | null = binder ? { name: binder.slice(2), kind: binder.startsWith('p:') ? 'project' : 'agent' } : null
         sendThread(slug, toast, { action: 'create', peer, thread: slugName, ...(to ? { ...linkArg(to), role: 'primary' as const } : {}) },
           to ? `Thread ${slugName} created and bound to ${threadNodeWords(to)}` : `Thread ${slugName} created`,
@@ -461,20 +582,21 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
       }}>
         <span className="field-label">new thread</span>
         {/* any hub address may be typed; the list suggests the contacts the org's hubs know */}
-        <PickField label="Contact" streamerField="external" options={contacts} disabled={support !== 'ok'} title={hubWhy} onPick={() => {}}
-          free={{ text: contact, onText: setContact, placeholder: 'contact (hub address)' }} />
+        <PickField label="Contact" streamerField="external" options={targets} disabled={support !== 'ok'} title={hubWhy} onPick={() => {}}
+          free={{ text: contact, onText: setContact, placeholder: inbox?.feed_threads ? 'contact (hub address) or feed' : 'contact (hub address)' }} />
         {/* no standing hint: the rule of a name shows only while what was typed holds something a name cannot
             have, drawn OVER what lies below so the form does not move (user 2026-12-04; hubthreads.ts
             `threadNameNote`, as Hubchat's draft row does it) */}
-        <span className="org-threads-name">
+        {!toFeed && <span className="org-threads-name">
           <input aria-label="Thread name" placeholder="thread name" value={title}
             disabled={support !== 'ok'} title={hubWhy} onChange={(e) => setTitle(e.target.value)} />
           {threadNameNote(title) && <span className="org-threads-rule" role="status">{threadNameNote(title)}</span>}
-        </span>
-        <PickField label="Binder of the new thread" none="no binder" value={binder ? binderId(binder) : ''} options={binders}
+        </span>}
+        <PickField label="Binder of the new thread" none={toFeed ? 'choose an agent…' : 'no binder'}
+          value={toFeed ? feedAgent ?? '' : binder ? binderId(binder) : ''} options={toFeed ? threadNodeOptions(feedAgents, nodes) : binders}
           disabled={support !== 'ok'} title={hubWhy} onPick={(o) => setBinder(binderKey(o))} />
         <button type="submit" disabled={!canCreate}
-          title={hubWhy ?? contactWhy ?? (canCreate ? undefined : 'Give a contact and a name')}>{binder ? 'Create and bind' : 'Create thread'}</button>
+          title={hubWhy ?? contactWhy ?? (canCreate ? undefined : toFeed ? 'Choose the agent that handles the feed' : 'Give a contact and a name')}>{binder || toFeed ? 'Create and bind' : 'Create thread'}</button>
       </form>
       {requests.length > 0 && (
         <div className="org-threads-requests">
@@ -510,86 +632,16 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
           {closedCount > 0 && <span className="dim"> · {closedCount}</span>}
         </label>
       )}
-      {rows.length === 0
+      {rows.length + feedRows.length === 0
         ? <div className="dim org-threads-empty">{allRows.length > 0 ? 'All threads are closed. Tick Show closed threads to see them.'
             : all || err ? 'No threads yet.' : 'Loading threads…'}</div>
         : (
           <div className="org-threads-rows" role="list">
             {/* what each column holds, said once (the rows carry no labels of their own) */}
             <div className="org-threads-head" aria-hidden="true"><span>thread</span><span>handled by</span><span /></div>
-            {rows.map(({ key, thread: t, pending }, i) => {
-              const { actions, disabled } = threadRowActions(t, support, multi)
-              const picWhy = threadPictureWhyNot(t, net?.hubs ?? null)
-              const binders = threadBinders(t)
-              const base = { peer: t.peer, thread: t.name }
-              return (
-                <div key={key} role="listitem" className={'org-threads-row' + (t.open ? '' : ' closed') + (!t.open && rows[i - 1]?.thread.open !== false ? ' first-closed' : '')}>
-                  <span className="org-threads-id">
-                    <button type="button" className="org-threads-pic-btn"
-                      disabled={!!picWhy}
-                      title={picWhy ?? (t.picture?.sha256 ? `Change picture for ${t.name}` : `Set picture for ${t.name}`)}
-                      aria-label={t.picture?.sha256 ? `Change picture for ${t.name}` : `Set picture for ${t.name}`}
-                      onClick={() => openThreadPictureEditor({ org: slug, peer: t.peer, name: t.name, onSaved: again })}>
-                      <ThreadPictureMark org={slug} peer={t.peer} name={t.name} picture={t.picture} />
-                      <span className="org-threads-pic-edit" aria-hidden="true"><EditIcon fontSize="inherit" /></span>
-                    </button>
-                    <ThreadLink org={slug} peer={t.peer} name={t.name} hideMark />
-                    <HubContactChip address={threadPeer(t.peer)} thread={t.name} />
-                    {/* its lifecycle only: open says nothing, and no side's activity is listed here (USER
-                        2026-12-04, on Hubchat's list: "just remove the whole "active / active now" labels from
-                        threads generally"); the link's hover still tells both sides' status */}
-                    {!t.open ? <span className="org-threads-state">closed</span> : pending ? <span className="org-threads-state">pending</span> : null}
-                  </span>
-                  <span className="org-threads-links">
-                    {binders.length ? binders.map((b) => (
-                      <span key={b.kind + ':' + b.name} className="badge aud-badge free">
-                        {/* THE CHIP OF THE MAILBOX'S OWN HOLDERS (HolderChips in mail.tsx, the Mailbox tab beside this
-                            one): the audience badge with the hearing mark, the tier chip, the name as the badge's own
-                            text and the icon ✕. USER 2026-12-04 md23462e065a1: "these chips on the org mailbox threads
-                            tab look wrong": a link chip inside a plain badge took the settings button's bold 14 px. */}
-                        <HearingIcon fontSize="inherit" />
-                        {/* a project is named by its mark alone, as among the mailbox's holders (no "project " before it);
-                            and no `thread-held` here: its 3 px gap is the desk's thread chip's, not this badge's 5 px */}
-                        <AgentName id={b.name} onFocus={onFocusAgent}
-                          tier={b.kind === 'project' ? 'project' : tierOf.get(b.name)} />
-                        <button type="button" className="chip-x" title={`Unbind ${threadNodeWords(b)}`} aria-label={`Unbind ${threadNodeWords(b)}`}
-                          onClick={() => sendThread(slug, toast, { action: 'revoke', ...base, ...linkArg(b), role: 'primary' },
-                            `${threadNodeWords(b)} no longer holds the thread ${t.name}`, again)}><CloseIcon fontSize="inherit" /></button>
-                      </span>
-                    )) : <span className="org-threads-nobinder">no binder</span>}
-                    {(t.weak ?? []).map((w) => (
-                      <span key={w.name} className="badge aud-badge free weak-link">
-                        <HearingIcon fontSize="inherit" />
-                        <AgentName id={w.name} tier={tierOf.get(w.name)} onFocus={onFocusAgent} />
-                        <button type="button" className="chip-x" title={`Remove ${w.name}'s weak link`} aria-label={`Remove ${w.name}'s weak link`}
-                          onClick={() => sendThread(slug, toast, { action: 'revoke', ...base, agent: w.name, role: 'weak' },
-                            `${w.name} no longer has a weak link to ${t.name}`, again)}><CloseIcon fontSize="inherit" /></button>
-                      </span>
-                    ))}
-                  </span>
-                  <span className="org-threads-actions">
-                    {(actions.includes('bind') || actions.includes('move')) && (
-                      <NodePick label={!t.binder ? 'Bind to…' : multi ? 'Add a binder…' : 'Move to…'} nodes={nodes} choices={threadNodeChoices(nodes, 'binder', t)}
-                        onPick={(l) => sendThread(slug, toast, { action: 'grant', ...base, ...linkArg(l), role: 'primary' },
-                          `${threadNodeWords(l)} ${multi && t.binder ? 'also holds' : 'now holds'} the thread ${t.name}`, again)} />
-                    )}
-                    {actions.includes('weak') && (
-                      <NodePick label="Add weak link…" nodes={nodes} choices={threadNodeChoices(nodes, 'weak', t)}
-                        onPick={(l) => sendThread(slug, toast, { action: 'grant', ...base, agent: l.name, role: 'weak' },
-                          `${l.name} has a weak link to ${t.name}`, again)} />
-                    )}
-                    {actions.includes('close') && (
-                      <button type="button" disabled={!!disabled.close} title={disabled.close}
-                        onClick={() => sendThread(slug, toast, { action: 'close', ...base }, `Thread ${t.name} closed`, again)}>Close</button>
-                    )}
-                    {actions.includes('reopen') && (
-                      <button type="button" disabled={!!disabled.reopen} title={disabled.reopen}
-                        onClick={() => sendThread(slug, toast, { action: 'reopen', ...base }, `Thread ${t.name} reopened`, again)}>Reopen</button>
-                    )}
-                  </span>
-                </div>
-              )
-            })}
+            {rows.filter((r) => r.thread.open).map(contactRow)}
+            {feedRows.map(feedRow)}
+            {rows.filter((r) => !r.thread.open).map(contactRow)}
           </div>
         )}
       {presets.length > 0 && (

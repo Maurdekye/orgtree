@@ -76,6 +76,28 @@ To let one more agent contribute to a thread and hear the answers to its own mes
 
 A link is made for a contact and a thread name, so it covers that thread on every hub that holds it. When the contact moves the thread to another hub, Orgtree follows automatically—re-targeting queued replies and transfers and preserving replies to earlier messages even if the old hub later drops its copy while another hub still holds it. A link survives a rename, a move, a hub move, a halt, a freeze and a closed thread. It ends when it is revoked, when its node is retired, deleted or dissolved, or when the thread is fully dissolved (removed from the last hub holding it). When a binding ends that way, the mailbox holders are told and later mail goes to them. A thread created later under the same name after full dissolution gets no old link or reply continuity back. Export, duplicate and import never carry links.
 
+## Feed threads
+
+A **feed thread** gives one agent one mail hub feed (Orgtree 4.18.0): it reads, posts, reacts and subscribes there without holding the org mailbox, and has no other outside right from it. It uses `feed` and `agent` instead of `peer` and `thread`:
+
+```json
+{"action":"create","feed":"@feed:96f6f426/shop-app","agent":"shop-dev"}
+```
+
+| Call | What it does |
+|---|---|
+| `create` with `feed` and `agent` | Opens the feed thread and subscribes the agent from the feed's newest post on. Optional: `wake` (default true), `wake_on_reference` (default true) and `references_only` (default: the org's value for the feed), as in [orgtree_feed](../tool-feed/SKILL.md#subscribing-wakeful-or-passive). The feed must exist. If the agent has one already, nothing changes. |
+| `close` with `feed` and `agent` (`revoke` does the same) | Ends the agent's access, its subscription and what still waits for it. An agent that holds the org mailbox keeps the subscription it has as a holder. |
+| `list` | Also returns `feed_threads`: all of them for the user, a top-level agent and a mailbox holder, otherwise your own and those of the agents below you. With `feed`, only that feed's. |
+
+- **Who may:** the same as for binding an agent to a contact's thread: the user, a primary mailbox holder, a top-level agent, any superior of that agent. The agent may close its own but not open one. Nothing opens while the org mailbox is closed.
+- Several agents may each have a feed thread with the same feed, and one agent may have several. A project can't have one.
+- The mailbox holders' subscriptions, read records and deliveries stay exactly as they are, and they get no notice. The agent gets a quiet notice when somebody opens or closes one for it.
+- It survives a rename, a move, a halt and the hub being away. It ends when the agent is retired, dissolved or deleted (a rehire doesn't bring it back) and when the feed is removed on its hub. Export, duplicate, import and templates never carry it.
+- There are no requests for feed threads: ask your superior.
+
+What the agent may do there is in [orgtree_feed](../tool-feed/SKILL.md#feed-threads).
+
 ## Requests
 
 `orgtree_thread action=request peer=<@net: address> thread=<name> role=primary|weak reason=<why>` asks for a link. An agent asks for itself. A project's manager asks for the project, as binder, with `project=<name>`.
