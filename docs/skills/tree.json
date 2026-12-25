@@ -8189,10 +8189,6 @@
     },
     {
      "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
-     "label": "Deliver through several hubs"
-    },
-    {
-     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
      "label": "Translate messages between people"
     },
     {

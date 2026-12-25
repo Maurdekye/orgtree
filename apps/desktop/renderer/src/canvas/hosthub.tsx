@@ -78,8 +78,6 @@ export interface HubHosting {
   max_attachment_bytes?: number
   /** Mail hub 2.10.0: require access tokens to connect, register and send (off by default). */
   secure?: boolean
-  /** Mail hub 2.12.0: messages may go through several hubs (on by default; an engine without it sends nothing). */
-  multihub?: boolean
   translation?: HubTranslation
   /** whether an Anthropic API key is stored (the key itself never comes back) */
   translation_key_set?: boolean
@@ -110,7 +108,6 @@ export const readHosting = (value: HubHosting): HubHosting => {
     retention_days: value.retention_days, org_retention_days: value.org_retention_days,
     max_attachment_bytes: value.max_attachment_bytes ?? 1024 ** 3,
     secure: value.secure === true,
-    multihub: value.multihub === true,
     translation: readTranslation(value.translation), translation_key_set: value.translation_key_set === true,
     public_listener: value.public_listener, public_listener_port: value.public_listener_port, public_scope: value.public_scope,
     status: value.status, error: value.error, migrated: value.migrated,
@@ -154,14 +151,14 @@ function LocalHubConnections({ revision }: { revision: number }) {
 }
 
 /** A switch that saves itself: which one was flipped last, and how that went. */
-type FlipOf = 'multihub' | 'door' | 'translate' | 'agents'
+type FlipOf = 'door' | 'translate' | 'agents'
 interface Flip { of?: FlipOf; busy?: boolean; want?: boolean; note?: string; error?: string }
 /** What a switch shows: the state just chosen while it is being saved, else the real one. */
 const shown = (flip: Flip, of: FlipOf, real: boolean): boolean => flip.busy && flip.of === of ? flip.want === true : real
 function FlipNote({ flip, of }: { flip: Flip; of: FlipOf }) {
   if (flip.of !== of) return null
   if (flip.error) return <SetBlock><p role="alert" className="ask-warn">{flip.error}</p></SetBlock>
-  const text = flip.busy ? (of === 'multihub' || of === 'door' ? "Restarting this computer's hub…" : 'Saving…') : flip.note
+  const text = flip.busy ? (of === 'door' ? "Restarting this computer's hub…" : 'Saving…') : flip.note
   return text ? <SetBlock><p role="status">{text}</p></SetBlock> : null
 }
 
@@ -205,7 +202,7 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
   const take = (now: HubHosting) => {
     translationSaved.current = now.translation ?? TRANSLATION_DEFAULT
     const { enabled, translate_agents } = translationSaved.current
-    setConfig(c => c && { ...c, multihub: now.multihub, public_listener: now.public_listener, public_scope: now.public_scope,
+    setConfig(c => c && { ...c, public_listener: now.public_listener, public_scope: now.public_scope,
       secure: now.secure, status: now.status, error: now.error, translation: { ...(c.translation ?? TRANSLATION_DEFAULT), enabled, translate_agents } })
   }
   const flipSwitch = async (of: FlipOf, want: boolean, patch: object, done: string, after?: () => Promise<string>) => {
@@ -289,12 +286,6 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
               <option value="0.0.0.0">This computer and the local network</option>
             </select>
           </SetRow>
-          <SetToggle label="Deliver through several hubs" checked={shown(flip, 'multihub', config.multihub === true)}
-            onChange={next => { void flipSwitch('multihub', next, { multihub: next }, next
-              ? "Saved. This computer's hub now takes part in delivery through several hubs."
-              : "Saved. This computer's hub no longer takes part in delivery through several hubs.") }}
-            hint="On by default. Messages can go through more than one hub, so they still arrive if one is down. New messages can then also go through a public hub you share with a contact, and whoever runs it can see them. Every hub involved needs this on. Changing it is saved at once and restarts this computer's hub." />
-          <FlipNote flip={flip} of="multihub" />
           {exposed && <SetBlock><p className="ask-warn">{config.secure
             ? 'Access tokens gate API connections and the operator view on this hub, so unauthorized machines cannot connect. The hub still uses plain HTTP without TLS; put Tailscale or an HTTPS reverse proxy in front on untrusted networks.'
             : 'Anyone who can reach the hub can read all mail on its page — that page is the operator view and has no login. Share it only on a network where every machine is trusted. The hub does not provide TLS; put a reverse proxy in front if you need encryption.'}</p></SetBlock>}
