@@ -12,7 +12,7 @@
 //   its copy. Kim's are then taken back (one on another device of hers): gone from Pat's
 //   devices and from both hubs. Orgtree can't take a hub message back.
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-silent.mjs
-//   --hub <orgtree-mailhub.exe built with multihub> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
+//   --hub <orgtree-mailhub.exe> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
 
 import crypto from 'node:crypto'
 

@@ -2,7 +2,7 @@
 // multi-hub delivery on (@coordinator-opus m605bf831479d). Loopback, synthetic
 // accounts, generated files. "Whole" always means: downloaded on that device and
 // the same SHA-256 as the file that was sent.
-//   hubs     A and B with HUB_MULTIHUB=1; C without it; D with it, files up to 1 MB
+//   hubs     A and B; C without it (--old-hub); D with it, files up to 1 MB
 //   org      rhea holds the org mailbox
 //   Pat      desk on A, phone on B: a file to him needs both hubs
 //   Kim      desk on A and B, tablet on A, phone on B
@@ -18,7 +18,8 @@
 //   8  D takes no file this big: the device elsewhere gets it, nothing stays stuck
 //   9  C: as today
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-files.mjs
-//   --hub <orgtree-mailhub.exe built with multihub> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
+//   --hub <orgtree-mailhub.exe> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
+//   --old-hub <orgtree-mailhub.exe 2.12, for the hub without it; needed when --hub is 2.13.0 or newer>
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -36,7 +37,7 @@ export async function setup(flags) {
   world = await new HubWorld(flags['hub-pg'], 'mhfiles').start()
   A = await world.hub(flags.hub, 'a', { multihub: true })
   B = await world.hub(flags.hub, 'b', { multihub: true })
-  C = await world.hub(flags.hub, 'c', { multihub: false })
+  C = await world.hub(flags['old-hub'] ?? flags.hub, 'c', { multihub: false })
   D = await world.hub(flags.hub, 'd', { multihub: true, env: { HUB_MAX_FILE_BYTES: '1000000' } })
   return { hub: flags.hub, reachHubs: [A.url, B.url, C.url, D.url],
     fixture: { org: { name: 'Two hubs' }, agents: [{ name: 'rhea', tier: 'haiku', grant: 4 }], scenario: { default: { turns: [{ steps: [{ text: 'OK.' }] }] } } } }

@@ -1,7 +1,7 @@
 // Proof: Orgtree's and Hubchat's own code over real Mail hubs with multi-hub
 // delivery on (docket build-private-alpha-artifacts-for-voice-notes-an;
 // @coordinator-opus mbd4f4ac76575). Everything on loopback, synthetic accounts.
-//   hubs     A and B with HUB_MULTIHUB=1, C (the same program) without it
+//   hubs     A and B, C without it (--old-hub)
 //   org      this run's engine on all three; rhea holds the org mailbox
 //   Pat      two devices running Hubchat's real core: desk on A, phone on B
 //   Quinn    two devices, both on C
@@ -25,7 +25,8 @@
 //      from rhea and (with --sending) from Hubchat; then 3's limit is gone
 // Files and reactions are left out.
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-hubchat.mjs
-//   --hub <orgtree-mailhub.exe built with multihub> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
+//   --hub <orgtree-mailhub.exe> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
+//   --old-hub <orgtree-mailhub.exe 2.12, for the hub without it; needed when --hub is 2.13.0 or newer>
 
 import crypto from 'node:crypto'
 
@@ -41,7 +42,7 @@ export async function setup(flags) {
   world = await new HubWorld(flags['hub-pg'], 'multihub').start()
   A = await world.hub(flags.hub, 'a', { multihub: true })
   B = await world.hub(flags.hub, 'b', { multihub: true })
-  C = await world.hub(flags.hub, 'c', { multihub: false })
+  C = await world.hub(flags['old-hub'] ?? flags.hub, 'c', { multihub: false })
   return { hub: flags.hub, reachHubs: [A.url, B.url, C.url],
     fixture: { org: { name: 'Two hubs' }, agents: [{ name: 'rhea', tier: 'haiku', grant: 4 }], scenario: { default: { turns: [{ steps: [{ text: 'OK.' }] }] } } } }
 }

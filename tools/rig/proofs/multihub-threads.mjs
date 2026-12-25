@@ -1,7 +1,7 @@
 // Proof: one thread on several real Mail hubs, with Orgtree's and Hubchat's own
 // code (docket threads-on-several-mail-hubs; @coordinator-opus mefd65075b581).
 // Everything on loopback, synthetic accounts.
-//   hubs     A and B with HUB_MULTIHUB=1, C (the same program) without it
+//   hubs     A and B, C without multi-hub delivery (--old-hub)
 //   org      rhea holds the org mailbox, finn below her is bound to threads
 //   Pat      desk on A and B, phone on B only
 //   Rob      desk on A, phone on B: a message to him needs both hubs
@@ -17,7 +17,8 @@
 //      a hub removed from the organization is owed nothing
 //   7  a thread bound to an agent wakes that agent alone, once; the reply is in it
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-threads.mjs
-//   --hub <orgtree-mailhub.exe built with multihub> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
+//   --hub <orgtree-mailhub.exe> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
+//   --old-hub <orgtree-mailhub.exe 2.12, for the hub without it; needed when --hub is 2.13.0 or newer>
 
 import crypto from 'node:crypto'
 
@@ -32,7 +33,7 @@ export async function setup(flags) {
   world = await new HubWorld(flags['hub-pg'], 'mhthreads').start()
   A = await world.hub(flags.hub, 'a', { multihub: true })
   B = await world.hub(flags.hub, 'b', { multihub: true })
-  C = await world.hub(flags.hub, 'c', { multihub: false })
+  C = await world.hub(flags['old-hub'] ?? flags.hub, 'c', { multihub: false })
   return { hub: flags.hub, reachHubs: [A.url, B.url, C.url],
     fixture: { org: { name: 'Two hubs' }, agents: [{ name: 'rhea', tier: 'haiku', grant: 8 }, { name: 'finn', tier: 'haiku', parent: 'rhea', grant: 0 }],
       scenario: { default: { turns: [{ steps: [{ text: 'OK.' }] }] } } } }
