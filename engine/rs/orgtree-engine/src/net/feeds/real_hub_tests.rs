@@ -1186,8 +1186,8 @@ async fn step15(s: &Scene, reader: &Caller) {
     let w = &s.w;
     s.hub.operator(&["feed", "remove", "e2e-two", "--reason", "the test removes it"]).await;
     until(s, "the removed feed's thread ends", || async { feed_threads(w, reader.agent_id).await == (vec!["e2e-news".to_string()], vec!["e2e-news".to_string()]) }).await;
-    let told: i64 = w.c.query_one("SELECT count(*) FROM ot.mail WHERE recipient_agent_id = $1 AND body LIKE '%was removed on its mail hub%'", &[&reader.agent_id]).await.unwrap().get(0);
-    assert_eq!(told, 1);
+    // the notice is written after the ending's commit
+    until(s, "the agent is told", || async { w.c.query_one("SELECT count(*) FROM ot.mail WHERE recipient_agent_id = $1 AND body LIKE '%was removed on its mail hub%'", &[&reader.agent_id]).await.unwrap().get::<_, i64>(0) == 1 }).await;
 
     let enabled = |on: bool| {
         let c = &w.c;
