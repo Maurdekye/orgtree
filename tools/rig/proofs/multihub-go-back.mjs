@@ -4,8 +4,8 @@
 //   blocked  the newer Orgtree cannot save the hub's database (its
 //            mailhub-backups folder cannot be made): the newer hub is not
 //            started, the database is untouched and the error says why
-//   update   it can: a copy is saved, the hub upgrades, the switch (on without a choice) turns
-//            multi-hub delivery on and off, mail flows
+//   update   it can: a copy is saved, the hub upgrades, and it delivers through several hubs although
+//            the saved settings and the engine's environment say off; also after a save and a restart; mail flows
 //   back     the older engine starts on the upgraded data; its hub refuses the
 //            newer database; restore-mail-hub.ps1 puts the copy back; after a
 //            restart the older hub runs and mail flows both ways
@@ -32,6 +32,8 @@ let port
 
 export async function setup(flags) {
   for (const k of ['engine', 'from', 'to']) if (typeof flags[k] !== 'string') throw new Error(`--${k} <path> is needed; see the top of this file`)
+  // 4.18.0: delivery through several hubs has no setting; one left in the environment changes nothing
+  process.env.HUB_MULTIHUB = '0'
   // the second hub is off until the end, so only its port is chosen here
   port = await new Promise(ok => { const t = http.createServer().listen(0, '127.0.0.1', () => { const n = t.address().port; t.close(() => ok(n)) }) })
   return { engine: path.resolve(flags.engine), hub: path.resolve(flags.from), reachHubs: [`http://127.0.0.1:${port}`] }
@@ -107,24 +109,23 @@ export default async function (rig, { flags }) {
 
   // ------------------------------------------------------------- update
   fs.rmSync(backups)
+  // turned off in an earlier version, which had a switch for it
+  const settings = path.join(rig.data, 'mailhub-hosting.json')
+  const saved = () => JSON.parse(fs.readFileSync(settings, 'utf8'))
+  fs.writeFileSync(settings, JSON.stringify({ ...saved(), multihub: false }, null, 2) + '\n')
   await rig.restart(NEW)
   const up = await healthy(); await joined()
-  p.check('the hub upgrades after one copy was saved, and multi-hub delivery is on without a choice', schema() > old && copies().length === 1 && up.multihub === true && (await features()).includes(COPIES),
+  p.check('the hub upgrades after one copy was saved, and multi-hub delivery is on although a saved setting says off', schema() > old && copies().length === 1 && !up.error && (await features()).includes(COPIES),
     { from: old, to: schema(), copies: copies() })
-  const put = async multihub => {
-    const { config_error, migrated, error, status, public_listener_port, translation_key_set, ...h } = await hosting()
-    await rig.api('PUT', '/api/desktop/hub', { ...h, version: 2, multihub })
-    return rig.waitFor(async () => { const n = await hosting(); return n.status?.healthy && n.multihub === multihub && (await features()).includes(COPIES) === multihub ? n : null }, { what: `the switch ${multihub}`, timeout: 60000 }).catch(e => ({ failed: e.message }))
-  }
-  const off = await put(false)
-  p.check('the switch turns multi-hub delivery off in the hub', off.status?.multihub === false, off.failed)
+  // an old settings page still sends it
+  await rig.api('PUT', '/api/desktop/hub', { name: 'Rig hub', multihub: false })
+  const named = await healthy()
+  p.check('a save drops the old setting, and multi-hub delivery stays on', named.name === 'Rig hub' && !('multihub' in named) && !('multihub' in saved()) && (await features()).includes(COPIES), saved())
   await rig.restart(NEW)
   const still = await healthy()
-  p.check('a saved off stays off after a restart', still.multihub === false && !(await features()).includes(COPIES))
-  const on = await put(true)
-  p.check('the switch turns it on again', on.status?.multihub === true, on.failed)
+  p.check('it is still on after a restart', !still.error && (await features()).includes(COPIES))
   await joined()
-  await mail('after the update, switch on')
+  await mail('after the update')
   const key = await keys()
   p.check('the hub has a signing key', key.includes('public_key'), key)
 
