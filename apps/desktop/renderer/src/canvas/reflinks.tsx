@@ -405,10 +405,11 @@ export function useAgentOutcome(org: string, agents: ReadonlyMap<string, unknown
     asked.current.clear()
     agentReferences.request(org, catalog, ids)
   }, [org, catalog, asking])
+  const kept = useRef<{ org: string; judge: (id: string) => RefOutcome; given: Map<string, RefOutcome>; fn: (id: string) => RefOutcome } | null>(null)
   return useMemo(() => {
-    if (!view || !agents) return undefined
+    if (!view || !agents) { kept.current = null; return undefined }
     const present = new Set(view.present), missing = new Set(view.missing)
-    return (id: string): RefOutcome => {
+    const judge = (id: string): RefOutcome => {
       if (agents.has(id) || present.has(id)) return 'ready'
       if (missing.has(id)) return 'absent'
       const state = agentReferences.get(org, view.catalog_revision, id)
@@ -419,6 +420,24 @@ export function useAgentOutcome(org: string, agents: ReadonlyMap<string, unknown
       }
       return 'pending'
     }
+    // ⚠ A NEW FUNCTION ONLY WHEN A VERDICT IT GAVE HAS CHANGED. The tree's `foreground` is a new object after every
+    // change in the org. A function made from each one gave every open desk a new link world, and with it every message
+    // of its transcript was drawn again: with two desks of 380 rows more than half of the time was blocked while
+    // tickets and mail arrived. The kept function always judges by the newest tree.
+    const last = kept.current
+    if (last && last.org === org) {
+      last.judge = judge
+      let same = true
+      for (const [id, was] of last.given) if (judge(id) !== was) { same = false; break }
+      if (same) return last.fn
+    }
+    const own = { org, judge, given: new Map<string, RefOutcome>(), fn: (id: string): RefOutcome => {
+      const outcome = own.judge(id)
+      own.given.set(id, outcome)
+      return outcome
+    } }
+    kept.current = own
+    return own.fn
   }, [org, agents, view, answers])   // eslint-disable-line react-hooks/exhaustive-deps
 }
 
