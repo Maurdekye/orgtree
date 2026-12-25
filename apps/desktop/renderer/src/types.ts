@@ -227,6 +227,9 @@ export interface MailEntry {
   kind: string
   body: string
   at: string
+  /** The hub thread outside mail lies in (a holder's copy or a project's job of mail in a thread). Absent for the
+   *  main conversation, for mail that is not hub mail and from an older engine. */
+  thread?: string
   /** One message of the user's inbox, from its by-id lookup: still pending (not read). Only that box keeps per-message read
    *  state, so no other box's lookup carries it (canvas/mailrefs.ts: an @mail: link's unread flare). */
   unread?: boolean
@@ -334,6 +337,8 @@ export interface HubThread {
   peer_active_at?: string | null
   /** which side closed or reopened it last */
   state_by?: string | null
+  /** when its newest message came or went (RFC 3339); absent with no message yet and from an older engine */
+  last_at?: string | null
   /** verified thread picture metadata (Mail hub 2.8.0+ `thread_pictures`); null/absent when unset or removed */
   picture?: HubThreadPictureMeta | null
 }
@@ -1436,7 +1441,12 @@ export interface ToolChip {
   images?: number
   file?: MailAttachment & { note?: string; delivery_id?: string }   // orgtree_send_file download card
   presentation?: { id: string; title: string; format?: 'markdown' | 'html' }
-  mail?: { id: string; to: string }
+  /** `thread`: the hub thread a message to a `@net:` contact went out in (absent: the main conversation) */
+  mail?: { id: string; to: string; thread?: string }
+  /** a message to several recipients: one mail per recipient (`mail` is the first) */
+  mails?: { id: string; to: string; thread?: string }[]
+  /** a batch of queued jobs (orgtree_message `jobs`/`rows`): then `mails` lists every job, up to 1,000 */
+  batch?: unknown
   /** a successful `orgtree_work` MUTATION names the item it acted on, so the
    *  chip can offer to open it. Absent on a failed call and on the read
    *  actions, neither of which has an item to open. */

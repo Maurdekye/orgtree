@@ -518,17 +518,21 @@ export function threadContacts(net: { slug?: string | null; hubs?: readonly { en
 }
 
 /** THE THREAD A MAIL ROW IS IN, where the row says: an org-mailbox entry by its own `_thread` (the entry's
- *  `thread`), and a project's job row made from outside mail by `extra.org_inbox.hub_thread`. The contact is the
+ *  `thread`), a mail the engine lists or gives an agent by `thread` (its copy's or job's thread; a transcript's
+ *  rows carry it), and a project's job row made from outside mail by `extra.org_inbox.hub_thread`. The contact is the
  *  row's outside party (`from` on received mail, `to` on a sent row). Null for mail of the main conversation and
  *  for a row that names no hub contact. */
-export function mailRowThread(m: { from?: unknown; to?: unknown; _thread?: unknown; extra?: unknown } | null | undefined,
+export function mailRowThread(m: { from?: unknown; to?: unknown; _thread?: unknown; thread?: unknown; thread_peer?: unknown; extra?: unknown } | null | undefined,
   outgoing = false): { peer: string; name: string } | null {
   if (!m) return null
   const extra = m.extra && typeof m.extra === 'object' ? (m.extra as { org_inbox?: unknown }).org_inbox : undefined
   const job = extra && typeof extra === 'object' ? (extra as { hub_thread?: unknown }).hub_thread : undefined
-  const name = typeof m._thread === 'string' && m._thread ? m._thread : typeof job === 'string' ? job : ''
+  const name = typeof m._thread === 'string' && m._thread ? m._thread : typeof m.thread === 'string' && m.thread ? m.thread
+    : typeof job === 'string' ? job : ''
   if (!validThreadName(name)) return null
-  const party = [outgoing ? m.to : m.from, outgoing ? m.from : m.to].find((p) => typeof p === 'string' && p.startsWith('@net:'))
+  // a passive copy of thread mail is not from the contact (a binder's copy of what another agent wrote is from
+  // `@system`): the row names the thread's contact itself (`thread_peer`), and that wins
+  const party = [m.thread_peer, outgoing ? m.to : m.from, outgoing ? m.from : m.to].find((p) => typeof p === 'string' && p.startsWith('@net:'))
   const peer = typeof party === 'string' ? threadPeer(party) : ''
   return peer ? { peer, name } : null
 }
@@ -656,7 +660,13 @@ export function setHubThreads(org: string, inbox: ThreadInbox | null | undefined
   if (prev && prev.known === known && prev.source === source && prev.hubsSig === nextHubsSig) return
   const list = known ? inbox!.threads! : []
   const sig = threadsSig(list)
-  if (prev && prev.known === known && prev.sig === sig && prev.hubsSig === nextHubsSig) { prev.source = source; return }
+  // nothing a thread's link, chip or row shows changed. The rows are still taken, quietly: what the signature leaves out
+  // (a thread's newest-message time, `last_at`, which only the mention list orders by) must not stay as first fed, and
+  // must not redraw every link or ask the thread references again either
+  if (prev && prev.known === known && prev.sig === sig && prev.hubsSig === nextHubsSig) {
+    orgs.set(org, { ...prev, source, list, byKey: new Map(list.map((t) => [threadKey(t.peer, t.name), t])) })
+    return
+  }
   orgs.set(org, { known, source, sig, list, byKey: new Map(list.map((t) => [threadKey(t.peer, t.name), t])), hubs: nextHubs, hubsSig: nextHubsSig })
   touchHubThreads()
   for (const fn of [...changed]) fn(org)

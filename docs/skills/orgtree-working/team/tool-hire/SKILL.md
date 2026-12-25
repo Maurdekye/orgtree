@@ -54,7 +54,7 @@ For an ordinary hire, each live direct report holds `seat + grant`; free capacit
 
 With `hire_type: "superior"`, omit `add_dirs`, `tools`, `org_visibility` and `permission_mode`: the target's effective scope is inherited. Naming one is refused. Choose the new parent's sibling index from the target's former live siblings with the target excluded.
 
-Creating a parent above **yourself** is allowed even at top level. Your free credits pay its seat plus the requested free parent grant; the external allocation stays fixed. If your seat/grant are `C/G`, reports hold `H`, new seat costs `P`, and requested free grant is `R`, require `G-H >= P+R`; your grant becomes `G-P-R`, parent grant `C+G-P`, parent free `R`. No ancestor grant increases. Its inherited fallback cannot enable fallback you lacked. The new superior gains ordinary powers over you; its account need not match yours.
+Creating a parent above **yourself** is allowed even at top level. Your free credits pay its seat plus the requested free parent grant; the external allocation stays fixed. If your seat/grant are `C/G`, reports hold `H`, new seat costs `P`, and requested free grant is `R`, require `G-H >= P+R`; your grant becomes `G-P-R`, parent grant `C+G-P`, parent free `R`. No ancestor grant increases. Its inherited fallback cannot enable fallback you lacked. The new superior gains ordinary powers over you; its account need not match yours. A superior hired only to change your own account or effort: see [change your own settings](../change-your-own-settings/SKILL.md).
 
 Other-target superior insertion retains ordinary downward authority/funding and carries the target's existing stake. This new self-parent exception does not authorize top-level peer hiring or the same exception on rehire.
 

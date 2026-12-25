@@ -1851,6 +1851,26 @@ async fn with_several_holders_allowed_a_grant_adds_a_binder_and_each_gets_the_ma
         assert_eq!(v.binders.iter().map(|l| l.node.as_str()).collect::<Vec<_>>(), vec!["scout", "leaf"]);
         assert_eq!(v.binder.as_ref().map(|l| l.node.as_str()), Some("scout"), "`binder` stays the first, for older readers");
         assert_eq!(hub_threads::view_json(&v)["binders"].as_array().map(|a| a.len()), Some(2));
+        // the view says when the thread's newest message came, for lists that order threads by recency
+        assert!(v.last_at.is_some(), "mail arrived in the thread");
+        assert!(hub_threads::view_json(&v)["last_at"].is_string());
+        // however long the mailbox's history is, that time is one index lookup a thread (migration 0119), never a pass
+        // over the threaded rows: 20,000 more messages in the thread, and the plan still names the index only
+        w.c.execute(
+            "INSERT INTO ot.org_inbox OVERRIDING SYSTEM VALUE
+             SELECT (jsonb_populate_record(i, jsonb_build_object('id', i.id + 1000000 + g, 'uid', 'bulk-' || g, 'net_id', 'bulk-' || g,
+                       'at', now() - make_interval(hours => 1, secs => g)))).*
+               FROM ot.org_inbox i, generate_series(1, 20000) g WHERE i.org_id = $1 AND i.net_id = 'in-one'",
+            &[&w.org],
+        ).await.unwrap();
+        w.c.batch_execute("ANALYZE ot.org_inbox").await.unwrap();
+        let plan = w.c
+            .query(&format!("EXPLAIN {}", hub_threads::last_at_sql()), &[&w.org, &vec![PEER.to_string()], &vec!["pair".to_string()]])
+            .await.unwrap().iter().map(|r| r.get::<_, String>(0)).collect::<Vec<_>>().join("\n");
+        assert!(plan.contains("org_inbox_hub_thread_at"), "the newest message is found by its index:\n{plan}");
+        assert!(!plan.contains("Seq Scan on org_inbox"), "and never by reading the mailbox through:\n{plan}");
+        let again = hub_threads::get(&w.c, w.org, PEER, "pair").await.unwrap().unwrap();
+        assert_eq!(again.last_at, v.last_at, "the added history is older: the newest message is the same one");
         // a revoke that names no node is refused when there are several
         let e = w.run(&Actor::User, json!({"action": "revoke", "peer": PEER, "thread": "pair"})).await.unwrap_err();
         assert!(said(&e).contains("several binders"), "{}", said(&e));

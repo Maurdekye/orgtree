@@ -3055,7 +3055,7 @@ verified: `canvas/{connectionlist,connections,hosthub,netmentions,mail}.tsx`,
 
 The composer's @ list offers agents, projects, tickets, presentations, apps and
 panels, newest first by the latest of mentioned, operated on and presented, and
-a kind prefix (`@agent:` `@project:` `@ticket:` (and its older form `@item:`) `@doc:` `@app:` `@panel:` `@net:` `@org:`) lists
+a kind prefix (`@agent:` `@project:` `@ticket:` (and its older form `@item:`) `@doc:` `@app:` `@panel:` `@net:` `@org:` `@feed:` `@thread:`) lists
 all of one kind. `@net:` and `@org:` entries are not engine rows: the window builds
 them from the hub rosters (`netRosterEntries`, netmentions.tsx) and the known local
 orgs (`setKnownOrgs`). Their recency (USER 2026-11-01 m6a66447606a0) is the latest

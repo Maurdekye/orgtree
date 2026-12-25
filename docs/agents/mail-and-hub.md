@@ -87,7 +87,11 @@ sends and receives exactly as before.
 - **A hub that is down** (`net/payload/routes.rs`, migration 0113). Losing a
   connection says nothing about who is on that hub. What it last said counts for
   30 days, and for 5 minutes after its first answer when it is back, because a
-  restarted hub knows nobody until each device asks it again. A device only that
+  restarted hub shows nobody as open until each device asks it again. A hub that
+  says how long it has listened (`listening_ms` in its answer) shortens the 5
+  minutes by that time, so one that ran for 5 minutes or more is believed at its
+  first answer; a device it names as closed keeps its copy either way. The rule
+  is the shared module's, and a hub that doesn't say is waited for as before. A device only that
   hub reached gets its copy when the hub is back (`net_sent_legs.owed`); the
   message is sent with the first hub that is there. While every hub is
   away, a message waits, and then up to 30 seconds more until the first one that

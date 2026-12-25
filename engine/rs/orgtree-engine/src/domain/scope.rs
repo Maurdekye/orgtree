@@ -71,6 +71,18 @@ pub fn normalize(scope: &Value) -> Value {
     Value::Object(out)
 }
 
+/// The scope of an agent that takes another's place (promotion, swap): the place's folders, tools, visibility and
+/// permission mode. Everything else in a scope (effort, model version, fast mode, session, account fallback, peer
+/// mail, cold-turn compaction) belongs to the agent and stays its own (user 2026-09-15; 3.x moved the same four).
+#[nolog]
+pub fn in_place_of(own: &Value, place: &Value) -> Value {
+    let (mut out, place) = (normalize(own), normalize(place));
+    for k in ["add_dirs", "tools", "org_visibility", "permission_mode"] {
+        out[k] = place[k].clone();
+    }
+    out
+}
+
 pub fn normalize_tools(t: &Value) -> Value {
     let b = |k: &str| t.get(k).and_then(Value::as_bool).unwrap_or(true);
     let mut mcp: Vec<String> = t
@@ -519,6 +531,18 @@ mod tests {
             "orgtree": { "docket": false, "team": false } });
         crate::settings::deep_merge(&mut t, &on);
         t
+    }
+
+    #[test]
+    fn an_agent_in_anothers_place_takes_its_rights_and_keeps_the_rest() {
+        let own = json!({ "add_dirs": [], "tools": tools(json!({})), "org_visibility": "self", "permission_mode": "plan",
+            "effort": "low", "model_version": "mine", "fast_mode": true, "session": "session0", "account_fallback": true, "peer_mail": false });
+        let place = json!({ "add_dirs": [{ "path": "S:/x", "mode": "ro" }], "tools": tools(json!({ "bash": true })), "org_visibility": "full",
+            "permission_mode": "acceptEdits", "effort": "max", "model_version": "theirs", "auto_cheap_compact": { "enabled": true } });
+        let out = in_place_of(&own, &place);
+        for k in ["add_dirs", "tools", "org_visibility", "permission_mode"] { assert_eq!(out[k], normalize(&place)[k], "{k}"); }
+        for k in ["effort", "model_version", "fast_mode", "session", "account_fallback", "peer_mail"] { assert_eq!(out[k], own[k], "{k}"); }
+        assert!(out.get("auto_cheap_compact").is_none(), "not taken over either");
     }
 
     /// USER 2026-12-22 medf4b2b4b619 "it should auto-bubble up tool grants like that".

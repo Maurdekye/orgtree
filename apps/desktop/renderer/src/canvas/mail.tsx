@@ -1594,6 +1594,8 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
     disabled: sendDisabled,
     transcriptTexts,
     org: slug,
+    // the recipient's threads lead the @thread: and # lists: a hub contact's own, or the ones an agent handles
+    writingTo: target,
   })
   const [selections, setSelections] = useState<SelectionDraft[]>(() => initialDraft?.selections ?? [])
   const selectionRef=useRef(selections); selectionRef.current=selections

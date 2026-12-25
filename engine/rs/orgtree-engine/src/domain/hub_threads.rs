@@ -114,6 +114,9 @@ pub struct ThreadView {
     pub created_by: Option<String>,
     pub state_by: Option<String>,
     pub state_at: Option<DateTime<Utc>>,
+    /// when its newest message came or went, as the org mailbox holds it (None: no message yet). The mention list
+    /// orders threads by it (docket threads-a-link-to-the-thread-on-threaded-message: "most recent first")
+    pub last_at: Option<DateTime<Utc>>,
     /// Mail hub 2.8.0+ (`thread_pictures`): active square PNG picture metadata (None when unset or removed)
     pub picture: Option<crate::profile_pictures::wire::PictureMeta>,
 }
@@ -131,6 +134,7 @@ pub fn view_json(t: &ThreadView) -> Value {
         "listening": t.listening, "active_now": t.active_now,
         "peer_active_now": t.peer_active_now, "peer_active_at": t.peer_active_at.map(crate::util::iso),
         "state_by": t.state_by,
+        "last_at": t.last_at.map(crate::util::iso),
         "picture": t.picture,
     })
 }
@@ -303,9 +307,22 @@ pub async fn get(c: &(impl GenericClient + Sync), org: i64, peer: &str, name: &s
 fn blank(peer: &str, name: &str, known: bool) -> ThreadView {
     ThreadView {
         peer: peer.to_string(), name: name.to_string(), open: false, hubs: Vec::new(), known, binder: None, binders: Vec::new(), weak: Vec::new(),
-        listening: false, active_now: false, peer_active_now: false, peer_active_at: None, created_by: None, state_by: None, state_at: None,
+        listening: false, active_now: false, peer_active_now: false, peer_active_at: None, created_by: None, state_by: None, state_at: None, last_at: None,
         picture: None,
     }
+}
+
+/// The newest message of each thread of `$2`/`$3` (peers and names, side by side) in org `$1`: per thread the first
+/// row of the index `(org_id, peer, hub_thread, at DESC)` that belongs to today's thread.
+#[nolog]
+pub(crate) fn last_at_sql() -> String {
+    format!(
+        "SELECT k.peer, k.name,
+                (SELECT i.at FROM ot.org_inbox i
+                  WHERE i.org_id = $1 AND i.peer = k.peer AND i.hub_thread = k.name AND {ROW_IN_TODAYS_THREAD}
+                  ORDER BY i.at DESC LIMIT 1)
+           FROM unnest($2::text[], $3::text[]) AS k(peer, name)"
+    )
 }
 
 #[logged]
@@ -439,6 +456,15 @@ async fn views(c: &(impl GenericClient + Sync), org: i64, peer: Option<&str>, na
     }
     if out.is_empty() {
         return Ok(Vec::new());
+    }
+    // the newest message of each LISTED thread: one index lookup a thread (org_inbox_hub_thread_at, migration 0119),
+    // never a pass over the mailbox's history, and only mail of the thread that has the name today
+    // (`ROW_IN_TODAYS_THREAD`: a thread made again under an old name starts with no message)
+    let (peers, names): (Vec<String>, Vec<String>) = out.keys().cloned().unzip();
+    for r in c.query(&last_at_sql(), &[&org, &peers, &names]).await? {
+        if let Some(v) = out.get_mut(&(r.get(0), r.get(1))) {
+            v.last_at = r.get(2);
+        }
     }
     let raw: Value = c.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org]).await?.get(0);
     // (unset is OFF, the product's default, as the two other readers below take it; review 2026-12-04, OT-8.
@@ -1437,6 +1463,15 @@ impl SendPlan {
     pub(crate) fn by_job(&self) -> bool {
         matches!(self.right, Right::Job(_))
     }
+}
+
+/// The hub thread a queued outside message went out in, as its org mailbox row keeps it (`ot.org_inbox.hub_thread`).
+/// None for the main conversation.
+#[logged]
+pub(crate) async fn thread_of_sent(engine: &Engine, org_id: i64, uid: &str) -> Result<Option<String>> {
+    let client = engine.db.get().await?;
+    let row = client.query_opt("SELECT hub_thread FROM ot.org_inbox WHERE org_id = $1 AND uid = $2 AND dir = 'out'", &[&org_id, &uid]).await?;
+    Ok(row.and_then(|r| r.get::<_, Option<String>>(0)).filter(|t| valid_name(t)))
 }
 
 /// The thread an outside send is in (contract section 4, "Out"): the one the message names, or the one of the

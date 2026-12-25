@@ -20,6 +20,7 @@ Start with [relationship terms](team-shape/SKILL.md#relationship-terms) to disti
 - [orgtree-credits](credits/SKILL.md): Credits: seats, grants, free credits, cascading cost up the chain, and asking for more.
 - [orgtree-charters](charters/SKILL.md): Charters: your own charter, team charters, standing charters from superiors and org.md, and how they are delivered.
 - [orgtree-scope-and-permissions](scope-and-permissions/SKILL.md): What an agent may touch: folders, tool groups, native tools, MCP servers, permission modes and the sensitive-path gate.
+- [orgtree-change-your-own-settings](change-your-own-settings/SKILL.md): As a top-level agent, change your own account, effort or model through a temporary superior.
 - [orgtree-projects](projects/SKILL.md): Project nodes: free tree nodes that run no turns, with a folder, a mailbox shared through the fair queue, and presentations.
 
 - [orgtree-peer-mail](peer-mail/SKILL.md): Default-on, node-local peer-mail switch for direct children; audience exceptions and canvas neighbour lines.

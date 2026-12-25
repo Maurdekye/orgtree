@@ -12,6 +12,8 @@ import { EventCard, eventSurface } from './card'
 import { eventSummary } from './project'
 import { ReceivedMailBody } from '../canvas/mailpreview'
 import { mailFoldKeys } from '../canvas/foldstate'
+import { mailRowThread } from '../canvas/hubthreads'
+import { MailThreadChip } from '../canvas/threadchip'
 import { RefMdBody } from '../canvas/refmd'
 import { MailReplyPreview } from '../canvas/mailreply'
 import type { RefWorld, ResolvedRef } from '../canvas/reflinks'
@@ -166,6 +168,9 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
     /** which computer the user's mail came through (people.tsx) */
     via?: unknown;
     reactions?: readonly MailReaction[];
+    /** the hub thread outside mail lies in (the engine's mail row; absent: the main conversation), and for a passive
+     *  copy, which is not from the contact, the thread's contact */
+    thread?: unknown; thread_peer?: unknown;
   } }) {
   // Unenveloped mail shares the visual card without inventing a typed event
   // or an actor kind. Sender names remain the recorded envelope metadata.
@@ -202,13 +207,22 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
     : <EventCard row={value} profile={profile} org={slug} preview={preview} part={part}
       world={world} onOpen={onOpen} actor={actor} imgBase={base} foldKey={keys} />
   const isNotice = isNoticeRow(row)
+  // the hub thread the mail lies in: its link, as the org mailbox's rows carry it (hubthreads.ts `mailRowThread`)
+  const inThread = annotation ? null : mailRowThread(row)
   // a feed delivery draws as its card when its text parses completely; otherwise as its text (feeddigest.ts)
   const feedDigest = row.kind === 'feed' && decoded.kind !== 'known' ? parseFeedDigest(row.body) : null
   const feedBody = feedDigest ? <ReceivedMailBody foldKey={keys}><FeedDigestBody d={feedDigest} world={world} onOpen={onOpen} actor={actor} base={base} /></ReceivedMailBody> : null
   return <section
         {...surface} className={'turn-mail ' + surface.className + (isReactionWake ? ' turn-mail-reaction' : '') + (isNotice ? ' passive event-notice' : '') + (row.urgent ? ' urgent-mail' : '')} data-mail-id={annotation ? undefined : row.id ?? undefined}
         data-reply-mail={annotation ? undefined : row.id ?? undefined} data-reply-event={!annotation && row.id ? `mail:${row.id}` : undefined}
-        data-reply-sender={row.from} data-reply-quote={row.body}>
+        data-reply-sender={row.from} data-reply-quote={row.body}
+        // which box holds this mail: the agent's own, whose transcript shows it. The transcript's right-click menu asks
+        // the mail link's menu code with this card as its anchor (canvas/mailidentity.ts `mailIdentityAt`; desk.tsx)
+        data-mail-box={!annotation && row.id && nid ? 'node' : undefined} data-mail-node={!annotation && row.id && nid ? nid : undefined}
+        // and which transcript it is shown in (mailboxviews.ts `mailPlaceAt`), on the card itself: a settled row's
+        // wrapper says it too, but a mail given mid-turn and a pending one have no such wrapper, and their menu must
+        // not offer the view of the transcript being looked at either
+        data-mail-place={!annotation && row.id && nid ? `transcript:${nid}` : undefined}>
         <header className="turn-mail-head event-head">{feedDigest ? null : card(row, false, "header")}{row.urgent && <span className="urgentkind" title={row.urgent_reason ? `urgent — ${row.urgent_reason}` : 'urgent'}>urgent</span>}<time>{fmtFull(row.at)}</time><MessageTokens own={own} envelope={envelope} />
           {feedDigest && <><FeedDigestHead d={feedDigest} world={world} onOpen={onOpen} /><span className="event-row-kind">{row.kind}</span></>}
           {!feedDigest && decoded.kind !== 'known' && !ordinaryLegacy && !isReactionWake && <>
@@ -225,6 +239,7 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
             <span className="event-actor">{actor ? actor(row.from) : row.from}</span>
             <span className="event-row-kind">{row.kind}</span>
           </>}
+          {inThread && <MailThreadChip org={slug} peer={inThread.peer} name={inThread.name} />}
           {row.relationship && <span>{row.relationship}</span>}
           {isNotice && <span className="turn-mail-passive">no reply expected</span>}
           {meta}

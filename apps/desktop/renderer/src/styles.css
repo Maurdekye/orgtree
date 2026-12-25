@@ -11180,6 +11180,16 @@ button.mail-tag-link:hover, .settings button.mail-tag-link:hover { background:no
 .agent-mention-item.on .mention-app-mark, .agent-mention-item.active .mention-app-mark, .agent-mention-item:hover .mention-app-mark,
 .agent-mention-item.on .mention-panel-mark, .agent-mention-item.active .mention-panel-mark,
 .agent-mention-item:hover .mention-panel-mark { color: var(--ink-strong); }
+/* a hub thread (USER 2026-12-24 mc4cfd45757d5): the thread's own mark (its picture, else the thread mark its chip
+   wears) in the 16 px slot, its name, then whose thread it is, dimmed */
+.agent-mention-item .mention-thread-mark {
+  width: 16px; height: 16px; font-size: 13px; flex: none; color: var(--dim);
+  display: inline-flex; align-items: center; justify-content: center; padding: 0; line-height: 1;
+}
+.agent-mention-item .mention-thread-mark .thread-pic-mark, .agent-mention-item .mention-thread-mark img { width: 16px; height: 16px; border-radius: 3px; }
+.agent-mention-item.on .mention-thread-mark, .agent-mention-item.active .mention-thread-mark,
+.agent-mention-item:hover .mention-thread-mark { color: var(--ink-strong); }
+.agent-mention-item .mention-thread-contact { margin-left: 8px; color: var(--dim); font-size: 0.9em; }
 /* the end of what is drawn: reaching it draws (and reads) more (agentmentions.tsx extend) */
 .agent-mention-more { flex: none; height: 1px; }
 .agent-mention-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
