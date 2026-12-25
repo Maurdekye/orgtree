@@ -1237,7 +1237,7 @@ pub(crate) async fn run_in_tx_without_audience_notices(engine: &Arc<Engine>, org
         // still a report. No warm, mail, or topology effect escapes before commit.
         self_subjugate(engine, org, tx, actor, &json!({"target": name}), fx).await?;
         let parent = node_by_name(tx, org.id, &name).await?;
-        // Promotion normally takes the caller's configured scope. A new hire
+        // Promotion normally takes the caller's configured rights. A new hire
         // gets only the effective capability captured at admission instead.
         // self_subjugate restores the old position. A parent hire instead keeps
         // the explicit placement chosen in the final sibling set at admission.
@@ -5069,17 +5069,18 @@ async fn swap(_engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>,
         &[&a.id, &b.id],
     )
     .await?;
+    // the place's rights go over; effort, model version and the like stay the agent's own
     let ra = tx
         .query_one("SELECT sibling_order, grant_credits::float8, team_charter, scope FROM ot.agents WHERE id = $1", &[&a.id])
         .await?;
     let rb = tx
         .query_one("SELECT sibling_order, grant_credits::float8, team_charter, scope FROM ot.agents WHERE id = $1", &[&b.id])
         .await?;
-    for (id, parent, r) in [(a.id, a_parent, &rb), (b.id, b_parent, &ra)] {
+    for (id, parent, r, own) in [(a.id, a_parent, &rb, &ra), (b.id, b_parent, &ra, &rb)] {
         let order: f64 = r.get(0);
         let grant: f64 = r.get(1);
         let team: Option<String> = r.get(2);
-        let sc: Value = r.get(3);
+        let sc = scope::in_place_of(&own.get(3), &r.get(3));
         tx.execute(
             "UPDATE ot.agents SET parent_id = $2, sibling_order = $3, grant_credits = $4::float8::numeric, team_charter = $5,
                     scope = $6, row_version = row_version + 1 WHERE id = $1",
@@ -5103,7 +5104,8 @@ async fn swap(_engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>,
 
 /// The caller steps down: one of its live descendants takes its place under
 /// its superior (keeping its own team) and the caller becomes its report
-/// with the rest of its subtree.
+/// with the rest of its subtree. It takes over the caller's rights; each keeps
+/// its own effort, model version and the like (`scope::in_place_of`).
 #[logged]
 async fn self_subjugate(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: &Value, fx: &mut Effects) -> Result<Value> {
     let Actor::Agent { id: me_id, .. } = actor else {
@@ -5157,7 +5159,7 @@ async fn self_subjugate(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transac
         tx.execute("UPDATE ot.agents SET grant_credits=grant_credits-$2::float8::numeric,row_version=row_version+1 WHERE id=$1", &[&hop.id,&extracted]).await?;
         fx.agents.insert(hop.id);
     }
-    let (scope, grant) = if d.project() { (&d.scope, d.grant) } else { (&me.scope, d_grant) };
+    let (scope, grant) = if d.project() { (d.scope.clone(), d.grant) } else { (scope::in_place_of(&d.scope, &me.scope), d_grant) };
     tx.execute(
         "UPDATE ot.agents SET parent_id = $2, sibling_order = (SELECT sibling_order FROM ot.agents WHERE id = $3),
                 grant_credits = $4::float8::numeric, scope = $5, row_version = row_version + 1 WHERE id = $1",
@@ -5223,6 +5225,9 @@ async fn retool(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     if own {
         let fields: Vec<&str> = req.as_object().map(|o| o.keys().map(String::as_str).collect()).unwrap_or_default();
         if fields.iter().any(|k| !["op", "node", "team_charter"].contains(k)) {
+            if agent_superior(tx, n.id).await?.is_none() {
+                refuse!(Forbidden, "on yourself only team_charter can change; you have no superior, so ask the user, or, for a change they allow, see the glossary page orgtree-change-your-own-settings");
+            }
             refuse!(Forbidden, "on yourself only team_charter can change; ask your superior for the rest");
         }
     } else if !preauthorized {
