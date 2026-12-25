@@ -28,7 +28,7 @@ pub(crate) async fn run(e: &Arc<Engine>, org: i64) -> Result<()> {
               WHERE f.org_id = $1 AND f.hub_id IS NOT NULL
                 AND jsonb_typeof(o.net->'hubs') = 'array'
                 AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(o.net->'hubs') h WHERE h->>'id' = f.hub)
-              ORDER BY f.id",
+              ORDER BY f.id DESC",
             &[&org],
         )
         .await?;
@@ -42,12 +42,15 @@ pub(crate) async fn run(e: &Arc<Engine>, org: i64) -> Result<()> {
             now.entry(hub_key(&id)).or_insert(h.hub);
         }
     }
+    // newest first: of several old rows of one feed (removed and added more than once) the newest moves and the older
+    // ones are taken into it. A feed that fails holds up no other and is tried again at the next pass
     let mut moved = 0usize;
     for r in &gone {
         let (old, hub_id): (i64, String) = (r.get(0), r.get(1));
-        if let Some(hub) = now.get(&hub_key(&hub_id)) {
-            move_feed(e, org, old, hub).await?;
-            moved += 1;
+        let Some(hub) = now.get(&hub_key(&hub_id)) else { continue };
+        match move_feed(e, org, old, hub).await {
+            Ok(()) => moved += 1,
+            Err(err) => tracing::warn!(org, feed = old, error = %format!("{err:#}"), "feeds: a feed of a hub that came back did not move; the next pass tries again"),
         }
     }
     if moved > 0 {
@@ -57,9 +60,12 @@ pub(crate) async fn run(e: &Arc<Engine>, org: i64) -> Result<()> {
     Ok(())
 }
 
-/// One feed to the hub row `hub`, in one transaction, in the order every feed writer keeps: the org row, then
-/// subscriptions, the org's subscriptions, the feeds' rows, deliveries, digests. The feed's row moves with all that
-/// hangs on it; when the feed was already used under the new row, the old row is taken into that one instead.
+/// One feed to the hub row `hub`, in one transaction. The feed's row moves with all that hangs on it; when the feed was
+/// already used under the new row, the old row is taken into that one instead.
+///
+/// The locks: the org row, which keeps every digest pass out; the subscriptions; the org's subscriptions, which keep
+/// every page out; then the digests BEFORE the feeds' rows and the read marks, because a digest that reaches a turn
+/// holds its mail and then marks its posts read, which needs both.
 #[logged]
 async fn move_feed(e: &Arc<Engine>, org: i64, old: i64, hub: &str) -> Result<()> {
     let mut c = e.db.get().await?;
@@ -73,7 +79,17 @@ async fn move_feed(e: &Arc<Engine>, org: i64, old: i64, hub: &str) -> Result<()>
     let both: Vec<i64> = [Some(old), new].into_iter().flatten().collect();
     tx.execute("SELECT 1 FROM ot.hub_feed_agent_subs WHERE feed_id = ANY($1) AND ended_at IS NULL ORDER BY id FOR UPDATE", &[&both]).await?;
     tx.execute("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = ANY($1) ORDER BY feed_id FOR UPDATE", &[&both]).await?;
-    tx.execute("SELECT 1 FROM ot.hub_feeds WHERE id = ANY($1) ORDER BY id FOR UPDATE", &[&both]).await?;
+    // the org's own posts, and the digests still waiting, name the hub row beside the feed's
+    tx.execute(
+        "UPDATE ot.mail SET extra = jsonb_set(extra, '{feed_digest,hub}', to_jsonb($3::text))
+          WHERE id IN (SELECT id FROM ot.mail WHERE org_id = $1 AND kind = 'feed' AND state = 'pending'
+                          AND extra->'feed_digest'->>'hub' = $2 AND extra->'feed_digest'->>'slug' = $4 ORDER BY id FOR UPDATE)",
+        &[&org, &from, &hub, &slug],
+    )
+    .await?;
+    tx.execute("UPDATE ot.hub_feed_sent SET hub = $3 WHERE org_id = $1 AND hub = $2 AND slug = $4", &[&org, &from, &hub, &slug]).await?;
+    // not FOR UPDATE: a reader's mark takes the feed's row for its foreign key while it holds the marks' lock
+    tx.execute("SELECT 1 FROM ot.hub_feeds WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE", &[&both]).await?;
     match new {
         None => {
             tx.execute("UPDATE ot.hub_feeds SET hub = $2 WHERE id = $1", &[&old, &hub]).await?;
@@ -82,15 +98,6 @@ async fn move_feed(e: &Arc<Engine>, org: i64, old: i64, hub: &str) -> Result<()>
         }
         Some(new) => merge(&tx, org, old, new).await?,
     }
-    // the org's own posts, and the digests still waiting, name the hub row beside the feed's
-    tx.execute("UPDATE ot.hub_feed_sent SET hub = $3 WHERE org_id = $1 AND hub = $2 AND slug = $4", &[&org, &from, &hub, &slug]).await?;
-    tx.execute(
-        "UPDATE ot.mail SET extra = jsonb_set(extra, '{feed_digest,hub}', to_jsonb($3::text))
-          WHERE id IN (SELECT id FROM ot.mail WHERE org_id = $1 AND kind = 'feed' AND state = 'pending'
-                          AND extra->'feed_digest'->>'hub' = $2 AND extra->'feed_digest'->>'slug' = $4 ORDER BY id FOR UPDATE)",
-        &[&org, &from, &hub, &slug],
-    )
-    .await?;
     tx.commit().await?;
     Ok(())
 }
@@ -116,7 +123,17 @@ async fn merge(tx: &tokio_postgres::Transaction<'_>, org: i64, old: i64, new: i6
     )
     .await?;
     tx.execute("UPDATE ot.hub_feed_links SET feed_id = $2 WHERE feed_id = $1", &[&old, &new]).await?;
-    // both rows' runs of what each agent read, joined into maximal runs again
+    // both rows' runs of what each agent read, joined into maximal runs again, under the lock every mark takes
+    // (`mark_seqs`), in one order
+    tx.execute(
+        "SELECT pg_advisory_xact_lock(hashtextextended('ot.feedmarks:' || x.feed_id || ':' || x.agent_id, 0))
+           FROM (SELECT feed_id, agent_id FROM (SELECT agent_id FROM ot.hub_feed_marks WHERE feed_id IN ($1, $2)
+                                                UNION SELECT agent_id FROM ot.hub_feed_agent_subs WHERE feed_id = $2 AND ended_at IS NULL) a,
+                        unnest(ARRAY[$1::bigint, $2::bigint]) AS feed_id
+                  ORDER BY agent_id, feed_id) x",
+        &[&old, &new],
+    )
+    .await?;
     let runs = tx
         .query(
         "WITH gone AS (DELETE FROM ot.hub_feed_marks WHERE feed_id IN ($1, $2) RETURNING agent_id, lo, hi),
@@ -142,6 +159,23 @@ async fn merge(tx: &tokio_postgres::Transaction<'_>, org: i64, old: i64, new: i6
     )
     .await?;
     tx.execute("UPDATE ot.hub_feed_deliveries d SET feed_id = $2 FROM ot.hub_feed_posts p WHERE d.feed_id = $1 AND p.id = d.post_row AND p.feed_id = $2", &[&old, &new]).await?;
+    // a post both rows have stays the new row's, and what each agent was handed of it goes over to that one: without
+    // its row here the delivery below would hand it out again
+    tx.execute(
+        "UPDATE ot.hub_feed_deliveries n SET state = 'taken'
+           FROM ot.hub_feed_deliveries d JOIN ot.hub_feed_posts p ON p.id = d.post_row JOIN ot.hub_feed_posts q ON q.feed_id = $2 AND q.post_id = p.post_id
+          WHERE d.feed_id = $1 AND d.state = 'taken' AND n.post_row = q.id AND n.agent_id = d.agent_id AND n.state = 'pending'",
+        &[&old, &new],
+    )
+    .await?;
+    tx.execute(
+        "UPDATE ot.hub_feed_deliveries d SET feed_id = $2, post_row = q.id
+           FROM ot.hub_feed_posts p JOIN ot.hub_feed_posts q ON q.feed_id = $2 AND q.post_id = p.post_id
+          WHERE d.feed_id = $1 AND p.id = d.post_row
+            AND NOT EXISTS (SELECT 1 FROM ot.hub_feed_deliveries n WHERE n.agent_id = d.agent_id AND n.post_row = q.id)",
+        &[&old, &new],
+    )
+    .await?;
     tx.execute(
         "UPDATE ot.hub_feed_files x SET feed_id = $2
           WHERE x.feed_id = $1 AND NOT EXISTS (SELECT 1 FROM ot.hub_feed_files n WHERE n.feed_id = $2 AND n.post_id = x.post_id AND n.file_id = x.file_id)",
