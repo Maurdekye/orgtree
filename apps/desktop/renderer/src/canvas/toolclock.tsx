@@ -135,10 +135,23 @@ export function ToolWritingLine({ name, startedAt }: { name: string; startedAt?:
   </span>
 }
 
-export function ToolTimes({ tool }: { tool: ToolChip }) {
+/** A call still open: its live count while its turn sends one. */
+function OpenCallTokens({ tool }: { tool: ToolChip }) {
   const tokens = useContext(LiveTokenContext)
-  const count = (!tool.ended_at && tool.result === undefined && tool.id && tokens[tool.id]) || tool
-  const live = useLiveCall(tool.started_at)
+  return <CallTokens count={(tool.id && tokens[tool.id]) || tool} />
+}
+const CallTokens = ({ count }: { count: Pick<ToolChip, 'output_tokens' | 'output_tokens_estimated' | 'output_tokens_sampled'> }) =>
+  <TokenCount count={count.output_tokens} estimated={count.output_tokens_estimated !== false} sampled={count.output_tokens_sampled} />
+const NoExecTime = () => <span className="dim tool-exec-time" title="Execution time was not observed for this call" aria-label="execution time unavailable">{' · '}<ArrowRightIcon fontSize="inherit" /> —</span>
+/** A call with a start and no end: timed only while its own turn runs. */
+function OpenCallTime({ startedAt }: { startedAt: string }) {
+  return useLiveCall(startedAt) ? <RunningTimer startedAt={startedAt} /> : <NoExecTime />
+}
+
+/** ⚠ NO CONTEXT IS READ HERE. The live counts are a new value several times a second while a turn runs, and a desk holds
+ *  hundreds of finished calls: reading it here drew every one of them again for each count. Only a call that is still
+ *  open listens (`OpenCallTokens`, `OpenCallTime`). */
+export function ToolTimes({ tool }: { tool: ToolChip }) {
   const writing = typeof tool.writing_secs === 'number' ? formatDuration(tool.writing_secs * 1000) : ''
   const ran = executionTime(tool.started_at, tool.ended_at)
   const finished = tool.result !== undefined || !!tool.error || !!tool.ended_at
@@ -148,11 +161,10 @@ export function ToolTimes({ tool }: { tool: ToolChip }) {
         {' · '}<EditIcon fontSize="inherit" /> {writing}</span>}
     {ran ? <span className="dim tool-exec-time" title={recordedTimeTitle('execution time', tool.started_at, tool.ended_at)} aria-label={`ran for ${ran}`}>
       {' · '}<ArrowRightIcon fontSize="inherit" /> {ran}</span>
-      : !tool.writing_started_at && live && typeof tool.started_at === 'string' && tool.result === undefined && !tool.error
-        ? <RunningTimer startedAt={tool.started_at} />
-        : !tool.writing_started_at && (finished || tool.started_at)
-          ? <span className="dim tool-exec-time" title="Execution time was not observed for this call" aria-label="execution time unavailable">{' · '}<ArrowRightIcon fontSize="inherit" /> —</span> : null}
-    <TokenCount count={count.output_tokens} estimated={count.output_tokens_estimated !== false} sampled={count.output_tokens_sampled} />
+      : !tool.writing_started_at && typeof tool.started_at === 'string' && tool.result === undefined && !tool.error
+        ? <OpenCallTime startedAt={tool.started_at} />
+        : !tool.writing_started_at && (finished || tool.started_at) ? <NoExecTime /> : null}
+    {!tool.ended_at && tool.result === undefined ? <OpenCallTokens tool={tool} /> : <CallTokens count={tool} />}
   </>
 }
 
