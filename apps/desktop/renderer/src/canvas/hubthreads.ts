@@ -11,7 +11,8 @@
 // name a thread through `threadKey`, show the SAME hover (`threadTitle`) and raise the SAME menu
 // (objectnavhost.tsx, kind `thread`). One link, one behaviour.
 //
-// ⚠ NO RUNTIME IMPORTS, on purpose: types only. The canvas's leaf module (shared.ts) reads the chip constants
+// ⚠ NO RUNTIME IMPORTS, on purpose: types only, except for the stall log's
+// `noteStallTrigger` (stallactions.ts: no DOM, no imports but its fixed words). The canvas's leaf module (shared.ts) reads the chip constants
 // from here, and the decisions stay checkable without a DOM or a bundle.
 //
 // ⚠ THE FEED SAYS WHETHER THERE ARE THREADS AT ALL. `org_inbox.threads` is an ARRAY on an engine that knows
