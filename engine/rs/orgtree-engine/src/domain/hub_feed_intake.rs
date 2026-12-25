@@ -893,6 +893,8 @@ pub(crate) mod tests;
 #[cfg(test)]
 mod flags_tests;
 #[cfg(test)]
+mod feed_thread_tests;
+#[cfg(test)]
 mod coverage_tests;
 #[cfg(test)]
 mod drain_tests;

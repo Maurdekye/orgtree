@@ -925,6 +925,8 @@ async fn picture_png(engine: &Arc<Engine>, caller: &Caller, path: &str, crop: Op
 #[cfg(test)]
 mod rights_first_tests;
 #[cfg(test)]
+mod feed_thread_tests;
+#[cfg(test)]
 mod unsubscribe_why_tests;
 
 #[cfg(test)]
