@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useState } from 'react'
+import { createContext, memo, useContext, useEffect, useState } from 'react'
 import { EditIcon, ArrowRightIcon } from '../icons'
 import type { ToolChip } from '../types'
 import { LiveTokenContext, TokenCount } from './tokencount'
@@ -151,7 +151,7 @@ function OpenCallTime({ startedAt }: { startedAt: string }) {
 /** ⚠ NO CONTEXT IS READ HERE. The live counts are a new value several times a second while a turn runs, and a desk holds
  *  hundreds of finished calls: reading it here drew every one of them again for each count. Only a call that is still
  *  open listens (`OpenCallTokens`, `OpenCallTime`). */
-export function ToolTimes({ tool }: { tool: ToolChip }) {
+export const ToolTimes = memo(function ToolTimes({ tool }: { tool: ToolChip }) {
   const writing = typeof tool.writing_secs === 'number' ? formatDuration(tool.writing_secs * 1000) : ''
   const ran = executionTime(tool.started_at, tool.ended_at)
   const finished = tool.result !== undefined || !!tool.error || !!tool.ended_at
@@ -166,7 +166,7 @@ export function ToolTimes({ tool }: { tool: ToolChip }) {
         : !tool.writing_started_at && (finished || tool.started_at) ? <NoExecTime /> : null}
     {!tool.ended_at && tool.result === undefined ? <OpenCallTokens tool={tool} /> : <CallTokens count={tool} />}
   </>
-}
+})
 
 /** A call still waiting for its result: a live count of how long it has run,
  *  shown immediately, only while its own turn runs. */
