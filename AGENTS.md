@@ -408,6 +408,7 @@ placement settings and bounded failure. See [rig seed timing](docs/rust-engine/t
 - Hub threads (4.9.0): `hub_threads::route_in` routes a thread that has a binder or weak links BEFORE `threaded`/`route_tx` (no holder copy, no failover); only `domain/hub_thread_ops.rs` writes a link; the hub is told a thread's name and nothing else (binder, weak links, `via_thread_weak`, `delivered_to` never ride the wire); a thread and its name grant reach only, never authority. In code it is a `hub_thread`: "thread" in `orginbox_jobs` is reply ownership. [decided: user 2026-12-03 m3bdf028e3871, DECISIONS 110; doc](docs/rust-engine/hub-threads.md)
 - Read/cancel descendant queues via orgtree_inbox. [decided: user 2026-12-20]
 - Hub feeds (4.14.0, 2026-12-17): feed rights are outside-mail rights; agent numbers come from the org's store. [More](docs/agents/hub-feeds.md#rights) [decided: user]
+- Feed threads (2026-12-25): ask a right on one feed with `require_on`/`reach`, never `require`; holders' deliveries never change. [More](docs/agents/hub-feeds.md#feed-threads) [decided: user]
 - Feed pictures (2026-12-18): each place that keeps a feed's head calls `picture_owed`. [More](docs/agents/hub-feeds.md#pictures) [decided: lead]
 - Feed endings (2026-12-18, K54): an ending calls `forget`, then `after_ending`; one feeds lock order. [More](docs/agents/hub-feeds.md#endings) [decided: user]
 - Feeds for agents (2026-12-17): the right is checked before any feed lookup; posts come only as digests. [More](docs/agents/hub-feeds.md#agents) [decided: user]

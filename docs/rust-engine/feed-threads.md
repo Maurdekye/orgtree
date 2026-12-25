@@ -37,6 +37,11 @@ is: mailbox holder, then feed thread, then weak link. Every existing check goes 
 | make a feed, name or picture of the feed | no | tool and domain, refused |
 | any other feed, search, outside mail | no | the same refusal whatever it names; no hub is asked |
 
+The agent sees its feed threads beside its contact threads: in ORG STATE, the chart and its own state inspection, with
+the feed's address and whether it is subscribed (coordinator m1a7e06fb1d58). The prompt's fixed part changes only when
+the first one opens and the last one closes. A refusal for want of a right says that a feed thread is the way to get
+one feed, and who may open it.
+
 The last row keeps the existing rule that the right comes before the lookup (K41): a named feed is matched only against
 the agent's own feed threads in the store. `list` shows only those.
 
@@ -76,7 +81,7 @@ its words already do that for contacts. `orgtree_feed` stays the agent's own too
 | halt, freeze | kept; digests wait like mail |
 | org mailbox closed, kill switch, Org Do not disturb | kept; deliveries wait, use is refused, as for holders |
 | lockdown, a blocked sender | as for holders: such posts reach nobody as delivery |
-| the org leaves the hub or it is unreachable | kept and shown as not connected; goes on when the hub is back |
+| the org leaves the hub or it is unreachable | kept and shown as not connected; goes on when the hub is back. A hub removed from the org's list and added again is a new connection to Orgtree: opening the feed thread again replaces the old one |
 | the feed is removed on the hub | the link and its subscription end, and the agent is told. The hub never reuses the name |
 | the feed gets another name or picture | nothing: the address is the slug, which never changes |
 | export, import, duplicate, template | never carried, like contact threads |

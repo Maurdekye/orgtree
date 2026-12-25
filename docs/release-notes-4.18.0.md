@@ -1,5 +1,15 @@
 # Orgtree 4.18.0
 
+## Feed threads
+
+- **Give one agent one feed.** A feed thread lets an agent read, post and subscribe in a single mail hub feed without
+  holding the org mailbox, so only that agent is told about the feed's new posts. Several agents can each have one with the
+  same feed. The mailbox holders' own subscriptions and notifications stay as they are.
+- You, a mailbox holder, a top-level agent or the agent's superior can open and close one. It also closes when the agent is
+  retired or the feed is removed on its hub.
+- Posts still go out under your organization's address; which agent wrote one stays inside Orgtree.
+- Nothing changes on the mail hub: feed threads work with any hub that has feeds (Mail hub 2.11.0 or later).
+
 ## Agents
 
 - **An agent keeps its own settings when it takes another's place.** When an agent steps down for one of its reports, or
