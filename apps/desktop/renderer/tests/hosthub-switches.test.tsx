@@ -1,10 +1,9 @@
-// The switches of this computer's mail hub save themselves. "Deliver through several hubs": on by default, saved by itself as soon as it is
-// flipped (user 2026-12-22 mb6f20378a410)
-// (user 2026-12-22 m63f8e2d31af7; @ticket:orgtree/multi-hub-delivery-is-on-by-default-in-orgtree-s).
+// The switches of this computer's mail hub save themselves, as soon as they are flipped (user 2026-12-22 mb6f20378a410).
+// Delivery through several hubs has no switch: it is always available (user 2026-12-25 m6375615f9f38).
 import { flush, inAct, mountView } from './harness'
 import test, { afterEach } from 'node:test'
 import assert from 'node:assert/strict'
-import { HostHub, readHosting } from '../src/canvas/hosthub'
+import { HostHub } from '../src/canvas/hosthub'
 
 const HUB = {
   version: 2 as const, port: 7370, bind: '127.0.0.1' as const, name: 'desk', retention_days: null, org_retention_days: 45,
@@ -16,9 +15,11 @@ const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { 'Conte
 let mounted: { unmount: () => Promise<void> | void } | null = null
 afterEach(async () => { await mounted?.unmount(); mounted = null })
 
-/** The settings page on a hub whose switch is `on`; `refuse` makes the next save of the switch fail. */
-async function page(on: boolean) {
-  const hub = { on, more: {} as Record<string, unknown>, refuse: '', puts: [] as Record<string, unknown>[], hold: null as Promise<void> | null }
+const DOOR = 'Also serve a relay-only door on port 7371'
+
+/** The settings page; `more` is what the engine answers besides HUB, `refuse` makes the next save fail. */
+async function page(more: Record<string, unknown> = {}) {
+  const hub = { more, refuse: '', puts: [] as Record<string, unknown>[], hold: null as Promise<void> | null }
   ;(globalThis as unknown as Record<string, unknown>).fetch = async (input: unknown, init?: RequestInit) => {
     const url = String(input)
     if (url === '/api/desktop/hub' && init?.method === 'PUT') {
@@ -26,18 +27,16 @@ async function page(on: boolean) {
       hub.puts.push(body)
       if (hub.hold) await hub.hold
       if (hub.refuse) return new Response(JSON.stringify({ error: hub.refuse }), { status: 400, headers: { 'Content-Type': 'application/json' } })
-      const { multihub, ...rest } = body
-      if (typeof multihub === 'boolean') hub.on = multihub
-      hub.more = { ...hub.more, ...rest }
+      hub.more = { ...hub.more, ...body }
     }
-    if (url === '/api/desktop/hub') return json({ ...HUB, multihub: hub.on, ...hub.more })
+    if (url === '/api/desktop/hub') return json({ ...HUB, ...hub.more })
     if (url === '/api/desktop/hub/access') return json({ tokens: [], invites: [] })
     return json({ rows: [], recent: {} })
   }
   const view = await mountView(<HostHub active />, el => el)
   mounted = view
   await flush()
-  const box = (label = 'Deliver through several hubs') => {
+  const box = (label = DOOR) => {
     const b = view.el.querySelector<HTMLInputElement>(`input[type="checkbox"][aria-label="${label}"]`)
     assert.ok(b, 'the switch is shown')
     return b
@@ -51,38 +50,42 @@ async function page(on: boolean) {
   return { hub, view, box, name, rename, save, text: () => view.el.textContent ?? '' }
 }
 
-test('flipping the switch saves it alone, at once, and keeps unsaved edits elsewhere', async () => {
-  // an engine that does not send it yet reads as off
-  assert.equal(readHosting(HUB).multihub, false)
-  assert.equal(readHosting({ ...HUB, multihub: true }).multihub, true)
-  const { hub, box, name, rename, save, text } = await page(true)
-  assert.equal(box().checked, true)
-  assert.match(text(), /On by default\..*whoever runs it can see them.*restarts this computer's hub/)
+test('no switch for delivery through several hubs, also with a setting left over from an older version', async () => {
+  const { view, text } = await page({ multihub: false })
+  assert.ok(view.el.querySelector(`input[aria-label="${DOOR}"]`), 'the page is shown')
+  assert.equal(view.el.querySelector('input[aria-label="Deliver through several hubs"]'), null)
+  assert.ok(!/several hubs|more than one hub/i.test(text()))
+})
+
+test('flipping a switch saves it alone, at once, and keeps unsaved edits elsewhere', async () => {
+  const { hub, box, name, rename, save, text } = await page()
+  assert.equal(box().checked, false)
   await rename('half typed')
   let go = () => {}
   hub.hold = new Promise(r => { go = r })
   await inAct(() => { box().click() })
-  assert.deepEqual(hub.puts, [{ multihub: false }], 'only the switch, without Save')
+  assert.deepEqual(hub.puts, [{ public_listener: true }], 'only the switch, without Save')
   assert.match(text(), /Restarting this computer's hub/)
   assert.ok(box().matches(':disabled'), 'not flipped twice')
-  assert.equal(box().checked, false, 'the chosen state shows at once, not when the hub is back')
+  assert.equal(box().checked, true, 'the chosen state shows at once, not when the hub is back')
   hub.hold = null
   await inAct(() => { go() })
   await flush()
-  assert.equal(box().checked, false)
+  assert.equal(box().checked, true)
   assert.ok(!box().matches(':disabled'))
-  assert.match(text(), /Saved\. This computer's hub no longer takes part in delivery through several hubs\./)
+  assert.match(text(), /Saved\. The door is on\./)
   assert.equal(name().value, 'half typed', 'not lost')
   // Save then sends the edit, and leaves the switch alone
   await save()
   await flush()
   assert.equal(hub.puts.length, 2)
   assert.equal(hub.puts[1].name, 'half typed')
+  assert.ok(!('public_listener' in hub.puts[1]))
   assert.ok(!('multihub' in hub.puts[1]))
 })
 
 test('a refused flip shows the real state and why, and keeps unsaved edits', async () => {
-  const { hub, box, name, rename, text } = await page(false)
+  const { hub, box, name, rename, text } = await page()
   await rename('half typed')
   hub.refuse = 'the hub process exited (code 1): no'
   let go = () => {}
@@ -103,18 +106,17 @@ test('a refused flip shows the real state and why, and keeps unsaved edits', asy
 })
 
 test('the relay-only door saves itself, alone', async () => {
-  const { hub, box, name, rename, save, text } = await page(true)
-  const door = 'Also serve a relay-only door on port 7371'
+  const { hub, box, name, rename, save, text } = await page()
   await rename('half typed')
-  await inAct(() => { box(door).click() })
+  await inAct(() => { box().click() })
   await flush()
   assert.deepEqual(hub.puts, [{ public_listener: true }])
-  assert.equal(box(door).checked, true)
+  assert.equal(box().checked, true)
   assert.equal(name().value, 'half typed')
   hub.refuse = 'could not bind the door'
-  await inAct(() => { box(door).click() })
+  await inAct(() => { box().click() })
   await flush()
-  assert.equal(box(door).checked, true, 'still on')
+  assert.equal(box().checked, true, 'still on')
   assert.match(text(), /could not bind the door/)
   hub.refuse = ''
   await save()
@@ -123,7 +125,7 @@ test('the relay-only door saves itself, alone', async () => {
 })
 
 test('a translation switch saves with the saved language, model and limit, not the edited ones', async () => {
-  const { hub, view, box } = await page(true)
+  const { hub, view, box } = await page()
   const saved = { enabled: false, default_language: 'en', model: 'claude-haiku-5-5', monthly_limit_usd: 5, translate_agents: false }
   const limit = () => view.el.querySelector<HTMLInputElement>('input[aria-label="Monthly translation limit (USD)"]')!
   await inAct(() => {
@@ -149,7 +151,7 @@ test('a translation switch saves with the saved language, model and limit, not t
 })
 
 test('requiring access tokens, on or off, keeps unsaved edits', async () => {
-  const { hub, box, name, rename } = await page(true)
+  const { hub, box, name, rename } = await page()
   await rename('half typed')
   hub.more = { secure: true, status: { ...HUB.status, supports_secure_hubs: true } }
   // the hub is read again, with its access tokens on

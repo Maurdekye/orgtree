@@ -211,7 +211,7 @@ async fn ensure_database(cluster: &crate::pg::Cluster) -> anyhow::Result<HubDb> 
 fn default_config() -> Value {
     json!({ "version": 2, "port": DEFAULT_PORT, "bind": "127.0.0.1", "name": "", "retention_days": null,
             "org_retention_days": 45, "public_listener": false, "public_scope": "all", "max_attachment_bytes": DEFAULT_ATTACHMENT_MAX,
-            "secure": false, "multihub": true, "translation": default_translation() })
+            "secure": false, "translation": default_translation() })
 }
 
 /// Off, English for senders who set no language, Claude Haiku 5.5, $5 a
@@ -328,14 +328,10 @@ pub fn validate(raw: &Value) -> Result<Value, String> {
         None => false,
         Some(v) => v.as_bool().ok_or("secure must be a boolean")?,
     };
-    let multihub = match o.get("multihub") {
-        None => true, // never chosen (user 2026-12-22 m63f8e2d31af7)
-        Some(v) => v.as_bool().ok_or("multihub must be a boolean")?,
-    };
     let translation = validate_translation(o.get("translation"))?;
     let mut out = json!({ "version": 2, "port": port, "bind": bind, "name": name, "retention_days": retention,
                           "org_retention_days": org_retention, "public_listener": public, "public_scope": scope,
-                          "max_attachment_bytes": attachment_max, "secure": secure, "multihub": multihub, "translation": translation });
+                          "max_attachment_bytes": attachment_max, "secure": secure, "translation": translation });
     if let Some(m) = o.get("migrated").filter(|m| m.is_object()) {
         out["migrated"] = m.clone();
     }
@@ -375,17 +371,12 @@ fn exit_reason(log_path: &Path, start: u64) -> Option<String> {
     Some(crate::trace::cut(&why, 300).to_string())
 }
 
-/// The settings a saved file gives. When it does not pass: the defaults, but
-/// delivery through several hubs stays off if the file says so.
+/// The settings a saved file gives, or the defaults when it does not pass.
 #[logged]
 fn config_from(saved: &Value) -> Value {
     validate(saved).unwrap_or_else(|e| {
         tracing::warn!(error = %e, "mailhub-hosting.json is invalid; using the defaults until it is saved again");
-        let mut config = default_config();
-        if saved["multihub"] == json!(false) {
-            config["multihub"] = json!(false);
-        }
-        config
+        default_config()
     })
 }
 
@@ -627,8 +618,6 @@ async fn start_now(engine: &Arc<Engine>) {
         .env("HUB_RUNTIME_CONFIG_FILE", engine.cfg.path("mailhub-upload-limit.json"))
         // Mail hub 2.10.0: access token enforcement (off by default)
         .env("HUB_SECURE", if cfg["secure"].as_bool().unwrap_or(false) { "1" } else { "0" })
-        // Mail hub 2.12.0: delivery through several hubs (on by default, so an off is always said)
-        .env("HUB_MULTIHUB", if cfg["multihub"].as_bool().unwrap_or(true) { "1" } else { "0" })
         // Mail hub 2.4.0: where its translation key is (read at each call; absent: no translation)
         .env("HUB_TRANSLATE_KEY_FILE", translate_key_path(engine))
         .env("HUB_DATABASE_URL", &db.url)
@@ -638,6 +627,9 @@ async fn start_now(engine: &Arc<Engine>) {
         // number of days, and an idle address stays listed (rulings 8 October)
         .env_remove("HUB_RETENTION_DAYS")
         .env_remove("HUB_ORG_RETENTION_DAYS")
+        // delivery through several hubs is always available (user 2026-12-25
+        // m6375615f9f38); a Mail hub before 2.13.0 reads this, and is on without it
+        .env_remove("HUB_MULTIHUB")
         .env_remove("ORGTREE_V2_TOKEN")
         .env_remove("ORGTREE_DATA")
         .env_remove("ELECTRON_RUN_AS_NODE")
@@ -802,7 +794,6 @@ pub async fn hosting(engine: &Arc<Engine>) -> Value {
         "org_retention_days": cfg["org_retention_days"], "public_listener": cfg["public_listener"],
         "public_scope": cfg["public_scope"], "max_attachment_bytes": cfg["max_attachment_bytes"],
         "secure": cfg["secure"].as_bool().unwrap_or(false),
-        "multihub": cfg["multihub"].as_bool().unwrap_or(true),
         "translation": cfg["translation"], "translation_key_set": translate_key_set(&translate_key_path(engine)),
         "public_listener_port": PUBLIC_LISTENER_PORT,
         "status": {
@@ -811,8 +802,6 @@ pub async fn hosting(engine: &Arc<Engine>) -> Value {
             "hub_name": h["name"], "hub_version": h["version"], "hub_id": h["hub_id"],
             "orgs": h["orgs"], "queued": h["queued"],
             "secure": h["secure"], "supports_secure_hubs": supports_secure_hubs,
-            // delivery through several hubs is on in the running hub (Mail hub 2.12.0)
-            "multihub": h["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "message_copies_v1")),
             // Mail hub 2.4.0's own count: state (ok, no_key, key_refused, off) and this month's spend
             "translation": h["translation"],
             "door": st.door, "door_waiting": st.door_waiting,
@@ -1339,17 +1328,18 @@ mod translation_tests {
         assert_eq!(default_config()["translation"], d["translation"]);
     }
 
-    /// Delivery through several hubs is on unless the user turned it off (user 2026-12-22 m63f8e2d31af7).
+    /// Delivery through several hubs is always available (user 2026-12-25 m6375615f9f38): what 4.15 to 4.17
+    /// saved for it is dropped without an error, whatever it says.
     #[test]
-    fn delivery_through_several_hubs_is_on_until_the_user_turns_it_off() {
-        assert_eq!(default_config()["multihub"], json!(true));
-        assert_eq!(validate(&json!({ "version": 2 })).unwrap()["multihub"], json!(true), "settings saved before it existed");
-        assert_eq!(validate(&json!({ "version": 2, "multihub": true })).unwrap()["multihub"], json!(true));
-        assert_eq!(validate(&json!({ "version": 2, "multihub": false })).unwrap()["multihub"], json!(false), "a saved off stays off");
-        // a file with another mistake in it: the defaults, but still off
-        assert_eq!(config_from(&json!({ "version": 2, "port": 0, "multihub": false }))["multihub"], json!(false));
-        assert_eq!(config_from(&json!({ "version": 2, "port": 0 })), default_config());
-        assert!(validate(&json!({ "version": 2, "multihub": "yes" })).is_err());
+    fn a_saved_setting_for_several_hubs_is_ignored() {
+        for old in [json!(false), json!(true), json!("yes")] {
+            let v = validate(&json!({ "version": 2, "name": "desk", "multihub": old })).unwrap();
+            assert_eq!(v, validate(&json!({ "version": 2, "name": "desk" })).unwrap(), "{old}");
+            assert!(v.get("multihub").is_none());
+        }
+        // a file with another mistake in it: the defaults
+        assert_eq!(config_from(&json!({ "version": 2, "port": 0, "multihub": false })), default_config());
+        assert!(default_config().get("multihub").is_none());
     }
 
     #[test]
