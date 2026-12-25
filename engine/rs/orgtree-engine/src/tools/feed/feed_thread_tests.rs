@@ -31,6 +31,7 @@ async fn hub(w: &World) -> FakeHub {
             ("POST", "/api/feeds/delivery") => (200, json!({ "changes": [], "cursor": "M2", "more": false })),
             ("POST", "/api/feeds/state") => (200, json!({ "feed_id": asked, "mode": "off", "listed": true, "rev": "3", "duplicate": false })),
             ("POST", "/api/feeds/send") => (200, json!({ "feed_id": asked, "post_id": "p11", "seq": "11", "at": "2026-12-25T10:00:00Z", "created": false, "duplicate": false })),
+            ("POST", "/api/feeds/name") => (200, json!({ "name": b["name"], "by": "us.9", "at": "2026-12-25T10:00:00Z", "duplicate": false })),
             ("POST", "/api/feeds/remove") => (200, json!({ "removed": true, "duplicate": false })),
             _ => (404, json!({ "code": "not_found", "detail": "no route" })),
         }
@@ -207,6 +208,26 @@ async fn the_agent_uses_its_feed_and_no_other() {
     text_of(run(&w.e, &reader, &json!({ "action": "unsubscribe", "feed": FEED })).await);
     assert_eq!(has(&w, "reader").await, (list(&["build"]), list(&[])));
     text_of(run(&w.e, &reader, &json!({ "action": "read", "feed": FEED })).await);
+}
+
+/// A feed thread only adds: a weak link, and a top-level agent beside a holder (which counts as one), keep the feed's
+/// name and the removal of any of the org's posts on a feed they also have a thread with, and gain the subscription.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_feed_thread_takes_nothing_from_a_weak_link() {
+    let w = scene().await;
+    let _hub = hub(&w).await;
+    for who in ["scout", "boss"] {
+        opened(&w, "@user", FEED, who).await;
+        let me = caller(&w, who);
+        text_of(run(&w.e, &me, &json!({ "action": "name", "feed": FEED, "name": "News" })).await);
+        text_of(run(&w.e, &me, &json!({ "action": "remove", "feed": FEED, "post": "p3" })).await);
+        text_of(run(&w.e, &me, &json!({ "action": "subscribe", "feed": FEED, "wake": false })).await);
+        thread(&w, "@user", json!({ "action": "close", "feed": FEED, "agent": who })).await.unwrap();
+        text_of(run(&w.e, &me, &json!({ "action": "read", "feed": FEED })).await);
+        no("a weak link's subscribe", run(&w.e, &me, &json!({ "action": "subscribe", "feed": FEED })).await);
+    }
 }
 
 /// Closing ends the link, the subscription and what waits, for that agent and feed alone; the agent itself may; a

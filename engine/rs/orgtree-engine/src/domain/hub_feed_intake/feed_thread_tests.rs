@@ -231,6 +231,32 @@ async fn the_mailbox_leaving_takes_the_weak_links_replies_and_leaves_the_feed_th
     assert_eq!(all_rows(&w, f, Some("reader"), None).await.len(), 7, "the feed thread's own rows stay");
 }
 
+/// Who counts as the mailbox's when the last holder leaves is who `hub_feeds::standing` calls a holder: not a top-level
+/// agent beside a holder, nor an agent whose mailbox grant is paused. Subscribed through a feed thread, they keep the
+/// weak link's waiting reply no longer than anybody else's feed thread.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_top_level_agent_beside_a_holder_or_a_paused_holder_is_no_mailbox_subscription() {
+    use crate::domain::ops::Actor;
+    for who in ["boss", "plain"] {
+        let mut w = world(json!({ "org_inbox_multi_holder": true })).await;
+        let f = feed(&w).await;
+        let agent = w.ids[who];
+        w.c.execute("UPDATE ot.hub_feed_agent_subs SET ended_at = now() WHERE agent_id <> $1", &[&w.ids["front"]]).await.unwrap();
+        w.c.execute("UPDATE ot.audiences SET paused = true WHERE grantee = 'plain'", &[]).await.unwrap();
+        bind(&w, f, agent).await;
+        subscribed(&w, f, agent, (true, true, false)).await;
+        assert_ne!(hub_feeds::right(&w.e, w.org, agent).await.unwrap(), Some(Right::Holder), "{who}");
+        page(&mut w, f, &posts()).await;
+        assert_eq!(all_rows(&w, f, Some("scout"), None).await.len(), 1, "{who}: front, a holder, is subscribed");
+        let build = hub_feeds::FeedRef { hub: "h1".into(), hub_id: "96f6f4261c2b4a5d9e8f0123456789ab".into(), slug: "build".into() };
+        let front = w.ids["front"];
+        hub_feeds::unsubscribe(&w.e, w.org, &Actor::Agent { id: front, name: "front".into() }, front, &build).await.unwrap();
+        assert!(all_rows(&w, f, Some("scout"), None).await.is_empty(), "{who}: the last holder left, so the weak link's waiting reply goes");
+    }
+}
+
 /// The org's gates and a lost mailbox: a closed mailbox writes no rows for a feed thread, the kill switch writes them to
 /// wait, and an agent that loses the org mailbox keeps its subscription where it has a feed thread and loses the others.
 #[tokio::test]
