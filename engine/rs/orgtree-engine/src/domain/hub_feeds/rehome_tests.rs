@@ -153,6 +153,70 @@ async fn a_feed_already_used_on_the_new_row_takes_the_old_ones_subscriptions_in(
     assert_eq!(rows, 1);
 }
 
+/// What was handed to an agent under the old row is not handed to it again after the two rows became one, also when the
+/// new row stored the same posts for itself: an unread post a digest only counted, and one in a digest still waiting.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn posts_already_handed_over_do_not_come_again_when_both_rows_have_them() {
+    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let news = Arc::new(Mutex::new(2));
+    let hub = hub(news.clone()).await;
+    w.grant("front", "@extern").await;
+    w.grant("plain", "@extern").await;
+    let (front, plain) = (w.ids["front"], w.ids["plain"]);
+    hubs(&w, &["h1"]).await;
+    fake_hub::connect(&w.e, w.org, "h1", &hub.url, "us.9");
+    *news.lock().unwrap() = 0;
+    subscribe(&w.e, w.org, &Actor::Agent { id: front, name: "front".into() }, front, &at("h1"), SubscribeArgs::default()).await.unwrap();
+    *news.lock().unwrap() = 2;
+    w.c.execute("UPDATE ot.hub_feed_org_subs SET due_at = now()", &[]).await.unwrap();
+    crate::domain::hub_feed_intake::pass(&w.e, &[w.org]).await;
+    assert_eq!(digests(&w, front).await, [["p11", "p12"]], "both taken into one digest, unread until it reaches a turn");
+
+    // the hub again under a new row, used by plain before the pass: that row stores p11 and p12 for itself
+    hubs(&w, &["h7"]).await;
+    fake_hub::connect(&w.e, w.org, "h7", &hub.url, "us.9");
+    subscribe(&w.e, w.org, &Actor::Agent { id: plain, name: "plain".into() }, plain, &at("h7"), SubscribeArgs { limit: Some(0), ..Default::default() }).await.unwrap();
+    let twice: i64 = w.c.query_one("SELECT count(*) FROM ot.hub_feed_posts WHERE post_id = 'p12'", &[]).await.unwrap().get(0);
+    assert_eq!(twice, 2, "both rows hold the post");
+    let total = |agent: i64| {
+        let c = &w.c;
+        async move { c.query("SELECT (extra->'feed_digest'->>'total')::bigint FROM ot.mail WHERE recipient_agent_id = $1 AND kind = 'feed' AND state = 'pending'", &[&agent]).await.unwrap().iter().map(|r| r.get::<_, i64>(0)).collect::<Vec<_>>() }
+    };
+    crate::domain::hub_feed_intake::pass(&w.e, &[w.org]).await;
+    crate::domain::hub_feed_intake::pass(&w.e, &[w.org]).await;
+    assert_eq!(live(&w, front).await, [("h7".into(), true, true, false)]);
+    assert_eq!((digests(&w, front).await, total(front).await), (vec![vec!["p11".to_string(), "p12".to_string()]], vec![2]), "the waiting digest counts them once");
+    // and one that reached a turn, whose posts the agent has not read, brings nothing new
+    w.c.execute("UPDATE ot.mail SET state = 'delivered' WHERE recipient_agent_id = $1", &[&front]).await.unwrap();
+    w.c.execute("UPDATE ot.hub_feed_org_subs SET due_at = now(), delivery_cursor = ''", &[]).await.unwrap();
+    crate::domain::hub_feed_intake::pass(&w.e, &[w.org]).await;
+    assert!(digests(&w, front).await.is_empty(), "no new digest for old posts");
+}
+
+/// A hub removed and added again twice: the newest of the old rows is the one that decides.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn of_two_old_rows_the_newer_subscription_wins() {
+    let w = world(json!({ "org_inbox_multi_holder": true })).await;
+    let hub = hub(Arc::new(Mutex::new(0))).await;
+    let front = subscribed_then_removed(&w, &hub).await;
+    let second: i64 = w
+        .c
+        .query_one("INSERT INTO ot.hub_feeds (org_id, hub, hub_id, slug, head) VALUES ($1, 'h2', $2, 'build', 10) RETURNING id", &[&w.org, &fake_hub::HUB_ID])
+        .await
+        .unwrap()
+        .get(0);
+    w.c.execute("INSERT INTO ot.hub_feed_agent_subs (org_id, feed_id, agent_id, wake, start) VALUES ($1, $2, $3, true, 10)", &[&w.org, &second, &front]).await.unwrap();
+    w.c.execute("INSERT INTO ot.hub_feed_org_subs (feed_id, org_id, state, start) VALUES ($1, $2, 'on', 10)", &[&second, &w.org]).await.unwrap();
+    hubs(&w, &["h7"]).await;
+    fake_hub::connect(&w.e, w.org, "h7", &hub.url, "us.9");
+    crate::domain::hub_feed_intake::pass(&w.e, &[w.org]).await;
+    assert_eq!(live(&w, front).await, [("h7".into(), true, true, false)]);
+}
+
 /// Only the hub's own id counts: another hub at the same address inherits nothing, and a hub that is still one of the
 /// org's hubs (switched off, not removed) keeps its feeds.
 #[tokio::test]
