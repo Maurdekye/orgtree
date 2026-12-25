@@ -148,6 +148,22 @@ test('§2 only feed threads: they are listed, not "No threads yet."', async (t) 
   assert.doesNotMatch(el.textContent!, /No threads yet/)
 })
 
+test('§2 one hub under two rows is one feed: one row, and nobody is offered a second thread', async (t) => {
+  engine(t)
+  const { el } = await threadsTab(t, { feed_threads: [LINKS[0], { ...LINKS[1], hub: 'h2', hub_id: HUB.toUpperCase() }] })
+  const rows = [...el.querySelectorAll<HTMLElement>('.org-threads-row[data-feed="shop-app"]')]
+  assert.equal(rows.length, 1)
+  await click(by(rows[0]!, 'Add an agent…'))
+  assert.deepEqual(offered().sort(), ['boss', 'nova'])
+})
+
+test('§4 no feeds yet: opening a feed thread is one of the ways', async (t) => {
+  engine(t)
+  const { el } = await feedsTab(t, { feeds: [], feed_threads: [] })
+  assert.equal(el.querySelector('.org-feeds-empty')?.textContent, 'No feeds yet. A feed joins this list when you give an agent a thread with it '
+    + 'in the threads tab, when an agent of this organization reads it, subscribes to it or posts to it, or when you set it to references only.')
+})
+
 test('§3 a new feed thread: the feed from the contact field, no name, an agent and no project', async (t) => {
   const sent = engine(t)
   const { el, toasts } = await threadsTab(t)
