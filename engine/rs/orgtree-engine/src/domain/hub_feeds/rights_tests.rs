@@ -16,6 +16,17 @@ pub(crate) struct World {
     pub(crate) ids: std::collections::BTreeMap<&'static str, i64>,
 }
 
+/// An engine on the fixture's database as it is: the world's own, or a second one that starts where the first stopped.
+#[nolog]
+pub(crate) fn engine_on(org: i64) -> Arc<Engine> {
+    let cfg: tokio_postgres::Config = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL").parse().unwrap();
+    let mut engine = Engine::for_tests(std::path::PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root")));
+    let mgr = deadpool_postgres::Manager::from_config(cfg, NoTls, deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast });
+    Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr).max_size(4).runtime(deadpool_postgres::Runtime::Tokio1).build().unwrap();
+    engine.orgs.insert(crate::orgs::provisional(org, "feeds-r".into(), "feeds-r".into(), "feeds-r".into()));
+    engine
+}
+
 /// Org `feeds-r`: top-level `boss` with `front`, `scout` and `plain` under it; a top-level project `pool` with
 /// `worker` under it; a top-level project `side` with `helper` under it. No grants yet.
 #[nolog]
@@ -35,10 +46,7 @@ pub(crate) async fn world(settings: Value) -> World {
         .await
         .unwrap()
         .get(0);
-    let mut engine = Engine::for_tests(std::path::PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root")));
-    let mgr = deadpool_postgres::Manager::from_config(cfg, NoTls, deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast });
-    Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr).max_size(4).runtime(deadpool_postgres::Runtime::Tokio1).build().unwrap();
-    engine.orgs.insert(crate::orgs::provisional(org, "feeds-r".into(), "feeds-r".into(), "feeds-r".into()));
+    let engine = engine_on(org);
     let mut ids = std::collections::BTreeMap::new();
     let node = |name: &'static str, kind: &'static str, parent: Option<i64>| {
         let c = &c;
