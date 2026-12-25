@@ -4028,7 +4028,8 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     // panel both still navigate
     destination,
     tierOf: (id: string) => nodeTierOf(mapRef.current.get(id)),
-  }), [routeSig, destination])
+    // `facts` (ids and models): a link shows its agent's model icon, and a ref write reaches nobody
+  }), [routeSig, destination, facts])
   const deskRefs = useRefRoutes(slug, agentIndex, deskRoutes)
   const resolveReplySource = useCallback((r: ReplyContext) => {
     const source = sameReplyIdentity(r)
