@@ -51,6 +51,8 @@ export class HubWorld {
     return this
   }
 
+  /** `multihub: false`: a hub that takes a message only on its own. From 2.13.0 on every hub
+   * delivers through several, so that one needs a Mail hub 2.12 (the proofs' --old-hub). */
   async hub(exe, name, { multihub, env = {} }) {
     const db = `hub_${name}`
     const made = spawnSync(this.bin('psql'), ['-h', '127.0.0.1', '-p', String(this.port), '-U', 'hubtest', '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-c', `CREATE DATABASE ${db}`],
@@ -60,6 +62,9 @@ export class HubWorld {
       db: `postgres://hubtest:${this.password}@127.0.0.1:${this.port}/${db}` })
     this.hubs.push(hub)
     await hub.start()
+    if (!multihub && hub.health.features?.includes('message_copies_v1')) {
+      throw new Error(`hub ${name} (Mail hub ${hub.health.version}) delivers through several hubs although this proof needs one that doesn't: give a Mail hub 2.12 as --old-hub`)
+    }
     return hub
   }
 
@@ -112,7 +117,7 @@ class RealHub {
     const env = cleanEnv()
     for (const k of Object.keys(env)) if (/^HUB_/i.test(k)) delete env[k]
     Object.assign(env, { HUB_DATABASE_URL: this.db, HUB_DATA: path.join(this.dir, 'data'), HUB_BIND: '127.0.0.1', HUB_PORT: String(this.port), HUB_NAME: `Hub ${this.name.toUpperCase()}` })
-    // both said out loud: without it a hub from 2.12.0-alpha.4 on delivers through several hubs
+    // for 2.12, where a hub from 2.12.0-alpha.4 on is on without it; 2.13.0 ignores it
     env.HUB_MULTIHUB = this.multihub ? '1' : '0'
     Object.assign(env, this.env)
     this.child = spawn(this.exe, ['serve'], { stdio: ['ignore', log, log], windowsHide: true, env })

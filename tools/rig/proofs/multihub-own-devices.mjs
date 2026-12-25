@@ -2,7 +2,7 @@
 // hubs than that needs. Orgtree's and Hubchat's own code over real Mail hubs (docket
 // sending-through-several-hubs-the-sender-s-own-de; docs/multi-hub-v1.md of the Mail hub,
 // "The sender's own devices"). Synthetic accounts, all on loopback.
-//   hubs     P (public) and S (star) with HUB_MULTIHUB=1, T with HUB_MULTIHUB=0. The org is on all
+//   hubs     P (public) and S (star), T without multi-hub delivery (--old-hub). The org is on all
 //   Ann      Hubchat, desk on P and S, steam and frame on S alone, later an old one on P alone
 //   Bea      the same with T instead of S, without the old one
 //   Kim      Hubchat, one device, on P alone
@@ -22,6 +22,7 @@
 // --only 5: that part alone (the parts lean on nothing but the connections).
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-own-devices.mjs
 //   --hub <orgtree-mailhub.exe> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
+//   --old-hub <orgtree-mailhub.exe 2.12, for the hub without it; needed when --hub is 2.13.0 or newer>
 
 import crypto from 'node:crypto'
 import fs from 'node:fs'
@@ -38,7 +39,7 @@ export async function setup(flags) {
   world = await new HubWorld(flags['hub-pg'], 'mhown').start()
   P = await world.hub(flags.hub, 'p', { multihub: true })
   S = await world.hub(flags.hub, 's', { multihub: true })
-  T = await world.hub(flags.hub, 't', { multihub: false })
+  T = await world.hub(flags['old-hub'] ?? flags.hub, 't', { multihub: false })
   return { hub: flags.hub, reachHubs: [P.url, S.url, T.url],
     fixture: { org: { name: 'Galaxy' }, agents: [{ name: 'rhea', tier: 'haiku', grant: 4 }], scenario: { default: { turns: [{ steps: [{ text: 'OK.' }] }] } } } }
 }

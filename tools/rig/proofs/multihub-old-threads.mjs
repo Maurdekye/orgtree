@@ -1,7 +1,7 @@
 // Proof: a thread from when both sides had one Mail hub goes on the other shared
 // hubs with the next message, with Orgtree's and Hubchat's own code (user 2026-12-22;
 // docket threads-on-several-mail-hubs; @coordinator-opus m0aaecf3b2aa1).
-//   hubs     A and B with HUB_MULTIHUB=1, C without it
+//   hubs     A and B, C without multi-hub delivery (--old-hub)
 //   org      rhea holds the org mailbox, finn below her is bound to the threads
 //   Pat      desk on A, later on B too; phone, later, on B only
 //   Kim      Hubchat, desk on A, later on B too; writes to Rob: desk on A, phone, later,
@@ -23,7 +23,8 @@
 //      the desk has every message soon, the phone, on B alone, every one once
 //      (@coordinator-opus m6f14e4d81f6b)
 // Run: node tools/rig/rig.mjs run tools/rig/proofs/multihub-old-threads.mjs
-//   --hub <orgtree-mailhub.exe built with multihub> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
+//   --hub <orgtree-mailhub.exe> --device <e2e_device.exe> --hub-pg <HUB_TEST_PG folder>
+//   --old-hub <orgtree-mailhub.exe 2.12, for the hub without it; needed when --hub is 2.13.0 or newer>
 
 import crypto from 'node:crypto'
 
@@ -38,7 +39,7 @@ export async function setup(flags) {
   world = await new HubWorld(flags['hub-pg'], 'mhold').start()
   A = await world.hub(flags.hub, 'a', { multihub: true })
   B = await world.hub(flags.hub, 'b', { multihub: true })
-  C = await world.hub(flags.hub, 'c', { multihub: false })
+  C = await world.hub(flags['old-hub'] ?? flags.hub, 'c', { multihub: false })
   return { hub: flags.hub, reachHubs: [A.url, B.url, C.url],
     fixture: { org: { name: 'Two hubs' }, agents: [{ name: 'rhea', tier: 'haiku', grant: 8 }, { name: 'finn', tier: 'haiku', parent: 'rhea', grant: 0 }],
       scenario: { default: { turns: [{ steps: [{ text: 'OK.' }] }] } } } }
