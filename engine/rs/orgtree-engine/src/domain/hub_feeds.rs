@@ -3066,6 +3066,8 @@ pub(crate) mod rights_tests;
 #[cfg(test)]
 mod desktop_tests;
 #[cfg(test)]
+mod rehome_tests;
+#[cfg(test)]
 mod outbox_tests;
 #[cfg(test)]
 mod flags_outbox_tests;

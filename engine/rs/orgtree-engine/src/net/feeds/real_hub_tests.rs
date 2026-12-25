@@ -1244,6 +1244,41 @@ async fn step17(mut s: Scene, reader: Caller) -> Scene {
     s
 }
 
+/// 18. the hub is taken out of the org's hubs and added again under a new row, with a post in between: front, a holder
+///     subscribed since step 3, keeps its choices and gets the post and the next one.
+#[nolog]
+async fn step18(s: &Scene) {
+    println!("== step 18");
+    let w = &s.w;
+    let front = w.ids["front"];
+    let net: Value = w.c.query_one("SELECT net FROM ot.orgs WHERE id = $1", &[&w.org]).await.unwrap().get(0);
+    let choices = || async { w.c.query("SELECT f.hub, s.wake, s.wake_on_reference, s.references_only FROM ot.hub_feed_agent_subs s JOIN ot.hub_feeds f ON f.id = s.feed_id WHERE s.agent_id = $1 AND s.ended_at IS NULL AND f.slug = $2", &[&front, &SLUG]).await.unwrap().iter().map(|r| (r.get::<_, String>(0), r.get::<_, bool>(1), r.get::<_, bool>(2), r.get::<_, bool>(3))).collect::<Vec<_>>() };
+    let before = choices().await;
+    assert_eq!(before.len(), 1);
+    let hubs = |list: Value| {
+        let (c, e) = (&w.c, &w.e);
+        async move {
+            c.execute("UPDATE ot.orgs SET net = jsonb_set(net, '{hubs}', $2) WHERE id = $1", &[&w.org, &list]).await.unwrap();
+            crate::net::kick(e);
+        }
+    };
+    hubs(json!([])).await;
+    until(s, "the hub is gone", || async { !crate::net::feeds::is_connected(&w.e, w.org, "h1") }).await;
+    let (st, away) = s.hub.call(&s.bob.auth, "POST", "/api/feeds/send", Some(json!({ "feed_id": SLUG, "op": "bob-18a", "body": "While you were away" }))).await;
+    assert_eq!(st, 200, "{away}");
+    let mut again = net["hubs"].clone();
+    again[0]["id"] = json!("h9");
+    hubs(again).await;
+    until(s, "the hub is back under a new row", || async { crate::net::feeds::is_connected(&w.e, w.org, "h9") }).await;
+    let (_, row) = bob_says(s, "bob-18b", "And after", None).await;
+    assert!(wakes(w, row, front).await.is_some(), "the holder goes on receiving");
+    let missed = stored(w, &s.hub, away["post_id"].as_str().unwrap()).await;
+    assert!(wakes(w, missed, front).await.is_some(), "and what came while the hub was away");
+    let after = choices().await;
+    assert_eq!((after[0].0.as_str(), after[0].1, after[0].2, after[0].3), ("h9", before[0].1, before[0].2, before[0].3), "with its own choices");
+    assert_eq!(hub_subscribers(&s.hub, &s.bob, &s.us).await.0, 1);
+}
+
 /// The lead's scenario (m379c7ca85781, m5dc0d57601e8, m8d323ee9e610; the flags' steps 10 to 13, m559c66c4033a),
 /// each step in a frame of its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1275,6 +1310,8 @@ async fn the_engine_meets_the_real_hub() {
     boxed(|| step16(&s, &reader, &second)).await;
     let s = boxed(|| step17(s, reader)).await;
     println!("== steps 14 to 17 passed");
+    boxed(|| step18(&s)).await;
+    println!("== step 18 passed");
     let Scene { hub, w, .. } = s;
     w.e.shutdown.cancel();
     tokio::time::sleep(Duration::from_millis(500)).await;
