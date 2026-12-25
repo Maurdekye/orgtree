@@ -34,7 +34,7 @@ Changing an org's allowed accounts is a separate next-turn eligibility gate: a d
 
 ## Act through the specific tool
 
-Use [usage](../tool-usage/SKILL.md) for authorized cached evidence or a bounded refresh, [continue-on](../tool-continue-on/SKILL.md) (or an authorized frozen-seat account switch through Agent settings or `orgtree_retool`, which uses the same continuation path) for an authorized explicit move, and [account-mark](../tool-account-mark/SKILL.md) for the recorded restriction. Read their parameters and consequences before mutating anything.
+Use [usage](../tool-usage/SKILL.md) for authorized cached evidence or a bounded refresh, [continue-on](../tool-continue-on/SKILL.md) (or an authorized frozen-seat account switch through Agent settings or `orgtree_retool`, which uses the same continuation path) for an authorized explicit move, and [account-mark](../tool-account-mark/SKILL.md) for the recorded restriction. Read their parameters and consequences before mutating anything. All of them act on agents below you; a top-level agent that may move itself to another account uses [change your own settings](../../team/change-your-own-settings/SKILL.md).
 
 ## See also
 

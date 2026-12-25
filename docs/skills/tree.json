@@ -119,6 +119,7 @@
     "credits",
     "charters",
     "scope-and-permissions",
+    "change-your-own-settings",
     "projects",
     "tool-org-logo",
     "peer-mail",
@@ -805,6 +806,35 @@
     "visibility"
    ],
    "writer": "org-sol",
+   "status": "fixed"
+  },
+  {
+   "path": "orgtree-working/team/change-your-own-settings",
+   "name": "orgtree-change-your-own-settings",
+   "level": 3,
+   "kind": "concept",
+   "registered": false,
+   "covers": [],
+   "purpose": "As a top-level agent, change your own account, effort or model through a temporary superior.",
+   "must_cover": [
+    "the steps and the order that never loses the change",
+    "credits",
+    "what it can and can't change",
+    "the user and the org mailbox meanwhile",
+    "what to do when it stops halfway"
+   ],
+   "sources": [
+    "engine/rs/orgtree-engine/src/domain/ops.rs self_subjugate, retool, apply_pending",
+    "tools/rig/proofs/self-change.mjs"
+   ],
+   "see_also": [
+    "tool-hire",
+    "team-shape",
+    "tool-self-subjugate",
+    "tool-retool",
+    "account-lanes"
+   ],
+   "writer": "desk-parity-opus",
    "status": "fixed"
   },
   {

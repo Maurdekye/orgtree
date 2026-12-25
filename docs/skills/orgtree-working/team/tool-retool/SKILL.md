@@ -6,7 +6,7 @@ Up: [orgtree-team](../SKILL.md)
 
 # orgtree_retool
 
-Requires `team`. Use for an authorized descendant's configuration; only supplied fields change. The exception on yourself permits exactly `node` plus `team_charter`: your superior controls your own charter and scope. A top-level agent cannot self-grant other capabilities either.
+Requires `team`. Use for an authorized descendant's configuration; only supplied fields change. The exception on yourself permits exactly `node` plus `team_charter`: your superior controls your own charter and scope. A top-level agent cannot self-grant other capabilities either; for a change of its own account, effort or model that the user allows, see [change your own settings](../change-your-own-settings/SKILL.md).
 
 The target is an agent, not a project container. Configure a project's Summary,
 peer-mail, queue, slots and listeners with `orgtree_project`; projects have no
