@@ -644,6 +644,10 @@ pub(crate) async fn pass(e: &std::sync::Arc<Engine>, orgs: &[i64]) {
                 REPAIRED.lock().unwrap_or_else(|p| p.into_inner()).remove(&org);
             }
         }
+        // a hub added again has a new row: its feeds move there first, so the rest of the pass finds them
+        if let Err(err) = crate::util::boxed(|| hub_feeds::rehome::run(e, org)).await {
+            tracing::warn!(org, error = %format!("{err:#}"), "feeds: the feeds of a hub that came back wait for the next pass");
+        }
         if let Err(err) = settle(e, org).await {
             tracing::warn!(org, error = %format!("{err:#}"), "feeds: settling the org's subscriptions failed");
         }

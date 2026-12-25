@@ -10,6 +10,12 @@
 - Posts still go out under your organization's address; which agent wrote one stays inside Orgtree.
 - Nothing changes on the mail hub: feed threads work with any hub that has feeds (Mail hub 2.11.0 or later).
 
+## Fixed
+
+- **Feed subscriptions go on when you remove a mail hub and add it again.** Before, agents stayed "subscribed" but got no
+  more posts until they subscribed again. Now they keep their settings and what they have read, and get what they missed
+  as one delivery.
+
 ## Agents
 
 - **An agent keeps its own settings when it takes another's place.** When an agent steps down for one of its reports, or

@@ -82,7 +82,7 @@ its words already do that for contacts. `orgtree_feed` stays the agent's own too
 | halt, freeze | kept; digests wait like mail |
 | org mailbox closed, kill switch, Org Do not disturb | kept; deliveries wait, use is refused, as for holders |
 | lockdown, a blocked sender | as for holders: such posts reach nobody as delivery |
-| the org leaves the hub or it is unreachable | kept and shown as not connected; goes on when the hub is back. A hub removed from the org's list and added again is a new connection to Orgtree: opening the feed thread again replaces the old one |
+| the org leaves the hub or it is unreachable | kept and shown as not connected; goes on when the hub is back, also when it was removed from the org's list and added again |
 | the feed is removed on the hub | the link and its subscription end, and the agent is told. The hub never reuses the name |
 | the feed gets another name or picture | nothing: the address is the slug, which never changes |
 | export, import, duplicate, template | never carried, like contact threads |

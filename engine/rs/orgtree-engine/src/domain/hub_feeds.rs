@@ -3060,6 +3060,7 @@ pub async fn desktop_rows_upto<C: tokio_postgres::GenericClient + Sync>(c: &C, o
 #[cfg(test)]
 mod tests;
 pub(crate) mod pages;
+pub(crate) mod rehome;
 
 #[cfg(test)]
 pub(crate) mod rights_tests;
