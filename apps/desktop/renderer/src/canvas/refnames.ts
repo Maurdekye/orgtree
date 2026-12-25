@@ -52,6 +52,8 @@ type Known = { row: unknown } | { absent: true }
 const KEEP = 512
 /** a failed read is not retried on every render */
 const RETRY_MS = 10_000
+/** about 25 minutes of failing: six growing waits and three more of the longest */
+const RETRY_ROUNDS = 9
 
 export const refKey = (kind: RefKind, id: string) => `${kind}:${id}`
 /** What a reader is asked for: the id, and for a mail also its box and node, since a message is read from one mailbox
@@ -193,11 +195,13 @@ class RefNames {
 
   /** ⚠ A FAILED READ IS ASKED AGAIN BY A TIMER, not by the next redraw: an open transcript may not be drawn again for a
    *  long time, and its link would keep showing its bare reference. One timer per org for all its failed names, twice as
-   *  long after each round that failed (at most 32 times RETRY_MS), and no redraw unless an answer arrives. */
+   *  long after each round that failed (at most 32 times RETRY_MS), and no redraw unless an answer arrives. It stops after
+   *  RETRY_ROUNDS; the next redraw of the link then asks again. */
   private retryLater(org: string): void {
     const state = this.retries.get(org) ?? { tries: 0 }
     this.retries.set(org, state)
     if (state.timer) return
+    if (state.tries >= RETRY_ROUNDS) { this.retries.delete(org); return }
     const timer = setTimeout(() => {
       state.timer = undefined
       const at = org + '\0'
