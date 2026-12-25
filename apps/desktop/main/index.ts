@@ -187,7 +187,8 @@ for (const sw of stallSwitches(process.env)) { const eq = sw.indexOf('='); app.c
 for (const sw of prioritySwitches(process.platform)) app.commandLine.appendSwitch(sw)
 const windowPriority = new WindowPriority({ platform: process.platform,
   setPriority: (pid, level) => os.setPriority(pid, level === 'normal' ? os.constants.priority.PRIORITY_NORMAL : os.constants.priority.PRIORITY_BELOW_NORMAL) })
-ipcMain.on(PAGE_VISIBLE_CHANNEL, (event, visible) => windowPriority.pageVisible(event.sender.id, visible))
+// (no sender frame: the document that sent it is gone, and so is what it knew)
+ipcMain.on(PAGE_VISIBLE_CHANNEL, (event, visible) => { if (event.senderFrame) windowPriority.pageVisible(event.sender.id, visible) })
 const stallTracker = new IpcTracker(Date.now)
 let stallSync: ((channel: string, ms: number) => void) | undefined
 let stallWindowOf: ((event: unknown) => string) | undefined
