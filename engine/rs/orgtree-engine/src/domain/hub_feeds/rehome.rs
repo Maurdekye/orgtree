@@ -64,8 +64,8 @@ pub(crate) async fn run(e: &Arc<Engine>, org: i64) -> Result<()> {
 /// already used under the new row, the old row is taken into that one instead.
 ///
 /// The locks: the org row, which keeps every digest pass out; the subscriptions; the org's subscriptions, which keep
-/// every page out; then the digests BEFORE the feeds' rows and the read marks, because a digest that reaches a turn
-/// holds its mail and then marks its posts read, which needs both.
+/// every page out; the feeds' rows; the read marks; deliveries; and the digests last. `forget` takes deliveries and
+/// then digests too, and its second run (`sweep`) holds no org row that would keep it out.
 #[logged]
 async fn move_feed(e: &Arc<Engine>, org: i64, old: i64, hub: &str) -> Result<()> {
     let mut c = e.db.get().await?;
@@ -79,15 +79,6 @@ async fn move_feed(e: &Arc<Engine>, org: i64, old: i64, hub: &str) -> Result<()>
     let both: Vec<i64> = [Some(old), new].into_iter().flatten().collect();
     tx.execute("SELECT 1 FROM ot.hub_feed_agent_subs WHERE feed_id = ANY($1) AND ended_at IS NULL ORDER BY id FOR UPDATE", &[&both]).await?;
     tx.execute("SELECT 1 FROM ot.hub_feed_org_subs WHERE feed_id = ANY($1) ORDER BY feed_id FOR UPDATE", &[&both]).await?;
-    // the org's own posts, and the digests still waiting, name the hub row beside the feed's
-    tx.execute(
-        "UPDATE ot.mail SET extra = jsonb_set(extra, '{feed_digest,hub}', to_jsonb($3::text))
-          WHERE id IN (SELECT id FROM ot.mail WHERE org_id = $1 AND kind = 'feed' AND state = 'pending'
-                          AND extra->'feed_digest'->>'hub' = $2 AND extra->'feed_digest'->>'slug' = $4 ORDER BY id FOR UPDATE)",
-        &[&org, &from, &hub, &slug],
-    )
-    .await?;
-    tx.execute("UPDATE ot.hub_feed_sent SET hub = $3 WHERE org_id = $1 AND hub = $2 AND slug = $4", &[&org, &from, &hub, &slug]).await?;
     // not FOR UPDATE: a reader's mark takes the feed's row for its foreign key while it holds the marks' lock
     tx.execute("SELECT 1 FROM ot.hub_feeds WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE", &[&both]).await?;
     match new {
@@ -98,6 +89,15 @@ async fn move_feed(e: &Arc<Engine>, org: i64, old: i64, hub: &str) -> Result<()>
         }
         Some(new) => merge(&tx, org, old, new).await?,
     }
+    // the org's own posts, and the digests still waiting, name the hub row beside the feed's
+    tx.execute(
+        "UPDATE ot.mail SET extra = jsonb_set(extra, '{feed_digest,hub}', to_jsonb($3::text))
+          WHERE id IN (SELECT id FROM ot.mail WHERE org_id = $1 AND kind = 'feed' AND state = 'pending'
+                          AND extra->'feed_digest'->>'hub' = $2 AND extra->'feed_digest'->>'slug' = $4 ORDER BY id FOR UPDATE)",
+        &[&org, &from, &hub, &slug],
+    )
+    .await?;
+    tx.execute("UPDATE ot.hub_feed_sent SET hub = $3 WHERE org_id = $1 AND hub = $2 AND slug = $4", &[&org, &from, &hub, &slug]).await?;
     tx.commit().await?;
     Ok(())
 }

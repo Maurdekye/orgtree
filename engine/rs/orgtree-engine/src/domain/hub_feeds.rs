@@ -1083,8 +1083,9 @@ pub(crate) async fn agent_page(e: &Arc<Engine>, org: i64, agent_id: i64, o: &Ope
         let mut c = e.db.get().await?;
         let tx = c.transaction().await?;
         let seqs: Vec<i64> = sel.posts.iter().map(|p| p.seq as i64).collect();
-        mark_seqs(&tx, o.feed, agent_id, &seqs).await?;
+        // the feed's row before the marks' lock, as `send` and `rehome` take them
         tx.execute("UPDATE ot.hub_feeds SET inspected_at = now() WHERE id = $1", &[&o.feed]).await?;
+        mark_seqs(&tx, o.feed, agent_id, &seqs).await?;
         tx.commit().await?;
     }
     changed(e, org);
