@@ -949,6 +949,8 @@ mod rights_first_tests;
 #[cfg(test)]
 mod feed_thread_tests;
 #[cfg(test)]
+mod stack_tests;
+#[cfg(test)]
 mod unsubscribe_why_tests;
 
 #[cfg(test)]
