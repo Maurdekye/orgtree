@@ -27,6 +27,19 @@ Before you start, tell the user what you are doing: until you are back on top yo
 > [!WARNING]
 > The superior must not step back while the change is still queued. A queued change is made in its name when your turn ends. By then it is no longer your superior, so the change is dropped.
 
+## For another model
+
+The superior calls [orgtree_switch_model](../tool-switch-model/SKILL.md) instead. Two things differ:
+
+- **A dearer model:** the superior pays the difference in seat price, and your own free credits don't count for it. Set `grant` in the hire to at least that difference. Without it the change is refused, sometimes only when it is asked for again after your turn.
+- **Another account as well:** leave the account out here and change it afterwards, with `orgtree_retool` as above. A repeated call would refuse the account or lose it.
+
+```json
+{"name":"model-helper","tier":"haiku","grant":2,"index":0,"hire_type":"superior","account":"primary","charter":"Temporary superior. Do only what your first message says.","kickoff":"1. Call orgtree_switch_model {\"node\":\"lead\",\"tier\":\"opus\"}. 2. While the answer has \"queued\": true, @lead's turn is still running: wait a few seconds and call orgtree_switch_model {\"node\":\"lead\",\"tier\":\"opus\"} again. 3. When an answer comes without it (\"unchanged\": true is fine), call orgtree_self_subjugate {\"target\":\"lead\"}. 4. Mail @lead: done, retire me. If a call is refused, mail @lead the exact text and stop."}
+```
+
+This assumes `opus` costs at most 2 credits more than your model; [list tiers](../tool-list-tiers/SKILL.md) has the prices.
+
 ## Credits
 
 Your own free credits pay the superior's seat. If the hire is refused with "insufficient credits", take a cheaper tier, [retire](../tool-retire/SKILL.md) finished reports, or take unused credits back with [reallocate](../tool-reallocate/SKILL.md). You get the credits back when you retire it. See [credits](../credits/SKILL.md).
@@ -36,7 +49,7 @@ Your own free credits pay the superior's seat. If the hire is refused with "insu
 - **It can change** what a superior can: account and account fallback, effort, fast mode, model version and charter with `orgtree_retool`, and the model with [orgtree_switch_model](../tool-switch-model/SKILL.md). These stay when you are back on top (since 4.18.0; earlier versions gave you the superior's effort, model version and similar settings when it stepped back).
 - **It can't give you more rights.** It inherits your folders, tools, visibility and permission mode, and nobody grants more than they hold. It has no credits to add either. Ask the user with [request scope](../../user/tool-request-scope/SKILL.md) or [request credits](../../user/tool-request-credits/SKILL.md).
 - **Accounts keep their rules.** The organization must allow the account, and it must be signed in and able to run your model. See [account lanes](../../accounts/account-lanes/SKILL.md).
-- **It costs cache.** A new account starts a new prompt cache, so your next turn reads the whole conversation at full price. See [cache continuity](../../accounts/cache-continuity/SKILL.md).
+- **It costs cache.** A new account starts a new prompt cache, so your next turn reads the whole conversation at full price. A model of another provider starts a fresh session: you go on with a summary instead of the whole conversation. See [cache continuity](../../accounts/cache-continuity/SKILL.md).
 
 ## While you are below it
 
@@ -48,6 +61,7 @@ Your own free credits pay the superior's seat. If the hire is refused with "insu
 
 - **Its account is at a limit:** it goes on when the limit resets, if the organization resumes frozen agents automatically.
 - **A call was refused, or it forgot a step:** mail it what to do. It is your superior, so you can always write to it.
+- **The change isn't possible:** tell it to call `orgtree_self_subjugate` with your name as `target`. Then retire it.
 - **It doesn't start, or can't go on:** only the user can undo it. They move you to the top level first and then retire the superior. The order matters: retiring a superior also retires everyone below it, including you.
 
 ## See also

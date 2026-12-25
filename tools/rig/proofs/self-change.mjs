@@ -6,6 +6,7 @@
 //      outside mail, her superior); what the superior can't give her; what comes back when she is on top again
 //   3  while her turn runs the change waits for its end. Put back on top before that, the change is dropped; the
 //      superior that waits until the change has applied steps back safely
+//      A dearer model needs credits from the superior; the account is changed after it
 //   4  it stops halfway: the superior is at its limit. She can't undo it; the user moves her up and retires it
 //   5  the user and the org mailbox: an audience of her own holds while she is below; without a mailbox holder, outside
 //      mail that comes in meanwhile makes the temporary superior the holder
@@ -51,7 +52,7 @@ export default async function (rig) {
   })
   await rig.waitFor(() => rig.sql('SELECT 1 FROM ot.turns WHERE ended_at IS NULL').length === 0, { timeout: SEED_SETTLE_TIMEOUT, what: 'seed turns' })
   const ORG = `(SELECT id FROM ot.orgs WHERE slug='${rig.org}' AND state='active')`
-  const seat = name => rig.one(`SELECT a.id, a.state, a.account, a.pending_account, a.frozen, a.charter, a.team_charter, a.seat::float8 AS seat, a.grant_credits::float8 AS grant, a.scope,
+  const seat = name => rig.one(`SELECT a.id, a.state, a.tier, a.account, a.pending_account, a.frozen, a.charter, a.team_charter, a.seat::float8 AS seat, a.grant_credits::float8 AS grant, a.scope,
     (SELECT s.name FROM ot.agents s WHERE s.id = a.parent_id) AS above FROM ot.agents a WHERE a.org_id = ${ORG} AND a.name = '${name}' ORDER BY a.id DESC LIMIT 1`)
   const wait = async (what, fn, timeout = 60000) => { try { return await rig.waitFor(fn, { what, timeout }) } catch (e) { p.note(e.message); return null } }
   const hire = (name, grant, extra = {}) => rig.op({ op: 'hire', name, tier: 'sonnet', grant, charter: 'Synthetic fixture only', account: 'primary', ...extra })
@@ -133,6 +134,33 @@ export default async function (rig) {
   p.note(JSON.stringify({ inspect: (before.match(/[^\n]*account[^\n]*/g) ?? []).slice(0, 8), done }))
   const b3 = await rig.tool('patient', 'orgtree_self_subjugate', { target: 'lea' })
   p.check('3: asking again until it no longer waits, then stepping back, keeps the change', h3.ok && q3.ok && !!done && b3.ok && seat('lea').account === null && seat('lea').above === null, { account: seat('lea').account })
+
+  const seats = Object.fromEntries(rig.sql(`SELECT DISTINCT tier, seat::float8 AS seat FROM ot.agents WHERE org_id = ${ORG} AND kind = 'agent'`).map(t => [t.tier, t.seat]))
+  const more = seats.opus - seats.sonnet
+  await rig.op({ op: 'reallocate', node: 'lea', delta: 4 })
+  const purse = seat('lea')
+  await busy()
+  const until = (who, tool, args) => wait(`${tool} by ${who} to have applied`, async () => { const r = await rig.tool(who, `orgtree_${tool}`, args); return !/"queued": true/.test(r.text ?? '') ? r : null }, 30000)
+  const dearer = { node: 'lea', tier: 'opus' }
+  const poor = await rig.tool('lea', 'orgtree_hire', superior('poor'))
+  const asked = await rig.tool('poor', 'orgtree_switch_model', dearer)
+  const no = await until('poor', 'switch_model', dearer)
+  const out = await rig.tool('poor', 'orgtree_self_subjugate', { target: 'lea' })
+  p.check('3: a superior without credits: the dearer model is refused when asked for again after the turn; it steps back and nothing is lost', poor.ok && asked.ok && no && !no.ok && /credit/.test(no.text)
+    && out.ok && seat('lea').tier === 'sonnet' && seat('lea').above === null && near(seat('lea').grant, purse.grant), { no: no && short(no), more })
+  await rig.tool('lea', 'orgtree_retire', { node: 'poor' })
+  await busy()
+  const rich = await rig.tool('lea', 'orgtree_hire', superior('rich', { grant: more }))
+  const sw = await rig.tool('rich', 'orgtree_switch_model', dearer)
+  const model = await until('rich', 'switch_model', dearer)
+  const named = await rig.tool('rich', 'orgtree_switch_model', { ...dearer, account: B })
+  const acct = await until('rich', 'retool', { node: 'lea', account: B })
+  const b4 = await rig.tool('rich', 'orgtree_self_subjugate', { target: 'lea' })
+  p.check('3: with the difference in its grant: the switch waits for the turn, then applies; then the account; both stay', rich.ok && /"queued": true/.test(sw.text) && model?.ok && acct?.ok && b4.ok
+    && seat('lea').tier === 'opus' && seat('lea').account === B && seat('lea').above === null, { model: model?.text, account: seat('lea').account })
+  p.check('3: once the model is changed, the same call with an account is refused', !named.ok && /orgtree_retool/.test(named.text), short(named))
+  await rig.tool('lea', 'orgtree_retire', { node: 'rich' })
+  p.check('3: afterwards she has paid just the difference', near(seat('lea').grant, purse.grant - more), { before: purse.grant, after: seat('lea').grant, more })
 
   // ---------------------------------------------------------------- 4: it stops halfway
   await hire('mia', 4)
