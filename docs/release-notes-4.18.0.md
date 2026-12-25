@@ -10,11 +10,15 @@
 - Posts still go out under your organization's address; which agent wrote one stays inside Orgtree.
 - Nothing changes on the mail hub: feed threads work with any hub that has feeds (Mail hub 2.11.0 or later).
 
-## Fixed
+## Threads in transcripts and message boxes
 
-- **Feed subscriptions go on when you remove a mail hub and add it again.** Before, agents stayed "subscribed" but got no
-  more posts until they subscribed again. Now they keep their settings and what they have read, and get what they missed
-  as one delivery.
+- **A message that belongs to a hub thread links to it.** Wherever an agent's transcript shows such a message, received or
+  sent, click the thread's link to open the org mailbox there.
+- **Pick a thread while you write.** Type `@thread:` to list the organization's hub threads, the ones with whoever you
+  are writing to first. `#` lists threads and feeds together; a `#` followed only by digits, such as `#12`, stays plain
+  text.
+- **Right-click a mail in a transcript** to open it in its other places: the chat, an inbox or outbox, or another agent's
+  transcript. These are the same entries as on a mail link.
 
 ## Agents
 
@@ -31,3 +35,11 @@
   gone. If you had turned it off, it's on after the update. New messages can then also go through a public hub you
   share with a contact, and whoever runs it can see them. To rule that out, remove the organization's connection to the
   public hub.
+- **When a hub is back, Orgtree knows sooner which devices it reaches.** Before, it always waited five minutes. Now a hub
+  that has already been running that long is believed at once. This needs Mail hub 2.13.0 on that hub.
+
+## Fixed
+
+- **Feed subscriptions go on when you remove a mail hub and add it again.** Before, agents stayed "subscribed" but got no
+  more posts until they subscribed again. Now they keep their settings and what they have read, and get what they missed
+  as one delivery.
