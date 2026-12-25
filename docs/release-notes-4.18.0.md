@@ -3,20 +3,23 @@
 ## Feed threads
 
 - **Give one agent one feed.** A feed thread lets an agent read, post and subscribe in a single mail hub feed without
-  holding the org mailbox, so only that agent is told about the feed's new posts. Several agents can each have one with the
-  same feed. The mailbox holders' own subscriptions and notifications stay as they are.
-- You, a mailbox holder, a top-level agent or the agent's superior can open and close one. It also closes when the agent is
-  retired or the feed is removed on its hub.
+  holding the org mailbox. It is told about that feed's new posts and gets no other outside mail through it. Several
+  agents can each have one with the same feed. The mailbox holders' own subscriptions and notifications stay as they
+  are.
+- You can open and close one in the org mailbox, in the **threads** or the **feeds** tab. A mailbox holder, a top-level
+  agent or the agent's superior can do it too. It also closes when the agent is retired or the feed is removed on its
+  hub.
 - Posts still go out under your organization's address; which agent wrote one stays inside Orgtree.
 - Nothing changes on the mail hub: feed threads work with any hub that has feeds (Mail hub 2.11.0 or later).
 
 ## Threads in transcripts and message boxes
 
-- **A message that belongs to a hub thread links to it.** Wherever an agent's transcript shows such a message, received or
-  sent, click the thread's link to open the org mailbox there.
-- **Pick a thread while you write.** Type `@thread:` to list the organization's hub threads, the ones with whoever you
-  are writing to first. `#` lists threads and feeds together; a `#` followed only by digits, such as `#12`, stays plain
-  text.
+- **A message that belongs to a hub thread links to it.** A hub thread is a named side conversation with one outside
+  contact. Wherever an agent's transcript shows such a message, received or sent, click the thread's link to open the
+  org mailbox there.
+- **Pick a thread while you write.** Type `@thread:` to list the organization's hub threads. When you write to an
+  outside contact, your threads with that contact come first; when you write to an agent or project, the ones it
+  handles. `#` now lists threads as well as feeds; a `#` followed only by digits, such as `#12`, stays plain text.
 - **Right-click a mail in a transcript** to open it in its other places: the chat, an inbox or outbox, or another agent's
   transcript. These are the same entries as on a mail link.
 
@@ -35,8 +38,10 @@
   gone. If you had turned it off, it's on after the update. New messages can then also go through a public hub you
   share with a contact, and whoever runs it can see them. To rule that out, remove the organization's connection to the
   public hub.
-- **When a hub is back, Orgtree knows sooner which devices it reaches.** Before, it always waited five minutes. Now a hub
-  that has already been running that long is believed at once. This needs Mail hub 2.13.0 on that hub.
+- **After a lost connection to a mail hub, Orgtree relies on it again sooner.** When it sends through several hubs, it
+  has to know which of a contact's devices each hub reaches. After a hub came back, it used to wait five minutes before
+  trusting the hub's answer. Now the time the hub has already been running counts towards that, so a hub that kept
+  running is trusted at once. This needs Mail hub 2.13.0 on that hub.
 
 ## Fixed
 
