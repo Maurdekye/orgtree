@@ -68,6 +68,7 @@ class RefNames {
   private asking = new Map<string, Set<string>>()
   private failed = new Map<string, number>()
   private reading = new Set<string>()
+  private retries = new Map<string, { tries: number; timer?: ReturnType<typeof setTimeout> }>()
   private subs = new Set<() => void>()
   private version = 0
   subscribe = (fn: () => void) => { this.subs.add(fn); return () => { this.subs.delete(fn) } }
@@ -173,9 +174,11 @@ class RefNames {
               this.keep(org, key, next)
               this.failed.delete(org + '\0' + key)
             }
+            if (!this.retries.get(org)?.timer) this.retries.delete(org)
             if (moved) this.touch()
           } catch {
             for (const key of part) this.failed.set(org + '\0' + key, Date.now())
+            this.retryLater(org)
           } finally {
             for (const key of part) asking.delete(key)
           }
@@ -184,6 +187,24 @@ class RefNames {
       this.reading.delete(org)
       if (this.queued.get(org)?.size) this.flush(org)
     })()
+  }
+
+  /** ⚠ A FAILED READ IS ASKED AGAIN BY A TIMER, not by the next redraw: an open transcript may not be drawn again for a
+   *  long time, and its link would keep showing its bare reference. One timer per org for all its failed names, twice as
+   *  long after each round that failed (at most 32 times RETRY_MS), and no redraw unless an answer arrives. */
+  private retryLater(org: string): void {
+    const state = this.retries.get(org) ?? { tries: 0 }
+    this.retries.set(org, state)
+    if (state.timer) return
+    const timer = setTimeout(() => {
+      state.timer = undefined
+      const at = org + '\0'
+      const keys = [...this.failed.keys()].filter(key => key.startsWith(at)).map(key => key.slice(at.length))
+      if (keys.length) this.ask(org, keys)
+      else this.retries.delete(org)
+    }, RETRY_MS * 2 ** Math.min(state.tries++, 5))
+    ;(timer as { unref?: () => void }).unref?.()
+    state.timer = timer
   }
 
   /** does `next` show anything the kept answer did not? */
