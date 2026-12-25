@@ -37,6 +37,10 @@ if (process.isMainFrame && expectedOrigin && location.origin === expectedOrigin 
       port.start()
     })
   }
+  // whether another window covers this one is known only here (main/window-priority.ts)
+  const pageVisible = () => { try { ipcRenderer.send('desktop:page-visible', document.visibilityState === 'visible') } catch { /* priority only */ } }
+  document.addEventListener('visibilitychange', pageVisible)
+  pageVisible()
   let windowIdentity: OrgWindowIdentity | null = null
   let documentToken = ''
   try {

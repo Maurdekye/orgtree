@@ -111,6 +111,7 @@ import { attachWindowLoadRecovery, type WindowLoadRecovery, type WindowLoadStage
 import { automaticEngineRecoveryAllowed, STOP_ENGINE_CONFIRM, stoppedPageHtml, trayStopEngineState } from './engine-stop'
 import type { ProcessFailureStage } from './process-failure'
 import { installMacWindowIconShim } from './macos'
+import { PAGE_VISIBLE_CHANNEL, prioritySwitches, WindowPriority } from './window-priority'
 
 // Who this process is — installed release, installed DEV-channel build (see
 // docs/dev-builds.md), or unpackaged development — is decided in one place
@@ -182,6 +183,11 @@ const crashReporterStarted = (() => {
 // handler is registered, so it is here; the log, probes and per-window ping are wired where the windows are (see stallLog).
 const stallOn = stallWatchEnabled(process.env)
 for (const sw of stallSwitches(process.env)) { const eq = sw.indexOf('='); app.commandLine.appendSwitch(sw.slice(0, eq), sw.slice(eq + 1)) }
+// a window nobody sees runs just below normal instead of at the lowest priority (window-priority.ts; Windows only)
+for (const sw of prioritySwitches(process.platform)) app.commandLine.appendSwitch(sw)
+const windowPriority = new WindowPriority({ platform: process.platform,
+  setPriority: (pid, level) => os.setPriority(pid, level === 'normal' ? os.constants.priority.PRIORITY_NORMAL : os.constants.priority.PRIORITY_BELOW_NORMAL) })
+ipcMain.on(PAGE_VISIBLE_CHANNEL, (event, visible) => windowPriority.pageVisible(event.sender.id, visible))
 const stallTracker = new IpcTracker(Date.now)
 let stallSync: ((channel: string, ms: number) => void) | undefined
 let stallWindowOf: ((event: unknown) => string) | undefined
@@ -3685,8 +3691,10 @@ else {
             }
           })
           record.popouts.track(name, child)
+          windowPriority.track(child)
           setPanelsAwake(child, record.runningPanels > 0)
         })
+        windowPriority.track(window)
         window.webContents.on('did-create-window', child => {
           child.setIcon(runtimeIcon())
           taskbarAttention.applyBadge(child)
