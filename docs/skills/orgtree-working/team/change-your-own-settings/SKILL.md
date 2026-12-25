@@ -32,7 +32,7 @@ Before you start, tell the user what you are doing: until you are back on top yo
 The superior calls [orgtree_switch_model](../tool-switch-model/SKILL.md) instead. Two things differ:
 
 - **A dearer model:** the superior pays the difference in seat price, and your own free credits don't count for it. Set `grant` in the hire to at least that difference. Without it the change is refused, sometimes only when it is asked for again after your turn.
-- **Another account as well:** leave the account out here and change it afterwards, with `orgtree_retool` as above. A repeated call would refuse the account or lose it.
+- **Another account as well:** leave the account out here and change it afterwards, with `orgtree_retool` as above. A repeated call would refuse the account or lose it. Only when the model is another provider's and that provider's own login can't be used here, name the account in every call. The refusal "to change just the account within a tier" then means that the change has applied.
 
 ```json
 {"name":"model-helper","tier":"haiku","grant":2,"index":0,"hire_type":"superior","account":"primary","charter":"Temporary superior. Do only what your first message says.","kickoff":"1. Call orgtree_switch_model {\"node\":\"lead\",\"tier\":\"opus\"}. 2. While the answer has \"queued\": true, @lead's turn is still running: wait a few seconds and call orgtree_switch_model {\"node\":\"lead\",\"tier\":\"opus\"} again. 3. When an answer comes without it (\"unchanged\": true is fine), call orgtree_self_subjugate {\"target\":\"lead\"}. 4. Mail @lead: done, retire me. If a call is refused, mail @lead the exact text and stop."}
