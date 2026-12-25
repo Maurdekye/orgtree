@@ -18,6 +18,7 @@ import { OrgFeedsTab } from '../src/canvas/feedstab'
 import { OrgThreadsTab } from '../src/canvas/hubthreadsui'
 import { feedMenuEntries, feedRefAnswer, resetHubFeeds, setHubFeeds } from '../src/canvas/feedrefs'
 import { registerOrgInboxOpener } from '../src/canvas/agentmentions'
+import { tileThreadChoice } from '../src/canvas/hubthreads'
 import { parseRef } from '../src/canvas/workrefs'
 
 const HUB = '96f6f426-0b1c-4d2e-8f30-123456789abc'
@@ -139,6 +140,37 @@ test('§2 the Threads tab: one row per feed after the open threads, its agents a
     { path: THREADS_ROUTE, body: { action: 'close', feed: '@feed:96f6f426/shop-app', agent: 'kid' } },
   ])
   assert.deepEqual(toasts, ['nova has a thread with #shop-app', 'kid no longer has a thread with #shop-app'])
+})
+
+test('§6 a feed whose hub was removed: both tabs say so in words, never the hub\'s internal id', async (t) => {
+  engine(t)
+  const over = { feeds: [feed('notes', { hub: '8ce67633' })], feed_threads: [link('notes', 'scout', { hub: '8ce67633', connected: false })] }
+  const other = { ...HUBS[0], hub_id: '11111111-0b1c-4d2e-8f30-123456789abc' }
+  for (const [hubs, words] of [[[], 'on a removed hub'], [[other], 'on a removed hub'],
+    // the same hub under another row is not removed: its name
+    [[HUBS[0]], 'on Studio']] as const) {
+    for (const Tab of [OrgThreadsTab, OrgFeedsTab]) {
+      const { el } = await mount(t, (toast) => <Tab slug="acme" inbox={inbox(over) as never} net={{ ...NET, hubs } as never} nodes={NODES} toast={toast as never} />)
+      const row = el.querySelector<HTMLElement>('[role="listitem"][data-feed="notes"]')!
+      assert.equal(row.querySelector('.org-feeds-hub')?.textContent, words, Tab.name)
+      assert.doesNotMatch(row.textContent!, /8ce67633/)
+    }
+  }
+})
+
+test('§6 no mail hub left: the Threads tab says it was removed, not that it is too old for threads', async (t) => {
+  engine(t)
+  const note = async (hubs: unknown[], over: Record<string, unknown> = {}) => (await mount(t, (toast) =>
+    <OrgThreadsTab slug="acme" inbox={inbox(over) as never} net={{ ...NET, hubs } as never} nodes={NODES} toast={toast as never} />)).el
+  const gone = await note([])
+  assert.equal(gone.querySelector('.org-threads-note')?.textContent, 'The mail hub was removed from this organization. Threads need a mail hub.')
+  assert.doesNotMatch(gone.innerHTML, /2\.7\.0/, 'nor in a tooltip')
+  assert.equal((await note([], { feeds: [], feed_threads: [], threads: [] })).querySelector('.org-threads-note')?.textContent,
+    'This organization has no mail hub. Threads need one.', 'nothing says there ever was one')
+  assert.equal((await note([{ ...HUBS[0], enabled: false }])).querySelector('.org-threads-note')?.textContent,
+    'No mail hub of this organization is switched on. Threads need one.')
+  assert.match((await note([{ ...HUBS[0], features: [] }])).querySelector('.org-threads-note')!.textContent!, /Studio.*Mail hub 2\.7\.0 or later/, 'a hub that is too old still says so')
+  assert.deepEqual(tileThreadChoice(inbox() as never, [], 'agent'), { offer: true, disabled: 'The mail hub was removed from this organization. Threads need a mail hub.' })
 })
 
 test('§2 only feed threads: they are listed, not "No threads yet."', async (t) => {

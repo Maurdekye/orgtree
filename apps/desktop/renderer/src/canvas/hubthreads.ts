@@ -141,10 +141,21 @@ export function hubsWithoutThreads(hubs: readonly ThreadHub[]): string {
   return `Mail hub${names.length > 1 ? 's' : ''} ${names.join(' and ')} ${names.length > 1 ? 'have' : 'has'} no thread support: threads need Mail hub 2.7.0 or later.`
 }
 
+/** The org has no hub to ask at all: none is in its list, or none is switched on. null when one is, and when the hubs
+ *  are not told. A thread or a feed in the record of an org without hubs says that it had one. */
+export function noHubWhy(hubs: readonly Pick<NetHub, 'enabled'>[] | null | undefined,
+  inbox?: (ThreadInbox & { feeds?: readonly unknown[] | null }) | null): string | null {
+  if (!hubs || hubs.some((h) => h.enabled !== false)) return null
+  if (hubs.length) return 'No mail hub of this organization is switched on. Threads need one.'
+  return inbox?.threads?.length || inbox?.feed_threads?.length || inbox?.feeds?.length
+    ? 'The mail hub was removed from this organization. Threads need a mail hub.'
+    : 'This organization has no mail hub. Threads need one.'
+}
+
 /** Why NO thread can be made in this org at all (`hubThreadsSupport` says `hub`): its enabled hubs, named. */
-export function noThreadsHubWhy(hubs?: readonly ThreadHub[] | null): string {
+export function noThreadsHubWhy(hubs?: readonly ThreadHub[] | null, inbox?: ThreadInbox | null): string {
   const on = (hubs ?? []).filter((h) => h.enabled !== false)
-  return on.length ? hubsWithoutThreads(on) : NO_THREADS_HUB
+  return on.length ? hubsWithoutThreads(on) : noHubWhy(hubs, inbox) ?? NO_THREADS_HUB
 }
 
 export const NO_THREAD_PICTURES_HUB = 'This mail hub has no thread pictures yet.'
@@ -349,7 +360,7 @@ export function tileThreadChoice(inbox: ThreadInbox | null | undefined,
   if (kind === 'project') return { offer: false }
   const support = hubThreadsSupport(inbox, hubs)
   if (support === 'none') return { offer: false }
-  return support === 'hub' ? { offer: true, disabled: NO_THREADS_HUB } : { offer: true }
+  return support === 'hub' ? { offer: true, disabled: noHubWhy(hubs, inbox) ?? NO_THREADS_HUB } : { offer: true }
 }
 
 // ------------------------------------------------------------------ status (lifecycle + per-thread last seen)
@@ -449,13 +460,13 @@ export const THREAD_NOT_ON_HUB = 'The hub has not made this thread yet'
  *  can be bound. A weak link can always be added (its own row removes it). An open thread can be closed and a
  *  closed one reopened; both stay bound, since a closed thread keeps its links. Closing and reopening go to the
  *  hub, so they wait for a hub that has threads and for a thread the hub has made. */
-export function threadRowActions(t: Pick<HubThread, 'open' | 'known' | 'binder'>, support: ThreadSupport, multi = false): ThreadRowActions {
+export function threadRowActions(t: Pick<HubThread, 'open' | 'known' | 'binder'>, support: ThreadSupport, multi = false, hubWhy = NO_THREADS_HUB): ThreadRowActions {
   // `multi`: the org allows several holders, so a bound thread is offered ANOTHER binder (a grant adds), not a move
   const bound: ThreadRowAction[] = multi ? ['bind', 'unbind'] : ['move', 'unbind']
   const actions: ThreadRowAction[] = [...(t.binder ? bound : ['bind'] as const), 'weak', t.open ? 'close' : 'reopen']
   const disabled: Partial<Record<ThreadRowAction, string>> = {}
   const state: ThreadRowAction = t.open ? 'close' : 'reopen'
-  if (support !== 'ok') disabled[state] = NO_THREADS_HUB
+  if (support !== 'ok') disabled[state] = hubWhy
   else if (!t.known) disabled[state] = THREAD_NOT_ON_HUB
   return { actions, disabled }
 }

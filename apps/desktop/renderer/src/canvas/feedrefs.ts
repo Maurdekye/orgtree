@@ -324,6 +324,13 @@ export interface FeedRefAnswer {
 }
 
 const hubWord = (h: FeedHub): string => (h.name || '').trim() || h.address || h.id
+/** What a feed's hub is called: its name, else its address. The record keeps only an internal id of a hub that was
+ *  removed from the org, and that id is never shown. */
+export function feedHubWord(hubs: readonly FeedHub[] | null | undefined, f: { hub: string; hub_id?: string | null }): string {
+  const bare = bareHubId(f.hub_id)
+  const h = hubs?.find(x => x.id === f.hub) ?? (bare ? hubs?.find(x => bareHubId(x.hub_id) === bare) : undefined)
+  return (h?.name || '').trim() || h?.address || 'a removed hub'
+}
 /** A hub that says it has no feeds. Absent features are "not known", and conclude nothing. */
 const noFeeds = (h: FeedHub): boolean => Array.isArray(h.features) && !h.features.includes('feeds')
 

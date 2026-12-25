@@ -35,7 +35,7 @@ import { RefMark } from './refmarks'
 import { CloseIcon } from '../icons'
 import { BELL_OFF_PATH, BELL_PATH, FeedHex, feedInitials } from './feedmarks'
 import { feedSubscriptionWords } from './connectionlist'
-import { closeFeedThreadWords, feedRefAnswer, sameFeed, sendFeedThread } from './feedrefs'
+import { closeFeedThreadWords, feedHubWord, feedRefAnswer, sameFeed, sendFeedThread } from './feedrefs'
 import { RefMdBody } from './refmd'
 import { md } from './shared'
 import type { RefWorld, ResolvedRef } from './reflinks'
@@ -45,7 +45,6 @@ import { fmtShort } from '../timefmt'
 type FeedsInbox = { feeds?: HubFeed[]; may_subscribe?: string[]; feed_threads?: HubFeedThread[] } | null | undefined
 type FeedsNet = { hubs?: readonly NetHub[] } | null | undefined
 const feedKey = (f: { hub: string; slug: string }) => `${f.hub}/${f.slug}`
-const hubWord = (h: NetHub | undefined, id: string) => (h?.name || '').trim() || h?.address || id
 
 /** Send one subscription action for one agent; the engine's answer is the result (a toast, or its refusal). */
 function send(org: string, toast: ToastFn, body: Parameters<typeof orgFeedAction>[1], done: string): void {
@@ -70,7 +69,7 @@ export function feedModeWords(a: HubFeed['agents'][number], orgReferencesOnly: b
 export function noFeedsHubsWhy(hubs: readonly NetHub[] | null | undefined): string | null {
   const off = (hubs ?? []).filter(h => !h.hidden && Array.isArray(h.features) && !h.features.includes('feeds'))
   if (!off.length) return null
-  const names = off.map(h => hubWord(h, h.id))
+  const names = off.map(h => feedHubWord(off, { hub: h.id }))
   const list = names.length === 1 ? names[0]! : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
   return `${list} ${off.length === 1 ? 'does' : 'do'} not support feeds yet: feeds need Mail hub 2.11.0 or later.`
 }
@@ -101,7 +100,7 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
             <div className="org-feeds-head" aria-hidden="true"><span>feed</span><span>{threads ? 'agents' : 'subscribed'}</span><span /></div>
             {feeds.map(f => {
               const key = feedKey(f)
-              const hub = hubs.find(h => h.id === f.hub)
+              const hubName = feedHubWord(hubs, f)
               const name = (f.name ?? '').trim()
               const subscribed = new Set(f.agents.map(a => a.name))
               const bound = (threads ?? []).filter(t => sameFeed(t, f))
@@ -120,7 +119,7 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
                       <span className="org-feeds-name">{name || `#${f.slug}`}</span>
                     </button>
                     {name && <span className="org-feeds-slug dim">#{f.slug}</span>}
-                    <span className="org-feeds-hub dim">on {hubWord(hub, f.hub)}</span>
+                    <span className="org-feeds-hub dim">on {hubName}</span>
                   </span>
                   <span className="org-feeds-links">
                     {f.agents.map(a => {
@@ -185,7 +184,7 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
                     </label>
                   </span>
                 </div>,
-                shown === key ? <FeedView key={key + ':view'} org={slug} feed={f} hubName={hubWord(hub, f.hub)} tierOf={tierOf} onFocusAgent={onFocusAgent} /> : null,
+                shown === key ? <FeedView key={key + ':view'} org={slug} feed={f} hubName={hubName} tierOf={tierOf} onFocusAgent={onFocusAgent} /> : null,
               ]
             })}
           </div>

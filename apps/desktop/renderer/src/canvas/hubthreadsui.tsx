@@ -26,13 +26,13 @@ import { ModalOverPins } from './modalpin'
 import './orglogo.css'
 import { SquareCrop } from './SquareCrop'
 import { ORG_INBOX_NOT_HERE } from './threadrefs'
-import { closeFeedThreadWords, hubFeedsOf, hubFeedsVersion, sendFeedThread, subscribeHubFeeds } from './feedrefs'
+import { closeFeedThreadWords, feedHubWord, hubFeedsOf, hubFeedsVersion, sendFeedThread, subscribeHubFeeds } from './feedrefs'
 import { FeedLink } from './feeddesk'
 import { parseRef } from './workrefs'
 import {
   feedThreadRows, NO_THREADS_HUB, THREAD_FOLD, THREAD_FOLD_W, heldHubThreads, hubThreadHubsOf, hubThreadOf, hubThreadsOf, hubThreadsSupport,
   hubThreadsVersion, mergeThreads, parseThreadKey, presetLinksWords, subscribeHubThreads, threadAddress, threadChipClass,
-  newThreadOff, noThreadsHubWhy, threadBinders, threadChipId, threadChips, threadContacts, threadKey, threadNeedsSeenTick, threadNodeChoices, threadNodeWords, threadPeer, threadPictureWhyNot, threadRef,
+  newThreadOff, noHubWhy, noThreadsHubWhy, threadBinders, threadChipId, threadChips, threadContacts, threadKey, threadNeedsSeenTick, threadNodeChoices, threadNodeWords, threadPeer, threadPictureWhyNot, threadRef,
   presetBinderArg, threadRequestRow, threadRequestWords, threadRowActions, threadRows, threadNameNote, threadSlug, threadTitle, threadsSig, validThreadName,
 } from './hubthreads'
 import type { ThreadInbox, ThreadNode, ThreadRow } from './hubthreads'
@@ -464,11 +464,11 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
   const binders = threadNodeOptions(threadNodeChoices(nodes, 'binder'), nodes)
   const feedAgents = threadNodeChoices(nodes, 'weak')
   // no hub of the org has threads: said with the hubs named, on Create and on a preset's Use alike
-  const hubWhy = support === 'hub' ? noThreadsHubWhy(net?.hubs ?? null) : undefined
+  const hubWhy = support === 'hub' ? noThreadsHubWhy(net?.hubs ?? null, inbox) : undefined
   const requests = inbox?.thread_requests ?? [], presets = inbox?.thread_presets ?? []
   // one contact thread's row; `i` is its place among the open ones, or among the closed ones, which come last
   const contactRow = ({ key, thread: t, pending }: ThreadRow, i: number) => {
-    const { actions, disabled } = threadRowActions(t, support, multi)
+    const { actions, disabled } = threadRowActions(t, support, multi, noHubWhy(net?.hubs, inbox) ?? undefined)
     const picWhy = threadPictureWhyNot(t, net?.hubs ?? null)
     const binders = threadBinders(t)
     const base = { peer: t.peer, thread: t.name }
@@ -543,12 +543,11 @@ export function OrgThreadsTab({ slug, inbox, net, nodes, toast, onFocusAgent, ne
   // one feed's row: the feed where a contact thread has its name and contact, a badge per agent that has a thread with it
   const feedRow = ({ key, feed: f, threads }: ReturnType<typeof feedThreadRows>[number]) => {
     const choices = feedAgents.filter((n) => !threads.some((t) => t.agent === n.id))
-    const hub = net?.hubs?.find((h) => h.id === f.hub)
     return (
       <div key={'feed:' + key} role="listitem" className="org-threads-row" data-feed={f.slug} data-hub={f.hub}>
         <span className="org-threads-id">
           <FeedLink org={slug} feed={{ hub: f.hub, slug: f.slug, ref: f.feed }} />
-          <span className="org-feeds-hub dim">on {(hub?.name ?? '').trim() || hub?.address || f.hub}</span>
+          <span className="org-feeds-hub dim">on {feedHubWord(net?.hubs, f)}</span>
           {!f.connected && <span className="org-threads-state">not connected</span>}
         </span>
         <span className="org-threads-links">
