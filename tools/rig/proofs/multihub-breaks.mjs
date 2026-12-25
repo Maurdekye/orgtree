@@ -401,6 +401,12 @@ async function proof(rig, p, flags) {
     await orgHubs([A, orgB])
     await wait('the org to leave hub C', 60000, async () => !await seen(rig.org, C) || null)
     const settled = async () => { await orgOn(rig.org, [A, orgB]); await on(k, kimB); await sleep(15000) }
+    // one hub reaches rhea, so Kim has a device on A alone and one on B alone: only both hubs reach them all
+    const onA = open(kim, 'kim-a'), onlyB = open(kim, 'kim-b')
+    p.check('14: Kim has a device on hub A alone and one on hub B alone', await join(onA, A) && await join(onlyB, B))
+    // the app reads which devices are on a hub as it connects
+    k.stop(); k = open(kim, 'kim')
+    await on(k, A)
     await settled()
     let twice = false
     for (let i = 0; i < 24 && !twice; i++) { const b = `ready ${++n}`; await kims(to('rhea'), b); await sleep(5000); twice = (await through([A, B], kim, org, b)).length === 2 }
@@ -447,7 +453,7 @@ async function proof(rig, p, flags) {
     await sleep(30000)
     const last = await row(was)
     p.check('14: rhea has read it, and hub B is off: Kim is told "Already read", and it stays for both', /already read/i.test(said6) && last?.state === 'read' && mail(was).length === 1, { said: said6, kim: last, mail: mail(was) })
-    k2.stop()
+    k2.stop(); onA.stop(); onlyB.stop()
     await orgHubs([A, orgB, C])
     await orgOn(rig.org)
   }
