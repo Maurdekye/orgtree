@@ -16,8 +16,9 @@ export interface PickOption {
   label?: string
   /** a second, dimmer word on the row's right (a contact's name beside its address, "project") */
   hint?: string
-  /** how the row's mark is drawn: an agent's tier chip, a project's, a contact's picture; none for a plain entry */
-  kind?: 'agent' | 'project' | 'net' | 'plain'
+  /** how the row's mark is drawn: an agent's tier chip, a project's, a contact's picture, a feed's
+   *  hexagon; none for a plain entry */
+  kind?: 'agent' | 'project' | 'net' | 'feed' | 'plain'
   /** an agent's tier, for its chip */
   tier?: string | null
   /** when it was last active or used (ms): the more recent, the more relevant. Unknown: 0 */

@@ -28,7 +28,7 @@ import type {
   LangServer, LangServerDoc, LangServerProbe, LangServerRepriced,
   HarnessesDoc, McpServersPayload, NodeHarness, OpenRouterDoc, OpenRouterModelsPage, OpenRouterSort,
   OpRequest, OpResult, OrgListEntry, OrgMdPayload, AppInstructionsPayload,
-  OrgInboxEntry, OrgNetReveal, NetRecent, HubConnections, HubThread, ProvidersPayload, ReorderRequest,
+  OrgInboxEntry, OrgNetReveal, NetRecent, HubConnections, HubFeedThread, HubThread, ProvidersPayload, ReorderRequest,
   RuntimeSettingsPayload,
   ScopeRequest,
   SendMessageResult,
@@ -1850,6 +1850,19 @@ export interface OrgThreadAction {
 }
 export const orgThreadAction = (slug: string, body: OrgThreadAction): Promise<{ warnings?: string[]; [k: string]: unknown }> =>
   req(`/api/orgs/${slug}/org_inbox/threads`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+/** Open or close one agent's feed thread (docs/rust-engine/feed-threads.md sections 3 and 7): the threads route with a
+ *  feed in place of a contact and a name. Opening subscribes the agent, wakefully unless told otherwise; closing ends
+ *  that. `changed: false` says it was so already, with the reason in `note`. */
+export interface OrgFeedThreadAction {
+  action: 'create' | 'close'
+  feed: string
+  agent: string
+  wake?: boolean
+  wake_on_reference?: boolean
+  references_only?: boolean
+}
+export const orgFeedThreadAction = (slug: string, body: OrgFeedThreadAction): Promise<{ feed_thread: HubFeedThread | null; changed: boolean; note?: string }> =>
+  req(`/api/orgs/${encodeURIComponent(slug)}/org_inbox/threads`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
 /** Verified cached or hub-fetched picture of one hub thread (Orgtree 4.9.1+, Mail hub 2.8.0+ `thread_pictures`). */
 export const getThreadPicture = (slug: string, peer: string, thread: string): Promise<{ picture: OrgPicture | null }> =>
   req(`/api/orgs/${encodeURIComponent(slug)}/org_inbox/threads/picture?peer=${encodeURIComponent(peer)}&thread=${encodeURIComponent(thread)}`)

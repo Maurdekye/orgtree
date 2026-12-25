@@ -175,3 +175,5 @@ button.ref-chip.ref-chip.ref-feed.feed-chip:focus-visible::before { background: 
 .feed-digest-files { margin: 4px 0 0; padding: 0; list-style: none; font-size: 12px; }
 .feed-digest-reactions { margin-top: 4px; }
 .feed-digest-partial, .feed-digest-more { font-size: 12px; font-style: italic; }
+/* an agent that has a feed thread with the feed (feed-threads.md): the thread's mark on its badge */
+.org-feeds-agent > .ref-mark-thread { flex: none; font-size: 13px; color: var(--dim); }

@@ -24,23 +24,25 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { feedPostsPage, feedSubscribersPage, feedWholeBody, orgFeedAction, feedFileUrl } from '../api'
 import type { FeedSubscribersAnswer, FeedViewPost } from '../api'
-import type { HubFeed, NetHub, ToastFn } from '../types'
+import type { HubFeed, HubFeedThread, NetHub, ToastFn } from '../types'
 import { HubContactChip } from './agentmentions'
 import { AgentName } from './identity'
 import { PickField } from './pickfield'
 import { threadNodeOptions } from './hubthreadsui'
+import { threadNodeChoices } from './hubthreads'
 import type { ThreadNode } from './hubthreads'
+import { RefMark } from './refmarks'
 import { CloseIcon } from '../icons'
 import { BELL_OFF_PATH, BELL_PATH, FeedHex, feedInitials } from './feedmarks'
 import { feedSubscriptionWords } from './connectionlist'
-import { feedRefAnswer } from './feedrefs'
+import { closeFeedThreadWords, feedRefAnswer, sameFeed, sendFeedThread } from './feedrefs'
 import { RefMdBody } from './refmd'
 import { md } from './shared'
 import type { RefWorld, ResolvedRef } from './reflinks'
 import { openFeedRef } from './feedrefs'
 import { fmtShort } from '../timefmt'
 
-type FeedsInbox = { feeds?: HubFeed[]; may_subscribe?: string[] } | null | undefined
+type FeedsInbox = { feeds?: HubFeed[]; may_subscribe?: string[]; feed_threads?: HubFeedThread[] } | null | undefined
 type FeedsNet = { hubs?: readonly NetHub[] } | null | undefined
 const feedKey = (f: { hub: string; slug: string }) => `${f.hub}/${f.slug}`
 const hubWord = (h: NetHub | undefined, id: string) => (h?.name || '').trim() || h?.address || id
@@ -81,6 +83,9 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
 }) {
   const feeds = useMemo(() => (inbox?.feeds ?? []).filter(f => !f.gone), [inbox?.feeds])
   const may = inbox?.may_subscribe ?? []
+  // feed threads (docs/rust-engine/feed-threads.md): the mark on the badge of an agent that has one, a badge also for
+  // one that isn't subscribed now, and the picker that opens one. An engine without them sends no list: none of it.
+  const threads = inbox?.feed_threads
   const hubs = net?.hubs ?? []
   const tierOf = new Map(nodes.map(n => [n.id, n.tier ?? undefined] as const))
   const [shown, setShown] = useState<string | null>(open ? feedKey(open) : null)
@@ -93,13 +98,17 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
         ? <div className="dim org-feeds-empty">No feeds yet. A feed joins this list when an agent of this organization reads it, subscribes to it or posts to it, or when you set it to references only.</div>
         : (
           <div className="org-feeds-rows" role="list">
-            <div className="org-feeds-head" aria-hidden="true"><span>feed</span><span>subscribed</span><span /></div>
+            <div className="org-feeds-head" aria-hidden="true"><span>feed</span><span>{threads ? 'agents' : 'subscribed'}</span><span /></div>
             {feeds.map(f => {
               const key = feedKey(f)
               const hub = hubs.find(h => h.id === f.hub)
               const name = (f.name ?? '').trim()
               const subscribed = new Set(f.agents.map(a => a.name))
-              const choices = may.filter(a => !subscribed.has(a)).map(id => ({ id, project: false }))
+              const bound = (threads ?? []).filter(t => sameFeed(t, f))
+              const has = new Set(bound.map(t => t.agent))
+              const quiet = bound.filter(t => !subscribed.has(t.agent))
+              const choices = [...new Set([...may, ...has])].filter(a => !subscribed.has(a)).map(id => ({ id, project: false }))
+              const openable = threadNodeChoices(nodes, 'weak').filter(n => !has.has(n.id))
               const base = { hub: f.hub, feed: f.slug }
               return [
                 <div key={key} role="listitem" className={'org-feeds-row' + (shown === key ? ' on' : '')} data-feed={f.slug} data-hub={f.hub}>
@@ -114,13 +123,14 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
                     <span className="org-feeds-hub dim">on {hubWord(hub, f.hub)}</span>
                   </span>
                   <span className="org-feeds-links">
-                    {f.agents.length ? f.agents.map(a => {
+                    {f.agents.map(a => {
                       const mode = a.wake ? 'wakeful' : 'passive'
                       const words = feedModeWords(a, f.org_references_only)
                       const flip = `${a.name}: ${words}. Make it ${a.wake ? 'passive' : 'wakeful'}.`
-                      const off = `Unsubscribe ${a.name} from #${f.slug}`
+                      const thread = has.has(a.name)
+                      const off = thread ? closeFeedThreadWords({ agent: a.name, slug: f.slug }) : `Unsubscribe ${a.name} from #${f.slug}`
                       return (
-                        <span key={a.name} className="badge aud-badge free org-feeds-agent" data-agent={a.name} data-wake={mode} title={words}>
+                        <span key={a.name} className="badge aud-badge free org-feeds-agent" data-agent={a.name} data-wake={mode} title={thread ? `${words}\nHas a thread with this feed` : words}>
                           {/* the holder badge of the mailbox (HolderChips, the Threads tab's binders), with the wake
                               choice as its mark: the bell or the crossed bell, a button that changes it; the badge's
                               tooltip is the full mode, the bell's the mode and what pressing it does */}
@@ -129,19 +139,36 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
                               a.wake ? `${a.name} now gets #${f.slug} passively` : `${a.name} is now woken by #${f.slug}`)}>
                             <svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d={a.wake ? BELL_PATH : BELL_OFF_PATH} /></svg>
                           </button>
+                          {thread && <RefMark kind="thread" />}
                           <AgentName id={a.name} tier={tierOf.get(a.name)} onFocus={onFocusAgent} />
                           <button type="button" className="chip-x" title={off} aria-label={off}
-                            onClick={() => send(slug, toast, { action: 'unsubscribe', ...base, agent: a.name },
-                              `${a.name} is no longer subscribed to #${f.slug}`)}><CloseIcon fontSize="inherit" /></button>
+                            onClick={() => thread ? sendFeedThread(slug, toast, 'close', f.ref, a.name)
+                              : send(slug, toast, { action: 'unsubscribe', ...base, agent: a.name },
+                                `${a.name} is no longer subscribed to #${f.slug}`)}><CloseIcon fontSize="inherit" /></button>
                         </span>
                       )
-                    }) : <span className="org-feeds-nobody">{feedSubscriptionWords(f).replace(/^feed · /, '')}</span>}
+                    })}
+                    {quiet.map(t => (
+                      <span key={'thread:' + t.agent} className="badge aud-badge free org-feeds-agent" data-agent={t.agent} data-wake="none"
+                        title={'Has a thread with this feed; not subscribed'}>
+                        <RefMark kind="thread" />
+                        <AgentName id={t.agent} tier={tierOf.get(t.agent)} onFocus={onFocusAgent} />
+                        <button type="button" className="chip-x" title={closeFeedThreadWords(t)} aria-label={closeFeedThreadWords(t)}
+                          onClick={() => sendFeedThread(slug, toast, 'close', t.feed, t.agent)}><CloseIcon fontSize="inherit" /></button>
+                      </span>
+                    ))}
+                    {!f.agents.length && !quiet.length && <span className="org-feeds-nobody">{feedSubscriptionWords(f).replace(/^feed · /, '')}</span>}
                   </span>
                   <span className="org-feeds-actions">
                     <PickField label="Subscribe an agent…" disabled={!choices.length}
                       title={choices.length ? undefined : 'Every agent that may subscribe is subscribed'}
                       options={threadNodeOptions(choices, nodes)}
                       onPick={o => { if (o.id) send(slug, toast, { action: 'subscribe', ...base, agent: o.id, wake: true }, `${o.id} is subscribed to #${f.slug}, wakefully`) }} />
+                    {threads && <PickField label="Open a thread for…" disabled={!openable.length}
+                      title={openable.length ? 'Give one agent this feed: it reads, posts and subscribes here without holding the org mailbox'
+                        : 'Every agent has a thread with this feed'}
+                      options={threadNodeOptions(openable, nodes)}
+                      onPick={o => { if (o.id) sendFeedThread(slug, toast, 'create', f.ref, o.id) }} />}
                     {/* the org's references-only value for the feed (K55 org level 2), on every row, also a feed nobody
                         is subscribed to: the window's own tick box (the Threads tab's "Show closed threads"), checked
                         as the pushed record says, so a refused click changes nothing */}

@@ -351,6 +351,26 @@ export interface HubThreadPictureMeta {
 }
 /** A Mail hub feed the org uses (Orgtree 4.14.0; the engine's `org_inbox.feeds`, feeds C1 interfaces section 5.1):
  *  an agent is subscribed to it, an agent read it, or the org posted to it. */
+/** A feed thread: ONE agent bound to ONE feed; it reads, posts and subscribes there without holding the org mailbox. */
+export interface HubFeedThread {
+  /** the full mention, `@feed:<hub part>/<slug>` */
+  feed: string
+  hub: string
+  hub_id?: string | null
+  slug: string
+  name?: string | null
+  agent: string
+  opened_by?: string | null
+  opened_at?: string | null
+  /** the feed's hub is connected now */
+  connected: boolean
+  subscribed: boolean
+  /** the agent's own flags; null while it isn't subscribed */
+  wake: boolean | null
+  wake_on_reference: boolean | null
+  references_only: boolean | null
+  org_references_only?: boolean
+}
 export interface HubFeed {
   /** the `net` group's hub row id: the hub whose connection list the feed is a row of */
   hub: string
@@ -1343,6 +1363,9 @@ export interface TreePayload {
     /** Mail hub feeds (4.14.0): every feed the org uses, at most 500, newest activity first. Missing on older engines:
      *  no feed UI at all. The closed-off mailbox carries `[]`. */
     feeds?: HubFeed[]
+    /** feed threads (docs/rust-engine/feed-threads.md section 7): one entry per feed and agent. Missing on an engine
+     *  without them: no control that opens one. */
+    feed_threads?: HubFeedThread[]
     /** the live agents that may hold a feed subscription now (the holder rule; never a project) */
     may_subscribe?: string[]
     multi_holder_enabled: boolean

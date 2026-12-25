@@ -1296,7 +1296,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
   // header's chips, a thread link's hover and menu, a `@thread:` reference's verdict
   useEffect(() => { if (tree.slug === slug) setHubThreads(slug, tree.org_inbox, tree.net?.hubs ?? null) }, [slug, tree.slug, tree.org_inbox, tree.net?.hubs])
   // Mail hub feeds (4.14.0): what feed chips, the connection list and the Feeds tab judge against (feedrefs.ts)
-  useEffect(() => { if (tree.slug === slug) setHubFeeds(slug, { feeds: tree.org_inbox?.feeds, hubs: tree.net?.hubs }) }, [slug, tree.slug, tree.org_inbox?.feeds, tree.net?.hubs])
+  useEffect(() => { if (tree.slug === slug) setHubFeeds(slug, { feeds: tree.org_inbox?.feeds, hubs: tree.net?.hubs, threads: tree.org_inbox?.feed_threads }) }, [slug, tree.slug, tree.org_inbox?.feeds, tree.org_inbox?.feed_threads, tree.net?.hubs])
   // the org on screen, for App settings › Mail hub's feed rows (K27)
   useEffect(() => { setFeedsScreenOrg(slug); return () => setFeedsScreenOrg(null) }, [slug])
   usePersistedModalOpen('org-inbox', slug, oiOpen)

@@ -16,13 +16,15 @@
 //
 // ⚠ THE FEED SAYS WHETHER THERE ARE THREADS AT ALL. `org_inbox.threads` is an ARRAY on an engine that knows
 // threads and absent on an older one: without it the desktop offers no thread UI, as with `org_inbox.weak`.
-import type { HubThread, HubThreadPreset, HubThreadRequest, NetHub } from '../types'
+import type { HubFeedThread, HubThread, HubThreadPreset, HubThreadRequest, NetHub } from '../types'
 import type { TypedRef } from '../../../../../packages/contracts/reference-tokens'
 import type { InboxDragMode } from './shared'
 
 /** The org mailbox as far as threads read it (the tree's `org_inbox`). */
 export interface ThreadInbox {
   threads?: HubThread[] | null
+  /** the feed threads (docs/rust-engine/feed-threads.md): one entry per feed and agent; absent on an engine without */
+  feed_threads?: HubFeedThread[] | null
   /** the org allows several org-mailbox holders, and with them several binders per thread */
   multi_holder_enabled?: boolean
   thread_requests?: HubThreadRequest[] | null
@@ -456,6 +458,19 @@ export function threadRowActions(t: Pick<HubThread, 'open' | 'known' | 'binder'>
   if (support !== 'ok') disabled[state] = NO_THREADS_HUB
   else if (!t.known) disabled[state] = THREAD_NOT_ON_HUB
   return { actions, disabled }
+}
+
+/** The feed threads as rows of the Threads tab: one row per feed with every agent that has a thread with it, by the
+ *  feed's name (its slug without one). */
+export function feedThreadRows(list: readonly HubFeedThread[] | null | undefined): { key: string; feed: HubFeedThread; threads: HubFeedThread[] }[] {
+  const by = new Map<string, HubFeedThread[]>()
+  for (const t of list ?? []) {
+    const key = `${t.hub}/${t.slug}`
+    by.set(key, [...(by.get(key) ?? []), t])
+  }
+  const word = (t: HubFeedThread) => ((t.name ?? '').trim() || t.slug).toLowerCase()
+  return [...by].map(([key, threads]) => ({ key, feed: threads[0]!, threads }))
+    .sort((a, b) => word(a.feed) < word(b.feed) ? -1 : word(a.feed) > word(b.feed) ? 1 : a.key < b.key ? -1 : 1)
 }
 
 /** The window's whole list of threads: the engine's (`all`, open and closed, read when the Threads tab or a
