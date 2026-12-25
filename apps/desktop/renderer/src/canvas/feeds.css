@@ -114,6 +114,7 @@ button.ref-chip.ref-chip.ref-feed.feed-chip:focus-visible::before { background: 
 /* the org's references-only value (K55), the window's own tick box (the Threads tab's .checkline), under the picker */
 .org-feeds-actions { flex-direction: column; align-items: flex-end; gap: 4px; }
 .org-feeds-actions > .org-feeds-refsonly { white-space: nowrap; }
+.org-feeds-picks { display: inline-flex; flex-wrap: wrap; justify-content: inherit; gap: 6px; }
 .org-feeds-id > button.org-feeds-open {
   display: inline-flex; align-items: center; gap: 7px; min-width: 0; padding: 0; margin: 0; border: 0;
   background: transparent; font: inherit; color: var(--ink-strong); cursor: pointer;

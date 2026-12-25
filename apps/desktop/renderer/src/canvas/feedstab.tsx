@@ -160,6 +160,7 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
                     {!f.agents.length && !quiet.length && <span className="org-feeds-nobody">{feedSubscriptionWords(f).replace(/^feed · /, '')}</span>}
                   </span>
                   <span className="org-feeds-actions">
+                    <span className="org-feeds-picks">
                     <PickField label="Subscribe an agent…" disabled={!choices.length}
                       title={choices.length ? undefined : 'Every agent that may subscribe is subscribed'}
                       options={threadNodeOptions(choices, nodes)}
@@ -169,6 +170,7 @@ export function OrgFeedsTab({ slug, inbox, net, nodes, toast, onFocusAgent, open
                         : 'Every agent has a thread with this feed'}
                       options={threadNodeOptions(openable, nodes)}
                       onPick={o => { if (o.id) sendFeedThread(slug, toast, 'create', f.ref, o.id) }} />}
+                    </span>
                     {/* the org's references-only value for the feed (K55 org level 2), on every row, also a feed nobody
                         is subscribed to: the window's own tick box (the Threads tab's "Show closed threads"), checked
                         as the pushed record says, so a refused click changes nothing */}
