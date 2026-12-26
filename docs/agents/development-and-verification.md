@@ -836,7 +836,8 @@ Original section: Unsectioned integration notes. Source lines 196–214.
   the tool path (every arm of `tools::dispatch` and
   `ops::run_in_tx_without_audience_notices` is boxed: 636 KB and 464 KB of
   poll frame inline, 25 KB and 111 KB boxed). Await new large futures on these
-  paths (a few KB or more) the same way, never raise stack limits, measure
+  paths (a few KB or more) the same way, a tool's own `match action` included
+  (`orgtree_feed` at 4.18.0), never raise stack limits, measure
   frames with `dumpbin /unwindinfo` beside the PDB and run
   `tools/rig/proofs/debug-stack-first-turn.mjs` on the default stack. See
   [stack safety](../../docs/rust-engine/tool-cards.md#stack-safety).
