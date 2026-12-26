@@ -239,8 +239,10 @@ test('ST18 a window drawn once a second though it says visible: the first of the
   w.onEvents([{ name: 'wheel', startTime: 125_600, duration: 800, processingStart: 125_700, processingEnd: 125_701 }])
   at(126_400); assert.equal(sent.length, 5, 'the user was zooming')
   at(127_600); at(128_000, 120); at(128_600); assert.equal(sent.length, 7, 'a window that is drawn in between is seen')
+  // work that comes back every second and really blocks it
+  at(140_000, 990, { blockingDuration: 900 }); at(141_000, 990, { blockingDuration: 900 }); assert.equal(sent.length, 9); sent.length = 7
   // two graphics waits of a visible window, 1.6 s apart
-  at(131_000); at(132_600); assert.equal(sent.length, 9)
+  at(151_000); at(152_600); assert.equal(sent.length, 9)
 })
 
 test('ST17 natively hidden window with visibilityState=visible (keepForPanels) sets html.win-hidden, pauses stall reporting, and ref-counts watchers', async (t) => {

@@ -193,11 +193,12 @@ export class StallWatch {
    *  Chromium has not noticed): it is drawn on a beat of one second, so a run of ~1 s frames follows, each drawn a whole
    *  number of seconds after the one before (the user's log, 2026-12-25: 80 in 28 h, drawn at .973 .972 .973 .978 ...).
    *  Skipped only when ALL of it holds: about a second long, on the beat of a frame just like it, no shorter long frame in
-   *  between, and no input. The first of a run is therefore still recorded, and so is a pause the user ran into. What
+   *  between, no input, and nothing in it blocked for half a second: a task that runs every second and takes one is on
+   *  the beat too, and real. The first of a run is therefore still recorded, and so is a pause the user ran into. What
    *  really blocks such a window is still found by main's ping (`renderer-ping`). */
   private onSecondBeat(entry: Any, start: number, end: number): boolean {
     const drawn = Number(entry.renderStart) || 0
-    const second = drawn > 0 && entry.duration >= 920 && entry.duration <= 1120
+    const second = drawn > 0 && entry.duration >= 920 && entry.duration <= 1120 && !(entry.blockingDuration >= STALL_MIN_MS)
       // (an event that waited 10 s and more to be shown was made before the window went out of sight)
       && !this.events.some(e => e.duration < 10_000 && e.startTime <= end && e.startTime + e.duration >= start) && !this.keys.count(start - 1000, end)
     const last = this.beat
