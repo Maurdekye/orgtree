@@ -4,7 +4,7 @@ import React from 'react'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { RecordFeed } from '../src/recordfeed'
-import { OrgRecordContext } from '../src/recordsession'
+import { OrgRecordContext, OrgRecordStatusContext } from '../src/recordsession'
 import { RecordPanelSelection } from '../src/recordpanelselection'
 import { useRecordInbox, useRecordMailbox, useRecordHistory } from '../src/recordpanelhooks'
 import { usePolledStatus } from '../src/canvas/shared'
@@ -157,8 +157,8 @@ test('shared inbox carries feed failure and recovery instead of vouching for sta
   const f = feed()
   f.receive({ type: 'record_snapshot', cursor: initial, records: [] })
   function Panel() { const b = useRecordInbox('org'); return <span>{b.status.failed ? b.status.stale ? 'stale' : 'unavailable' : b.status.loading ? 'loading' : 'current'}</span> }
-  const content = (failed: boolean) => <OrgRecordContext.Provider value={{ slug: 'org', session: f,
-    status: { loading: false, failed, stale: failed, unavailable: false, error: failed ? 'offline' : null, at: 1 } }}><Panel /></OrgRecordContext.Provider>
+  const content = (failed: boolean) => <OrgRecordContext.Provider value={{ slug: 'org', session: f }}><OrgRecordStatusContext.Provider
+    value={{ loading: false, failed, stale: failed, unavailable: false, error: failed ? 'offline' : null, at: 1 }}><Panel /></OrgRecordStatusContext.Provider></OrgRecordContext.Provider>
   const v = await mountView(content(false), el => el.textContent)
   try {
     assert.equal(v.el.textContent, 'current')

@@ -142,7 +142,7 @@ import { projectTree, recordFeedCapable } from './recordprojection'
 import { shareTree } from './treeshare'
 import type { RecordEvent, RecordFeed } from './recordfeed'
 import { RecordSocketLink } from './recordsocketlink'
-import { OrgRecordContext } from './recordsession'
+import { OrgRecordContext, OrgRecordStatusContext, useOrgRecordContext } from './recordsession'
 import { TreeReadPacer } from './treepace'
 import type { TreeRequest } from './treepace'
 import { AgentNavProvider, agentNavProps } from './canvas/agentnav'
@@ -1974,9 +1974,10 @@ export default function App() {
   const usageStoreRef = useRef<UsageIndicatorStore | null>(null)
   if (!usageStoreRef.current) usageStoreRef.current = createUsageIndicatorStore()
   const usageStore = usageStoreRef.current
+  const recordContext = useOrgRecordContext(recordMode ? slug : null, recordSession)
 
   return (
-    <CurrentOrg.Provider value={slug}><UsageIndicatorContext.Provider value={usageStore}><OrgRecordContext.Provider value={recordMode ? { slug, session: recordSession?.slug === slug ? recordSession.session : null, status: treeStatus } : null}><AgentNavProvider><ObjectNavProvider><ObjectMenuBoundary className="app" style={buttonColours} toast={toast}>
+    <CurrentOrg.Provider value={slug}><UsageIndicatorContext.Provider value={usageStore}><OrgRecordContext.Provider value={recordContext}><OrgRecordStatusContext.Provider value={treeStatus}><AgentNavProvider><ObjectNavProvider><ObjectMenuBoundary className="app" style={buttonColours} toast={toast}>
       <UsageSideReadouts store={usageStore} />
       <NativeNotificationBridge owner={notifyOwner} onOpen={handleNativeNotice} />
       <RestartNotice />
@@ -2529,7 +2530,7 @@ export default function App() {
       </WindowMirrors>
       {/* the in-app folder picker: LAST so it stacks above every modal */}
       <FolderPickerHost />
-    </ObjectMenuBoundary></ObjectNavProvider></AgentNavProvider></OrgRecordContext.Provider></UsageIndicatorContext.Provider></CurrentOrg.Provider>
+    </ObjectMenuBoundary></ObjectNavProvider></AgentNavProvider></OrgRecordStatusContext.Provider></OrgRecordContext.Provider></UsageIndicatorContext.Provider></CurrentOrg.Provider>
   )
 }
 

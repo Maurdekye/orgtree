@@ -213,11 +213,16 @@ export function liveMentionCandidatesFromTree(tree?: TreePayload | null): Mentio
   return out
 }
 
+const candidatesOfMap = new WeakMap<object, MentionCandidate[]>()
 export function liveMentionCandidatesFromMap(
   map?: ReadonlyMap<string, { id: string; state?: string; tier?: string | null; kind?: string } & NodeActivity> | null,
 ): MentionCandidate[] {
   if (!map) return []
+  // one list per map, for all the desks that hold the same one
+  const made = candidatesOfMap.get(map)
+  if (made) return made
   const out: MentionCandidate[] = []
+  candidatesOfMap.set(map, out)
   const seen = new Set<string>()
   for (const n of map.values()) {
     if (n.id && n.id !== 'user' && n.state === 'live' && !seen.has(n.id)) {
@@ -231,9 +236,10 @@ export function liveMentionCandidatesFromMap(
 
 export function setOrgMentionCandidates(org: string, candidates: MentionCandidate[]): void {
   if (!org) return
+  const same = lastActiveOrg === org && orgCandidates.get(org) === candidates
   lastActiveOrg = org
   orgCandidates.set(org, candidates)
-  notifyCandidates()
+  if (!same) notifyCandidates()
 }
 
 export function useOrgMentionCandidates(
@@ -242,11 +248,18 @@ export function useOrgMentionCandidates(
   map?: ReadonlyMap<string, { id: string; state?: string; tier?: string | null; kind?: string } & NodeActivity> | null,
 ): MentionCandidate[] {
   const [, bump] = useState(0)
+  // only a reader without a tree of its own needs to hear of another one's: every open desk has the map, and each of
+  // them publishing it to all the others drew every desk once more after each change of the org
+  const listens = !tree && !map
+  const shown = useRef<MentionCandidate[] | undefined>(undefined)
   useEffect(() => {
+    if (!listens) return
     const fn = () => bump(n => n + 1)
     candidateListeners.add(fn)
+    // published between this one's first draw and now (by a desk mounted in the same go): nobody says it again
+    if (orgCandidates.get(org || lastActiveOrg) !== shown.current) fn()
     return () => { candidateListeners.delete(fn) }
-  }, [])
+  }, [listens, org])
   const treeCandidates = useMemo(() => tree ? liveMentionCandidatesFromTree(tree) : null, [tree])
   const mapCandidates = useMemo(() => !tree && map ? liveMentionCandidatesFromMap(map) : null, [tree, map])
   useEffect(() => {
@@ -257,7 +270,8 @@ export function useOrgMentionCandidates(
   if (treeCandidates) return treeCandidates
   if (mapCandidates) return mapCandidates
   const key = org || lastActiveOrg
-  return key ? orgCandidates.get(key) ?? [] : []
+  shown.current = key ? orgCandidates.get(key) : undefined
+  return shown.current ?? []
 }
 
 export interface MentionQueryMatch {

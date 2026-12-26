@@ -179,6 +179,8 @@ export class StallWatch {
   private selections = new TimeRing(64)
   private small = 0
   private hidden = 0
+  /** the last long frame: when it was drawn, and whether it could be one tick of a window drawn once a second */
+  private beat: { drawn: number; second: boolean } | null = null
   private readonly cap = new RateCap()
   constructor(private readonly env: StallEnv) {}
 
@@ -187,9 +189,28 @@ export class StallWatch {
   /** Event Timing entries (durationThreshold 16): a ring of the last 64 */
   onEvents(entries: Any[]): void { for (const e of entries) { this.events.push(e); if (this.events.length > 64) this.events.shift() } }
 
+  /** THE SAME THROTTLING IN A WINDOW THAT CALLS ITSELF VISIBLE (the screen is off, or another program covers it and
+   *  Chromium has not noticed): it is drawn on a beat of one second, so a run of ~1 s frames follows, each drawn a whole
+   *  number of seconds after the one before (the user's log, 2026-12-25: 80 in 28 h, drawn at .973 .972 .973 .978 ...).
+   *  Skipped only when ALL of it holds: about a second long, on the beat of a frame just like it, no shorter long frame in
+   *  between, no input, and nothing in it blocked for half a second: a task that runs every second and takes one is on
+   *  the beat too, and real. The first of a run is therefore still recorded, and so is a pause the user ran into. What
+   *  really blocks such a window is still found by main's ping (`renderer-ping`). */
+  private onSecondBeat(entry: Any, start: number, end: number): boolean {
+    const drawn = Number(entry.renderStart) || 0
+    const second = drawn > 0 && entry.duration >= 920 && entry.duration <= 1120 && !(entry.blockingDuration >= STALL_MIN_MS)
+      // (an event that waited 10 s and more to be shown was made before the window went out of sight)
+      && !this.events.some(e => e.duration < 10_000 && e.startTime <= end && e.startTime + e.duration >= start) && !this.keys.count(start - 1000, end)
+    const last = this.beat
+    this.beat = { drawn, second }
+    if (!second || !last?.second) return false
+    const gap = drawn - last.drawn, seconds = Math.round(gap / 1000)
+    return seconds >= 1 && seconds <= 5 && Math.abs(gap - seconds * 1000) <= 60
+  }
+
   /** one long-animation-frame entry; below 500 ms it is only counted */
   onLoaf(entry: Any): void {
-    if (!(entry.duration >= STALL_MIN_MS)) { if (entry.duration >= 50) this.small++; return }
+    if (!(entry.duration >= STALL_MIN_MS)) { if (entry.duration >= 50) { this.small++; this.beat = null } return }
     // ⚠ A HIDDEN WINDOW'S FRAMES ARE THROTTLED, NOT STALLED (4.8.1 perf fix 8). Chromium runs a hidden
     // or occluded window at about one frame a second, so every frame there reads as a ~1 s long
     // frame with little script and a late render start; the user's log held runs of them, one a
@@ -202,6 +223,7 @@ export class StallWatch {
     if (hiddenNow) { this.hidden++; return }
     const t0 = this.env.now()
     const start = Number(entry.startTime), end = start + Number(entry.duration)
+    if (this.onSecondBeat(entry, start, end)) { this.hidden++; return }
     const all: Any[] = Array.isArray(entry.scripts) ? [...entry.scripts] : []
     // v2: offsets from the frame's start (startTime is a high-resolution time like every other entry field), so waiting
     // for a frame can be told apart from work; renderStart/styleAndLayoutStart are 0 when the frame had no rendering update

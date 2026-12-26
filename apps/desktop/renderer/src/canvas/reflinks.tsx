@@ -395,7 +395,6 @@ export const ForegroundViewContext = createContext<TreePayload['foreground'] | u
 export function useAgentOutcome(org: string, agents: ReadonlyMap<string, unknown> | null,
   view: TreePayload['foreground'] | undefined): ((id: string) => RefOutcome) | undefined {
   const [answers, setAnswers] = useState(0)
-  useEffect(() => agentReferences.subscribe(() => setAnswers(n => n + 1)), [])
   const asked = useRef(new Set<string>())
   const [asking, setAsking] = useState(0)
   const catalog = view?.catalog_revision
@@ -405,16 +404,22 @@ export function useAgentOutcome(org: string, agents: ReadonlyMap<string, unknown
     asked.current.clear()
     agentReferences.request(org, catalog, ids)
   }, [org, catalog, asking])
-  const kept = useRef<{ org: string; judge: (id: string) => RefOutcome; given: Map<string, RefOutcome>; fn: (id: string) => RefOutcome } | null>(null)
+  const kept = useRef<{ org: string; judge: (id: string, ask?: boolean) => RefOutcome; given: Map<string, RefOutcome>; fn: (id: string) => RefOutcome } | null>(null)
+  // an answer about some agent draws this surface only when a verdict it gave is another one now: every open desk of the
+  // org listens here, and most answers are about names in somebody else's transcript
+  useEffect(() => agentReferences.subscribe(() => {
+    const own = kept.current
+    if (own && [...own.given].some(([id, was]) => own.judge(id, false) !== was)) setAnswers(n => n + 1)
+  }), [])
   return useMemo(() => {
     if (!view || !agents) { kept.current = null; return undefined }
     const present = new Set(view.present), missing = new Set(view.missing)
-    const judge = (id: string): RefOutcome => {
+    const judge = (id: string, ask = true): RefOutcome => {
       if (agents.has(id) || present.has(id)) return 'ready'
       if (missing.has(id)) return 'absent'
       const state = agentReferences.get(org, view.catalog_revision, id)
       if (state && 'ref' in state) return state.ref ? 'ready' : 'absent'
-      if (!state && !asked.current.has(id)) {
+      if (ask && !state && !asked.current.has(id)) {
         asked.current.add(id)
         queueMicrotask(() => setAsking(n => n + 1))
       }

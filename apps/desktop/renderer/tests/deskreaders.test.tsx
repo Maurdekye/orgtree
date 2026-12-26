@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import type { TestContext } from 'node:test'
 import { Agent, Project, lead, documentRow, workRow } from './deskreaders.fixture'
-import { deskReaderVisible, useDeskReaderAvailability } from '../src/canvas/deskreaders'
+import { deskReaderVisible, READER_LAG_MS, useDeskReaderAvailability } from '../src/canvas/deskreaders'
 import { forgetDeskMemory, deskMemory } from '../src/canvas/desktabs'
 import { resetConvos } from '../src/convo'
 import { bumpLive, flushLive } from '../src/livebus'
@@ -80,6 +80,8 @@ test('record commits reveal first Presented and Docket tabs on mounted agent and
     feed.receive({type:'record_changes',...cursor,from:2,to:3,upserts:[],tombstones:[]})
     await flush(15)
   })
+  assert.equal(reads(),4,'commits right after one another are asked about together')
+  await inAct(async()=>{await new Promise(done=>setTimeout(done,READER_LAG_MS));await flush(15)})
   for(const el of desks){assert.equal(offered(el,'docket'),true,'first docket item reveals its tab');assert.equal(el.querySelector('.cc-tabs button.on')?.getAttribute('data-tab'),el.getAttribute('data-reader')==='agent'?'chat':'desk','arrival keeps the current tab')}
   assert.equal(reads(),6)
   const socket=feed.socketOpened(()=>{})

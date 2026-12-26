@@ -31,7 +31,7 @@ import { createNodeLinkEl } from './identity'
 import { objectNavProps } from './objectnav'
 import { mailLinkProps } from './mailidentity'
 import { threadKey } from './hubthreads'
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { memo, useEffect, useRef, useSyncExternalStore } from 'react'
 import { feedOffTitle, isMessageRef, projectFormPlain, refChipTitle, resolveRef, refToken, scanInlineMentions } from './reflinks'
 import type { RefOutcome, RefWorld, ResolvedRef } from './reflinks'
 import { ticketFlare } from './docketstatus'
@@ -706,8 +706,12 @@ export function useRefMd(world: RefWorld | null | undefined,
  *
  *  `html` is what `md()` returned. It is passed in rather than produced here
  *  because the call sites already choose their own image base, and the base
- *  is per-author. */
-export function RefMdBody({ html, world, onOpen, className, el, mentions, id }: {
+ *  is per-author.
+ *
+ *  MEMOIZED: the same text, world and handlers draw nothing. Each draw walks the whole body again for its links, and the
+ *  waiting mail of an open desk was drawn with every draw of the desk (51,000 times in 20 s with 37 desks, 2026-12-26).
+ *  A world whose answers change is a new one (reflinks.tsx), and names from the hub are read in here. */
+export const RefMdBody = memo(function RefMdBody({ html, world, onOpen, className, el, mentions, id }: {
   html: { __html: string }
   world?: RefWorld | null
   onOpen?: (r: ResolvedRef) => void
@@ -748,6 +752,6 @@ export function RefMdBody({ html, world, onOpen, className, el, mentions, id }: 
         menu.open(e, hubAddressMenuEntries(hub, address), hub)
       }
     }} dangerouslySetInnerHTML={html} />{menu.node}</>
-}
+})
 
 export { refToken }
