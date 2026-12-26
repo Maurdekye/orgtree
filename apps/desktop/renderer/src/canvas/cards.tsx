@@ -21,7 +21,7 @@ import { askHidden, useSubmittedAsks } from '../asksubmitted'
 import { hasUnseenUserMention, useSeenMentions } from './agentmentions'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent, ReactNode } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import type { ToastFn, TreePayload } from '../types'
 import { readQuickChat } from '../quickchat'
 import { audienceAction, dissolveAll, getCharters, refreshAgyModels, unstickNode } from '../api'
@@ -439,6 +439,52 @@ interface EyeDeskProps {
   onShowPin?: (id: string) => void
 }
 
+/** THE SWITCHBOARD OPENS WITH THE CHATS ON SCREEN, THE REST FOLLOW. Every direct line's desk used to be built in one go
+ *  when the camera arrived: with 37 lines that was a single task of up to 600 ms, in which nothing moved (measured
+ *  2026-12-25). The first ones are drawn at once; each further one waits here for a frame to be painted, and its panel
+ *  stands there empty until then, at its full width, so nothing shifts. A frame draws as many as fit in FRAME_MS, at
+ *  least one. Once none is waiting there is no waiting any more: a chat opened from its tab appears at once.
+ *  Each panel keeps its own state, so its turn redraws that panel and not the whole switchboard. */
+export class PanelQueue {
+  static readonly FRAME_MS = 12
+  done = false
+  private readonly waiting = new Map<object, { at: number; draw: () => void }>()
+  private scheduled = false
+  wait(at: number, draw: () => void): () => void {
+    const id = {}
+    this.waiting.set(id, { at, draw })
+    this.schedule()
+    return () => { this.waiting.delete(id) }
+  }
+  /** after the switchboard's own mount: with every chat on screen nothing ever waits */
+  settle() { if (!this.waiting.size) this.done = true }
+  private schedule() {
+    if (this.scheduled) return
+    this.scheduled = true
+    // after the paint, not before it: a frame callback alone would build the next desk ahead of the frame it waits for
+    requestAnimationFrame(() => { setTimeout(() => this.turn(), 0) })
+  }
+  private turn() {
+    this.scheduled = false
+    const start = performance.now()
+    do {
+      const next = [...this.waiting].sort((a, b) => a[1].at - b[1].at)[0]
+      if (!next) break
+      this.waiting.delete(next[0])
+      flushSync(next[1].draw)
+    } while (performance.now() - start < PanelQueue.FRAME_MS)
+    if (this.waiting.size) this.schedule(); else this.done = true
+  }
+}
+
+function EyePanel({ queue, at, first, children }: { queue: PanelQueue; at: number; first: number; children: ReactNode }) {
+  const [drawn, setDrawn] = useState(() => queue.done || at < first)
+  // its place in the row when it began to wait; a panel closed further left must not send it to the back again
+  const place = useRef(at)
+  useEffect(() => drawn ? undefined : queue.wait(place.current, () => setDrawn(true)), [queue, drawn])
+  return <div className="eye-panel" aria-busy={!drawn || undefined}>{drawn && children}</div>
+}
+
 export function EyeDesk({ map, op, slug, toast, deskEligible = true,
   eyeW, posX, onJump, compactAt, maxTop, pxc,
   onMailLink, onWorkLink, onOpenDoc, onNodeLineage, onNodeConfig, onRecenter,
@@ -536,6 +582,10 @@ export function EyeDesk({ map, op, slug, toast, deskEligible = true,
   // DESK_SCALE/deskDpi are shared so this stays in step with .desk-inner's
   // transform — the same equation used to be written out here AND in the CSS
   const innerW = Math.round((eyeW - 4) / (DESK_SCALE * deskDpi()))
+  // the row shows panels of at least 420px with 10px between them; one more, for the one cut off at the edge
+  const first = Math.max(1, Math.ceil(innerW / 430))
+  const [queue] = useState(() => new PanelQueue())
+  useEffect(() => { queue.settle() }, [queue])
   return (
     <div className="desk-over eye-desk" onWheel={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
@@ -632,8 +682,8 @@ export function EyeDesk({ map, op, slug, toast, deskEligible = true,
               control left, and it is not one of the two the user named. */}
         </div>
         <div className="eye-panels">
-          {open.map((a) => (
-            <div className="eye-panel" key={a.id}>
+          {open.map((a, i) => (
+            <EyePanel key={a.id} queue={queue} at={i} first={first}>
               <DeskChat node={a} map={map} op={op} slug={slug}
                 eligible={deskEligible} openIn="card"
                 toast={toast} bare compact compactAt={compactAt}
@@ -642,7 +692,7 @@ export function EyeDesk({ map, op, slug, toast, deskEligible = true,
                 onOpenDoc={onOpenDoc}
                 onLineage={onNodeLineage ? () => onNodeLineage(a.id) : undefined}
                 onConfig={onNodeConfig ? () => onNodeConfig(a.id) : undefined} />
-            </div>
+            </EyePanel>
           ))}
           {/* the empty state has to name the RIGHT absence: "every chat is
               minimized" is a lie when they are pinned, and the reader would go
