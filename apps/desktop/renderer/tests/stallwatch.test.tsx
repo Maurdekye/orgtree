@@ -225,6 +225,24 @@ test('ST16 a hidden window\'s ~1 s frames are counted, never sent; the next visi
   assert.equal(sent[1].hidden_frames, 0, 'the count resets once reported')
 })
 
+test('ST18 a window drawn once a second though it says visible: the first of the run is sent, the rest only counted; real pauses stay', () => {
+  const w = new StallWatch(baseEnv())
+  // drawn at (ms), as in the user's log of 2026-12-25 13:11Z: one to three seconds apart, at .973 .972 .973 .978 .984
+  const at = (drawn: number, duration = 990, over: Record<string, unknown> = {}) => { clock = drawn + 8; w.onLoaf(loaf({ startTime: drawn + 6 - duration, duration, renderStart: drawn, styleAndLayoutStart: drawn + 2, blockingDuration: 0, ...over })) }
+  at(114_973); assert.equal(sent.length, 1, 'one alone could be a real wait')
+  w.onEvents([{ name: 'pointerleave', startTime: 113_000, duration: 53_000, processingStart: 113_000, processingEnd: 113_001 }])   // shown only when the window came back
+  at(115_972); at(116_973, 996); at(118_978, 962); at(119_984); assert.equal(sent.length, 1)
+  // off the beat, longer, with an input, or among shorter long frames: recorded
+  at(121_400); assert.equal(sent.length, 2, 'off the beat'); assert.equal(sent[1].hidden_frames, 4)
+  at(124_400, 2300); assert.equal(sent.length, 3, 'a longer pause')
+  at(125_400); assert.equal(sent.length, 4, 'the frame before it was not one of the beat')
+  w.onEvents([{ name: 'wheel', startTime: 125_600, duration: 800, processingStart: 125_700, processingEnd: 125_701 }])
+  at(126_400); assert.equal(sent.length, 5, 'the user was zooming')
+  at(127_600); at(128_000, 120); at(128_600); assert.equal(sent.length, 7, 'a window that is drawn in between is seen')
+  // two graphics waits of a visible window, 1.6 s apart
+  at(131_000); at(132_600); assert.equal(sent.length, 9)
+})
+
 test('ST17 natively hidden window with visibilityState=visible (keepForPanels) sets html.win-hidden, pauses stall reporting, and ref-counts watchers', async (t) => {
   const listeners = new Set<(e: { type: string; data?: unknown }) => void>()
   const savedBridge = (window as unknown as { orgtreeDesktop?: unknown }).orgtreeDesktop
