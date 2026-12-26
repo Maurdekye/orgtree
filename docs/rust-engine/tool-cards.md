@@ -199,6 +199,23 @@ path, claims two slots, reads their status and releases them through it, and has
 Codex turn's MCP call create a project, with no overflow line in stderr; the project
 create overflowed before the boxing.
 
+A tool that takes an `action` has the same shape one level down, and is built the same way. At 4.18.0 `feed::run`
+awaited its nine actions inline (348 KB of poll frame), and an org's first `orgtree_feed action=subscribe` overflowed
+the debug engine; `feed::run_as_user` (230 KB) and `hub_thread_ops::run` (227 KB) were next. Every action is now built
+through `util::boxed`. Stack taken by one call, from the MCP message to its deepest poll, in a debug build:
+
+| Call | Inline | Boxed |
+| --- | ---: | ---: |
+| `orgtree_thread action=create feed=...` | 1425 KB | 942 KB |
+| `orgtree_feed action=subscribe`, the org's first | 1356 KB | 775 KB |
+| `orgtree_feed action=read` | 830 KB | 507 KB |
+
+`tools/feed/stack_tests.rs` measures this: it paints the stack below each poll and reads back how far it was written, so
+a call that grows fails with its size before any engine overflows. A call may take 1 MiB; the rest of the 2 MiB is for
+the frames above it. The largest measured call that is not a feed's is `orgtree_retool` (970 KB). Add a call there when a
+tool gets a new action. `tools/rig/proofs/debug-stack-feeds.mjs` makes the same feed calls on a debug engine with a real
+Mail hub, through the rig's tool route and from an agent's own CLI.
+
 The fire-action dispatch future is also type-erased as `Pin<Box<dyn Future<Output=(bool,String)> + Send>>` at that same heap boundary. Listener/slot effects can dispatch tools recursively; retaining the concrete future recursively expands the compiler Send proof. Erasure retains the current task-local scope, timeout and awaited action order. It creates no detached task and does not increase the compiler recursion limit.
 
 `run_fire_actions` exposes the same explicit Send-erased future contract at its entry boundary; its private async implementation remains `#[nolog]`. This closes the recursive opaque-future Send proof when an immediate action itself dispatches another fire action.

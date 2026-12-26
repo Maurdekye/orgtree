@@ -463,7 +463,7 @@ pub(crate) async fn settle(e: &std::sync::Arc<Engine>, org: i64) -> Result<()> {
         .await?;
     for r in rows {
         let (feed, state): (i64, String) = (r.get(0), r.get(1));
-        let done = if state == "joining" { join(e, org, feed).await } else { leave(e, org, feed).await };
+        let done = if state == "joining" { crate::util::boxed(|| join(e, org, feed)).await } else { crate::util::boxed(|| leave(e, org, feed)).await };
         if let Err(err) = done {
             tracing::warn!(org, feed, state = %state, error = %format!("{err:#}"), "feeds: the org's subscription could not be settled; the next pass tries again");
         }
@@ -554,7 +554,7 @@ async fn join(e: &std::sync::Arc<Engine>, org: i64, feed: i64) -> Result<()> {
         tx.commit().await?;
     }
     hub_feeds::changed(e, org);
-    drain(e, org, feed).await?;
+    crate::util::boxed(|| drain(e, org, feed)).await?;
     Ok(())
 }
 
@@ -648,7 +648,7 @@ pub(crate) async fn pass(e: &std::sync::Arc<Engine>, orgs: &[i64]) {
         if let Err(err) = crate::util::boxed(|| hub_feeds::rehome::run(e, org)).await {
             tracing::warn!(org, error = %format!("{err:#}"), "feeds: the feeds of a hub that came back wait for the next pass");
         }
-        if let Err(err) = settle(e, org).await {
+        if let Err(err) = crate::util::boxed(|| settle(e, org)).await {
             tracing::warn!(org, error = %format!("{err:#}"), "feeds: settling the org's subscriptions failed");
         }
         let due: Vec<i64> = match e.db.get().await {
@@ -672,7 +672,7 @@ pub(crate) async fn pass(e: &std::sync::Arc<Engine>, orgs: &[i64]) {
             }
         };
         for feed in due {
-            if let Err(err) = drain(e, org, feed).await {
+            if let Err(err) = crate::util::boxed(|| drain(e, org, feed)).await {
                 tracing::warn!(org, feed, error = %format!("{err:#}"), "feeds: a drain failed; the feed stays due");
             }
         }

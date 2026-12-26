@@ -44,7 +44,7 @@ async fn hub(w: &World) -> FakeHub {
 /// The fixture's org with `front` holding the mailbox, `scout` a weak link, and `reader` and `second` under `boss` with
 /// nothing.
 #[nolog]
-async fn scene() -> World {
+pub(super) async fn scene() -> World {
     let mut w = world(json!({ "org_inbox_multi_holder": true })).await;
     w.grant("front", "@extern").await;
     w.grant("scout", "@extern-weak").await;
@@ -64,7 +64,7 @@ async fn scene() -> World {
 }
 
 #[nolog]
-fn caller(w: &World, name: &str) -> Caller {
+pub(super) fn caller(w: &World, name: &str) -> Caller {
     Caller { org_id: w.org, org_slug: "feeds-r".into(), agent_id: w.ids[name], name: name.into() }
 }
 

@@ -2123,7 +2123,7 @@ async fn apply_preset(engine: &Arc<Engine>, org_id: i64, actor: &Actor, peer: &s
 // ------------------------------------------------------------------ the one entry point
 
 /// `orgtree_thread`, the user's tool and the desktop's POST: the same operation for each, with the caller
-/// as the actor. Every refusal says what to do instead.
+/// as the actor. Every refusal says what to do instead. Each action is built in a frame of its own (`util::boxed`).
 #[logged]
 pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> Result<Value> {
     let action = a.action.trim();
@@ -2141,7 +2141,7 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
             Some(p) => Some(hub_threads::peer_of(p)?),
             None => None,
         };
-        let mut out = list(engine, org_id, actor, peer.as_deref()).await?;
+        let mut out = crate::util::boxed(|| list(engine, org_id, actor, peer.as_deref())).await?;
         if peer.is_none() {
             // only with one to show: an org without feed threads reads the answer it always read
             let feeds = super::hub_feed_threads::listed(engine, org_id, actor).await?;
@@ -2169,7 +2169,7 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
             refuse!(BadRequest, "preset goes with action=create: orgtree_thread action=create peer={peer} preset={preset}");
         }
         super::orginbox::require_enabled(engine, org_id).await?;
-        return apply_preset(engine, org_id, actor, &peer, preset, a).await;
+        return crate::util::boxed(|| apply_preset(engine, org_id, actor, &peer, preset, a)).await;
     }
     if action == "apply_preset" {
         refuse!(BadRequest, "name the preset: preset=<name> (orgtree_thread action=list shows them)");
@@ -2178,7 +2178,7 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
     let want = want_arg(a)?;
     let reason = given(&a.reason).unwrap_or("");
     match action {
-        "create" => {
+        "create" => crate::util::boxed(|| async move {
             let role = role_arg(a)?;
             let links = match &want {
                 Some(w) => {
@@ -2207,9 +2207,10 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
                 None
             };
             create(engine, org_id, actor, &peer, &name, links, Vec::new(), picture).await
-        }
-        "picture" => set_picture_action(engine, org_id, actor, &peer, &name, a).await,
-        "grant" => {
+        })
+        .await,
+        "picture" => crate::util::boxed(|| set_picture_action(engine, org_id, actor, &peer, &name, a)).await,
+        "grant" => crate::util::boxed(|| async move {
             let role = role_arg(a)?;
             let Some(w) = want else {
                 refuse!(BadRequest, "name who gets the link: agent=<name> (or project=<name> for a binder)");
@@ -2227,8 +2228,9 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
                 }
                 Granted::Create(node) => create(engine, org_id, actor, &peer, &name, vec![(node, role)], Vec::new(), None).await,
             }
-        }
-        "revoke" => {
+        })
+        .await,
+        "revoke" => crate::util::boxed(|| async move {
             let role = match given(&a.role) {
                 Some(_) => Some(role_arg(a)?),
                 None => None,
@@ -2239,9 +2241,10 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
             }
             after.publish(engine, org_id);
             Ok(out)
-        }
-        "close" | "reopen" => set_open(engine, org_id, actor, &peer, &name, action == "reopen").await,
-        "request" => {
+        })
+        .await,
+        "close" | "reopen" => crate::util::boxed(|| set_open(engine, org_id, actor, &peer, &name, action == "reopen")).await,
+        "request" => crate::util::boxed(|| async move {
             let role = role_arg(a)?;
             let project = match &want {
                 Some(Want::Project(p)) => Some(p.as_str()),
@@ -2253,8 +2256,9 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
             let (out, after) = retry!("thread request", request_once(engine, org_id, actor, &peer, &name, project, role, reason))?;
             after.publish(engine, org_id);
             Ok(out)
-        }
-        _ => {
+        })
+        .await,
+        _ => crate::util::boxed(|| async move {
             let role = role_arg(a)?;
             let Some(w) = want else {
                 refuse!(BadRequest, "name whose request to refuse: agent=<name> or project=<name>, with the role asked for");
@@ -2262,7 +2266,8 @@ pub async fn run(engine: &Arc<Engine>, org_id: i64, actor: &Actor, a: &Args) -> 
             let (out, after) = retry!("thread request", deny_once(engine, org_id, actor, &peer, &name, &w, role, reason))?;
             after.publish(engine, org_id);
             Ok(out)
-        }
+        })
+        .await,
     }
 }
 
