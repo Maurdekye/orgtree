@@ -10,7 +10,7 @@ import { RefChip, refToken } from './reflinks'
 import type { ResolvedRef } from './reflinks'
 import { liveRevision, onLiveBump } from '../livebus'
 import type { WorkReference } from '../workreferences'
-import { useOrgRecordCursor } from '../recordsession'
+import { useOrgCommits } from '../recordsession'
 import { HubContactChip } from './agentmentions'
 import { ModelChange } from './modelchange'
 
@@ -24,22 +24,25 @@ import { ModelChange } from './modelchange'
  *  gets no link. This row's own live read (record cursor and live bumps) keeps
  *  the title and status current. */
 function TicketRef({ org, id, onOpen }: { org: string; id: string; onOpen?: WorkLinkFn }) {
-  const cursor = useOrgRecordCursor(org)
+  const commits = useOrgCommits(org)
   const key = JSON.stringify([org, id])
   const [settled, setSettled] = useState<{ key: string; row: WorkReference | null } | null>(null)
   useEffect(() => {
     let live = true
     let request = 0
+    // the same answer again draws nothing: this runs for every commit of the org
+    let shown: string | undefined
+    const settle = (row: WorkReference | null) => { const said = JSON.stringify(row); if (said !== shown) { shown = said; setSettled({ key, row }) } }
     const refresh = () => {
       const current = ++request
-      getWorkReferences(org, JSON.stringify([cursor, liveRevision()]), [id])
-        .then(rows => { if (live && current === request) setSettled({ key, row: rows.get(id) ?? null }) })
-        .catch(() => { if (live && current === request) setSettled(null) })
+      getWorkReferences(org, JSON.stringify([commits.cursor(), liveRevision()]), [id])
+        .then(rows => { if (live && current === request) settle(rows.get(id) ?? null) })
+        .catch(() => { if (live && current === request) { shown = undefined; setSettled(null) } })
     }
     refresh()
-    const off = onLiveBump(refresh)
-    return () => { live = false; off() }
-  }, [org, id, cursor])
+    const off = onLiveBump(refresh), offCommit = commits.listen(refresh)
+    return () => { live = false; off(); offCommit() }
+  }, [org, id, key, commits])
   const current = settled?.key === key ? settled : null
   if (current?.row === null || !onOpen) return <span className="tool-ticket-plain dim">{id}</span>
   const row = current?.row

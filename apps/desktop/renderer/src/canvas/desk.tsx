@@ -28,8 +28,7 @@ import { CompactingLine, formatDuration, formatSeconds, newerStamp, RunningTurnC
 import { ToolRefs } from './toolrefs'
 import { StructuredJson, parseStructured } from './structuredjson'
 import { useRecordsEnabled } from '../recordpanelhooks'
-import { useOrgRecords } from '../recordsession'
-import { projectUserInbox } from '../recordpanels'
+import { useUserMailReactions } from '../recordsession'
 import type { MailReaction } from '../types'
 import { transcriptViewport } from '../transcriptViewport'
 import { flashTranscriptRow } from './deskscroll'
@@ -1820,6 +1819,7 @@ function DeskPopoutButton({ control }: { control: import('./deskhosts').DeskView
   </button>
 }
 
+const NO_PENDING: PendingMail[] = []
 export const DeskChat = DeskSlot
 export const OwnedDeskChat = memo(DeskChatInner, (p, n) =>
   p.node === n.node && p.map === n.map && p.slug === n.slug
@@ -2310,7 +2310,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   useState(() => noteStallAction('open', 'desk'))
   useEffect(() => () => noteStallAction('close', 'desk'), [])
   const node = useNodeMetadata(slug, baseNode)
-  const orgRecords = useOrgRecords(slug)
+  const userMailReactions = useUserMailReactions(slug)
   const enterKey = useComposerEnter()
   const [urgentMail,setUrgentMail]=useState<UrgentAgentMail | undefined>()
   // A host that passes no settings/lineage handler (the Attention view's desk,
@@ -3418,21 +3418,13 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   // a submitted card is gone on the click (the store hides it until the tree
   // payload no longer lists the ask as open)
   const showAsk = askLive && !askHidden(slug, ask?.id)
-  const rawPendMail = chat?.pending_mail ?? []
+  const rawPendMail = chat?.pending_mail ?? NO_PENDING
   const reactionsByMailId = useMemo(() => {
-    const map = new Map<string, readonly MailReaction[]>()
-    const put = (row: { id?: string | null; reactions?: readonly MailReaction[] }) => {
-      if (row.id && row.reactions?.length) map.set(row.id, row.reactions)
-    }
-    if (orgRecords) {
-      const box = projectUserInbox(orgRecords.records)
-      for (const r of box.sent ?? []) put(r)
-      for (const r of box.pending ?? []) put(r)
-      for (const r of box.delivered ?? []) put(r)
-    }
-    for (const r of rawPendMail) put(r as unknown as { id?: string | null; reactions?: readonly MailReaction[] })
+    const map = new Map(userMailReactions)
+    for (const r of rawPendMail as unknown as { id?: string | null; reactions?: readonly MailReaction[] }[])
+      if (r.id && r.reactions?.length) map.set(r.id, r.reactions)
     return map
-  }, [orgRecords, rawPendMail])
+  }, [userMailReactions, rawPendMail])
   // the server's own row for an answer: an answer-decision event naming the ask
   const answersAsk = (row: unknown, askId: string): boolean => {
     const d = decodeEventRow(row, 'operator')

@@ -2,7 +2,7 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'r
 import { getHistory, getInbox, getNodeInbox } from './api'
 import { usePolled, usePolledStatus } from './canvas/shared'
 import type { PolledStatus } from './canvas/shared'
-import { OrgRecordContext, useOrgRecords, useOrgRecordSubscription } from './recordsession'
+import { OrgRecordContext, OrgRecordStatusContext, useOrgRecords, useOrgRecordSubscription } from './recordsession'
 import { projectHistory, projectMailbox, projectUserInbox } from './recordpanels'
 import { RecordPanelSelection } from './recordpanelselection'
 import { resolveRecordSelection } from './recordtransport'
@@ -17,8 +17,8 @@ export function useRecordInbox(slug: string, refreshKey: unknown = 0) {
   const value = useMemo(() => view ? projectUserInbox(view.records) : null, [view])
   const status = useMemo<PolledStatus>(() => ({ loading: !view, failed: false, stale: false,
     unavailable: false, at: view ? Date.now() : null, error: null }), [view])
-  const context = useContext(OrgRecordContext)
-  const reported = context?.slug === slug ? context.status : undefined
+  const lastRead = useContext(OrgRecordStatusContext)
+  const reported = enabled ? lastRead : undefined
   return enabled ? { value, status: reported ? { ...reported,
     loading: !view && !reported.failed, stale: !!view && reported.failed,
     unavailable: !view && reported.failed } : status } : legacy
