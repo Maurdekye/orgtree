@@ -294,6 +294,9 @@ async function proof(rig, p, flags) {
     const at = await desk.shown(org.address, m8)
     p.check('8: the sending device shows it once', at.times === 1, at)
     const m8b = 'EIGHT: the priority hub is up again'
+    // an app tries a lost hub again after up to 32 s; while it is away the other hub takes the message
+    await wait('the desk to be back on hub B', 60000, async () => (await desk.connected()).includes(B.url) || null)
+    await sleep(5000)
     await fromHubchat(desk, m8b)
     await wokenOnce('8: with the priority hub up, the next message reaches rhea once', m8b)
     const used = (await desk.shown(org.address, m8b)).hubs
