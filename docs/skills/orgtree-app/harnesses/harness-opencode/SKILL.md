@@ -6,7 +6,7 @@ Up: [orgtree-harnesses](../SKILL.md)
 
 # OpenCode over ACP
 
-OpenCode is an optional installed harness for [OpenRouter](../route-openrouter/SKILL.md) and [local-server](../route-local-server/SKILL.md) seats. Discovery negotiates OpenCode 2.x/ACP1 and session-load support; a matching filename alone is insufficient. It uses the selected provider, not the user's OpenCode login.
+OpenCode is an optional installed harness for [OpenRouter](../route-openrouter/SKILL.md) and [local-server](../route-local-server/SKILL.md) seats. Discovery negotiates OpenCode 2.x/ACP1 and session-load support; a matching filename alone is insufficient. On non-Windows systems, when the first `opencode` on `PATH` is `<prefix>/bin/opencode` and `<prefix>/share/opencode/opencode-cli` exists as a file (the layout of OpenCode's Linux `.deb` desktop package, where `<prefix>/bin/opencode` is the desktop app), Orgtree uses `<prefix>/share/opencode/opencode-cli` instead without starting the desktop app; an earlier command-line `opencode` on `PATH` still wins. It uses the selected provider, not the user's OpenCode login.
 
 ## How it runs
 

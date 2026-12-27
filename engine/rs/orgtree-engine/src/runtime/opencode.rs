@@ -3,7 +3,8 @@
 //! Config is process environment only; the persistent lane root contains resume
 //! data, while each launch gets fresh config/home/cache directories.
 
-use std::path::PathBuf;
+use std::ffi::OsStr;
+use std::path::{Path, PathBuf};
 use anyhow::{anyhow, ensure, Result};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -400,8 +401,37 @@ pub fn locate() -> Option<PathBuf> {
     if crate::rig::active() { return crate::rig::cli_bin("ORGTREE_OPENCODE_BIN").map(|(p,_)| p); }
     if let Some(path) = std::env::var_os("APPDATA").map(PathBuf::from)
         .map(|p| p.join("npm/node_modules/@opencode/cli/bin/opencode.exe")).filter(|p| p.is_file()) { return Some(path); }
-    std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .map(|p| p.join(if cfg!(windows) { "opencode.exe" } else { "opencode" })).find(|p| p.is_file())
+    let dirs: Vec<PathBuf> = std::env::var_os("PATH").into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>()).collect();
+    locate_in_dirs(&dirs, cfg!(windows))
+}
+
+#[nolog]
+fn locate_in_dirs(dirs: &[PathBuf], windows: bool) -> Option<PathBuf> {
+    let bin = if windows { "opencode.exe" } else { "opencode" };
+    let exe = dirs.iter().map(|d| d.join(bin)).find(|p| p.is_file())?;
+    Some(if windows { exe } else { resolve_packaged_cli(exe) })
+}
+
+/// OpenCode's Linux desktop package (.deb) puts its desktop app at
+/// `<prefix>/bin/opencode` and the ACP CLI at `<prefix>/share/opencode/opencode-cli`.
+/// Prefer that CLI directly without starting the desktop app; also follow symlinks
+/// (such as merged-`/usr` `/bin -> /usr/bin`) when the direct path has no sibling.
+#[nolog]
+fn resolve_packaged_cli(exe: PathBuf) -> PathBuf {
+    if let Some(cli) = packaged_cli_for(&exe) { return cli; }
+    if let Ok(real) = std::fs::canonicalize(&exe) {
+        if let Some(cli) = packaged_cli_for(&real) { return cli; }
+    }
+    exe
+}
+
+#[nolog]
+fn packaged_cli_for(exe: &Path) -> Option<PathBuf> {
+    if exe.file_name() != Some(OsStr::new("opencode")) { return None; }
+    let bin = exe.parent().filter(|p| p.file_name() == Some(OsStr::new("bin")))?;
+    let cli = bin.parent()?.join("share").join("opencode").join("opencode-cli");
+    cli.is_file().then_some(cli)
 }
 
 /// Admission and process startup use the same snapshot. Before the first
@@ -504,5 +534,109 @@ mod tests {
         assert_eq!(built[&alias]["codemode"], false);
         assert_eq!(built["orgtree"]["codemode"], false);
         assert_eq!(built[&alias]["environment"]["TOKEN"], "fixture-secret");
+    }
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("opencode-locate-{label}-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> &Path { &self.0 }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.0); }
+    }
+    fn touch(path: &Path) {
+        if let Some(parent) = path.parent() { std::fs::create_dir_all(parent).unwrap(); }
+        std::fs::write(path, b"fixture").unwrap();
+    }
+
+    #[test]
+    fn locate_deb_package_layout_prefers_opencode_cli() {
+        let tmp = TempDir::new("deb");
+        let bin = tmp.path().join("usr").join("bin");
+        let cli = tmp.path().join("usr").join("share").join("opencode").join("opencode-cli");
+        touch(&bin.join("opencode"));
+        touch(&cli);
+        assert_eq!(locate_in_dirs(&[bin.clone()], false), Some(cli.clone()));
+        let dot_found = locate_in_dirs(&[bin.join(".")], false).unwrap();
+        assert_eq!(std::fs::canonicalize(dot_found).unwrap(), std::fs::canonicalize(&cli).unwrap());
+    }
+
+    #[test]
+    fn locate_ordinary_install_stays_unchanged() {
+        let tmp = TempDir::new("ordinary");
+        let bin = tmp.path().join("local").join("bin");
+        let exe = bin.join("opencode");
+        touch(&exe);
+        assert_eq!(locate_in_dirs(&[bin], false), Some(exe));
+
+        let tools = tmp.path().join("other").join("tools");
+        let tools_exe = tools.join("opencode");
+        touch(&tools_exe);
+        touch(&tmp.path().join("other").join("share").join("opencode").join("opencode-cli"));
+        assert_eq!(locate_in_dirs(&[tools], false), Some(tools_exe));
+    }
+
+    #[test]
+    fn locate_earlier_real_cli_on_path_wins() {
+        let tmp = TempDir::new("order");
+        let real_bin = tmp.path().join("home").join("bin");
+        let real_exe = real_bin.join("opencode");
+        touch(&real_exe);
+
+        let pkg_bin = tmp.path().join("usr").join("bin");
+        let pkg_cli = tmp.path().join("usr").join("share").join("opencode").join("opencode-cli");
+        touch(&pkg_bin.join("opencode"));
+        touch(&pkg_cli);
+
+        assert_eq!(locate_in_dirs(&[real_bin.clone(), pkg_bin.clone()], false), Some(real_exe));
+        assert_eq!(locate_in_dirs(&[pkg_bin, real_bin], false), Some(pkg_cli));
+    }
+
+    #[test]
+    fn locate_opencode_cli_directory_or_missing_stays_unchanged() {
+        let tmp = TempDir::new("dir-or-missing");
+        let dir_bin = tmp.path().join("a").join("bin");
+        let dir_exe = dir_bin.join("opencode");
+        touch(&dir_exe);
+        std::fs::create_dir_all(tmp.path().join("a").join("share").join("opencode").join("opencode-cli")).unwrap();
+        assert_eq!(locate_in_dirs(&[dir_bin], false), Some(dir_exe));
+
+        let miss_bin = tmp.path().join("b").join("bin");
+        let miss_exe = miss_bin.join("opencode");
+        touch(&miss_exe);
+        std::fs::create_dir_all(tmp.path().join("b").join("share").join("opencode")).unwrap();
+        assert_eq!(locate_in_dirs(&[miss_bin], false), Some(miss_exe));
+    }
+
+    #[test]
+    fn locate_windows_lookup_ignores_linux_package_layout() {
+        let tmp = TempDir::new("win");
+        let bin = tmp.path().join("usr").join("bin");
+        let exe = bin.join("opencode.exe");
+        touch(&exe);
+        touch(&tmp.path().join("usr").join("share").join("opencode").join("opencode-cli"));
+        assert_eq!(locate_in_dirs(&[bin], true), Some(exe));
+
+        let posix_only = tmp.path().join("posix").join("bin");
+        touch(&posix_only.join("opencode"));
+        assert_eq!(locate_in_dirs(&[posix_only], true), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn locate_deb_package_through_merged_usr_bin_symlink() {
+        let tmp = TempDir::new("merged-usr");
+        let usr_bin = tmp.path().join("usr").join("bin");
+        let cli = tmp.path().join("usr").join("share").join("opencode").join("opencode-cli");
+        touch(&usr_bin.join("opencode"));
+        touch(&cli);
+        let root_bin = tmp.path().join("bin");
+        std::os::unix::fs::symlink(&usr_bin, &root_bin).unwrap();
+        let found = locate_in_dirs(&[root_bin], false).unwrap();
+        assert_eq!(std::fs::canonicalize(found).unwrap(), std::fs::canonicalize(&cli).unwrap());
     }
 }
