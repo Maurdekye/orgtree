@@ -312,6 +312,22 @@ fn file_references(
     Ok(())
 }
 
+/// Whether an OpenCode `mcp.<name>` entry looks like a flat server definition
+/// itself (as opposed to the `mcp.servers` map or `mcp.timeout` setting).
+#[nolog]
+fn is_direct_opencode_server(v: &Value) -> bool {
+    let Some(obj) = v.as_object() else {
+        return false;
+    };
+    obj.get("type").is_some_and(Value::is_string)
+        || obj
+            .get("command")
+            .is_some_and(|c| c.is_array() || c.is_string())
+        || obj.get("url").is_some_and(Value::is_string)
+        || obj.get("disabled").is_some_and(Value::is_boolean)
+        || obj.get("enabled").is_some_and(Value::is_boolean)
+}
+
 #[nolog]
 fn parse(source: &str, text: &str) -> Result<Vec<(String, Value)>, &'static str> {
     let text = text.trim_start_matches('\u{feff}');
@@ -333,6 +349,32 @@ fn parse(source: &str, text: &str) -> Result<Vec<(String, Value)>, &'static str>
     };
     match doc.get(key) {
         None => Ok(Vec::new()),
+        Some(Value::Object(m)) if source == "opencode" => {
+            // OpenCode 2.x (packages/core/src/config/normalize.ts::normalizeMcp + mergeMaps)
+            // reads current `mcp.servers` and deprecated flat `mcp.<name>`, skips `mcp.timeout`,
+            // keeps flat servers literally named `servers`/`timeout`, and lets `mcp.servers` win
+            // when a server name appears in both forms within the same file.
+            let mut entries = Map::new();
+            let mut nested = Map::new();
+            for (name, value) in m {
+                if name == "servers" && !is_direct_opencode_server(value) {
+                    if let Some(servers) = value.as_object() {
+                        for (k, v) in servers {
+                            nested.insert(k.clone(), v.clone());
+                        }
+                        continue;
+                    }
+                }
+                if name == "timeout" && !is_direct_opencode_server(value) {
+                    continue;
+                }
+                entries.insert(name.clone(), value.clone());
+            }
+            for (name, value) in nested {
+                entries.insert(name, value);
+            }
+            Ok(entries.into_iter().collect())
+        }
         Some(Value::Object(m)) => Ok(m.iter().map(|(n, v)| (n.clone(), v.clone())).collect()),
         _ => Err("invalid MCP section"),
     }
@@ -833,5 +875,216 @@ mod tests {
         assert!(args.iter().any(|a| a.contains("http_headers=")
             && a.contains("X-Api-Key")
             && a.contains("fixture")));
+    }
+
+    #[test]
+    fn mcp_import_opencode_mcp_servers_current_format() {
+        let text = r#"{
+            // OpenCode 2.x current format with JSONC comments and trailing commas
+            "mcp": {
+                "servers": {
+                    "local_srv": {
+                        "type": "local",
+                        "command": ["runner", "serve",],
+                        "environment": {"API_KEY": "{env:TOKEN}",},
+                    },
+                    "remote_srv": {
+                        "type": "remote",
+                        "url": "https://invalid.test/{env:TOKEN}",
+                        "headers": {"Authorization": "Bearer {env:TOKEN}",},
+                    },
+                },
+            },
+        }"#;
+        let defs = parse("opencode", text).unwrap();
+        let names: Vec<&str> = defs.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["local_srv", "remote_srv"]);
+        assert_eq!(
+            norm("opencode", defs[0].1.clone()),
+            json!({"command": "runner", "args": ["serve"], "env": {"API_KEY": "fixture-secret"}})
+        );
+        assert_eq!(
+            norm("opencode", defs[1].1.clone()),
+            json!({"type": "http", "url": "https://invalid.test/fixture-secret", "headers": {"Authorization": "Bearer fixture-secret"}})
+        );
+        assert!(parse("opencode", r#"{"mcp":{"servers":{}}}"#).unwrap().is_empty());
+
+        // Servers inside mcp.servers may themselves be named command, url, type, servers or timeout.
+        let tricky = r#"{"mcp":{"servers":{
+            "command":{"type":"local","command":["cmd-bin"]},
+            "url":{"type":"remote","url":"https://invalid.test/u"},
+            "type":{"type":"local","command":["type-bin"]},
+            "servers":{"type":"local","command":["srv-bin"]},
+            "timeout":{"type":"local","command":["to-bin"]}
+        }}}"#;
+        let tricky_names: Vec<String> = parse("opencode", tricky)
+            .unwrap()
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        assert_eq!(tricky_names, ["command", "url", "type", "servers", "timeout"]);
+    }
+
+    #[test]
+    fn mcp_import_opencode_mixed_flat_and_servers_precedence() {
+        // OpenCode v2.6.7 packages/core/src/config/normalize.ts (normalizeMcp -> mergeMaps)
+        // retains native mcp.servers over deprecated flat mcp.<name>, regardless of key order.
+        for text in [
+            r#"{
+                "mcp": {
+                    "both": {"type": "local", "command": ["from-flat"]},
+                    "flat_only": {"type": "local", "command": ["flat-bin"]},
+                    "servers": {
+                        "both": {"type": "local", "command": ["from-servers"]},
+                        "nested_only": {"type": "local", "command": ["nested-bin"]}
+                    }
+                }
+            }"#,
+            r#"{
+                "mcp": {
+                    "servers": {
+                        "both": {"type": "local", "command": ["from-servers"]},
+                        "nested_only": {"type": "local", "command": ["nested-bin"]}
+                    },
+                    "both": {"type": "local", "command": ["from-flat"]},
+                    "flat_only": {"type": "local", "command": ["flat-bin"]}
+                }
+            }"#,
+        ] {
+            let root = std::env::temp_dir().join(format!("orgtree-mcp-mixed-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&root).unwrap();
+            let config = root.join("opencode.json");
+            std::fs::write(&config, text).unwrap();
+            let cache = arc_swap::ArcSwap::from_pointee(McpRegistry::default());
+            let reg = read_cached(&cache, &[SourceFile { source: "opencode", path: config }], false);
+            let names: Vec<&str> = reg.servers.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names, ["both", "flat_only", "nested_only"]);
+            assert_eq!(reg.servers[0].1["command"], "from-servers");
+            assert_eq!(reg.servers[1].1["command"], "flat-bin");
+            assert_eq!(reg.servers[2].1["command"], "nested-bin");
+            std::fs::remove_dir_all(&root).unwrap();
+        }
+    }
+
+    #[test]
+    fn mcp_import_opencode_timeout_setting_skipped() {
+        for text in [
+            r#"{"mcp":{"timeout":{"startup":10000,"catalog":5000,"execution":30000},"servers":{"docs":{"type":"local","command":["runner"]}}}}"#,
+            r#"{"mcp":{"timeout":5000,"servers":{"docs":{"type":"local","command":["runner"]}}}}"#,
+        ] {
+            let defs = parse("opencode", text).unwrap();
+            let names: Vec<&str> = defs.iter().map(|(n, _)| n.as_str()).collect();
+            assert_eq!(names, ["docs"]);
+        }
+        assert!(parse("opencode", r#"{"mcp":{"timeout":{"startup":5000}}}"#).unwrap().is_empty());
+    }
+
+    #[test]
+    fn mcp_import_opencode_flat_servers_named_servers_or_timeout() {
+        for (name, body) in [
+            ("servers", r#"{"type":"local","command":["srv-bin"]}"#),
+            ("servers", r#"{"command":["srv-bin"]}"#),
+            ("servers", r#"{"url":"https://invalid.test/srv"}"#),
+            ("timeout", r#"{"type":"remote","url":"https://invalid.test/to"}"#),
+            ("timeout", r#"{"command":["to-bin"]}"#),
+            ("timeout", r#"{"url":"https://invalid.test/to"}"#),
+        ] {
+            let text = format!(r#"{{"mcp":{{"{name}":{body}}}}}"#);
+            let defs = parse("opencode", &text).unwrap();
+            assert_eq!(defs.len(), 1, "case {name}: {body}");
+            assert_eq!(defs[0].0, name);
+            assert!(normalize("opencode", &defs[0].0, &defs[0].1, &|_| None).unwrap().is_some());
+        }
+        // Flat server named "servers" alongside a real mcp.timeout setting: keep "servers", skip "timeout".
+        let combined = r#"{"mcp":{"servers":{"type":"local","command":["srv-bin"]},"timeout":{"startup":5000}}}"#;
+        let defs = parse("opencode", combined).unwrap();
+        assert_eq!(defs.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["servers"]);
+    }
+
+    #[test]
+    fn mcp_import_opencode_disabled_in_either_form_not_offered() {
+        let text = r#"{
+            "mcp": {
+                "flat_off_disabled": {"type": "local", "command": ["a"], "disabled": true},
+                "flat_off_enabled": {"type": "local", "command": ["b"], "enabled": false},
+                "override_off": {"type": "local", "command": ["old-on"]},
+                "override_on": {"type": "local", "command": ["old-off"], "enabled": false},
+                "servers": {
+                    "nested_off_disabled": {"type": "local", "command": ["c"], "disabled": true},
+                    "nested_off_enabled": {"type": "local", "command": ["d"], "enabled": false},
+                    "nested_on": {"type": "local", "command": ["ok"]},
+                    "override_off": {"type": "local", "command": ["new-off"], "disabled": true},
+                    "override_on": {"type": "local", "command": ["new-on"]}
+                }
+            }
+        }"#;
+        let root = std::env::temp_dir().join(format!("orgtree-mcp-dis-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config = root.join("opencode.json");
+        std::fs::write(&config, text).unwrap();
+        let cache = arc_swap::ArcSwap::from_pointee(McpRegistry::default());
+        let reg = read_cached(&cache, &[SourceFile { source: "opencode", path: config }], false);
+        let names: Vec<&str> = reg.servers.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["nested_on", "override_on"]);
+        assert_eq!(reg.servers[1].1["command"], "new-on");
+        std::fs::remove_dir_all(&root).unwrap();
+
+        // Disabled-only flat server literally named "servers" is kept as a flat entry (not unpacked).
+        for flat_disabled in [
+            r#"{"mcp":{"servers":{"disabled":true}}}"#,
+            r#"{"mcp":{"servers":{"enabled":false}}}"#,
+        ] {
+            let defs = parse("opencode", flat_disabled).unwrap();
+            assert_eq!(defs.len(), 1);
+            assert_eq!(defs[0].0, "servers");
+            assert!(normalize("opencode", &defs[0].0, &defs[0].1, &|_| None).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn mcp_import_opencode_file_and_env_references_both_forms() {
+        let root = std::env::temp_dir().join(format!("orgtree-mcp-refs-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&root).unwrap();
+        let config = root.join("opencode.jsonc");
+        let token = root.join("token.txt");
+        std::fs::write(&token, "file-secret-1\n").unwrap();
+        std::fs::write(
+            &config,
+            r#"{
+                "mcp": {
+                    "flat_remote": {"type": "remote", "url": "https://invalid.test/flat", "headers": {"Authorization": "{file:token.txt}"}},
+                    "servers": {
+                        "nested_remote": {"type": "remote", "url": "https://invalid.test/nested", "headers": {"Authorization": "{file:token.txt}"}}
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+        let files = [SourceFile { source: "opencode", path: config.clone() }];
+        let cache = arc_swap::ArcSwap::from_pointee(McpRegistry::default());
+        let first = read_cached(&cache, &files, false);
+        assert_eq!(first.servers.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(), ["flat_remote", "nested_remote"]);
+        assert_eq!(first.servers[0].1["headers"]["Authorization"], "file-secret-1");
+        assert_eq!(first.servers[1].1["headers"]["Authorization"], "file-secret-1");
+
+        std::fs::write(&token, "file-secret-2-longer").unwrap();
+        let second = read_cached(&cache, &files, false);
+        assert_eq!(second.servers[0].1["headers"]["Authorization"], "file-secret-2-longer");
+        assert_eq!(second.servers[1].1["headers"]["Authorization"], "file-secret-2-longer");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn mcp_import_other_harnesses_unchanged() {
+        for (source, text) in [
+            ("claude-code", r#"{"mcpServers":{"servers":{"nested":{"command":"x"}},"timeout":{"startup":5000},"ok":{"command":"run"}}}"#),
+            ("antigravity", r#"{"mcpServers":{"servers":{"nested":{"command":"x"}},"timeout":{"startup":5000},"ok":{"command":"run"}}}"#),
+            ("muse", r#"{"mcp_servers":{"servers":{"nested":{"command":"x"}},"timeout":{"startup":5000},"ok":{"command":"run"}}}"#),
+            ("codex-cli", "[mcp_servers.servers.nested]\ncommand='x'\n[mcp_servers.timeout]\nstartup=5000\n[mcp_servers.ok]\ncommand='run'\n"),
+        ] {
+            let mut names: Vec<String> = parse(source, text).unwrap().into_iter().map(|(n, _)| n).collect();
+            names.sort();
+            assert_eq!(names, ["ok", "servers", "timeout"], "source {source}");
+        }
     }
 }

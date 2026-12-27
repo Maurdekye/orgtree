@@ -10,7 +10,7 @@ those files, or imports project/agent configurations recursively.
 | Codex | `$CODEX_HOME/config.toml`, otherwise `~/.codex/config.toml` | `mcp_servers` |
 | Antigravity | `~/.gemini/config/mcp_config.json`; compatibility locations `~/.gemini/antigravity/mcp_config.json`, `~/.gemini/antigravity-cli/mcp_config.json`, `~/.antigravity/mcp_config.json` | `mcpServers` |
 | Muse | `$XDG_CONFIG_HOME/muse/settings.json`, otherwise `~/.config/muse/settings.json` | `mcp_servers` |
-| OpenCode | `$XDG_CONFIG_HOME/opencode/opencode.json` and `.jsonc` (default `~/.config`); explicit `OPENCODE_CONFIG_DIR` files and `OPENCODE_CONFIG` | `mcp` |
+| OpenCode | `$XDG_CONFIG_HOME/opencode/opencode.json` and `.jsonc` (default `~/.config`); explicit `OPENCODE_CONFIG_DIR` files and `OPENCODE_CONFIG` | `mcp.servers` and legacy flat `mcp` |
 
 Presence of the installed executable gates each source; sign-in is not needed.
 Explicit environment roots are ignored in the synthetic rig, which uses only its
@@ -21,9 +21,13 @@ contents or parser error snippets. Configs and referenced files are capped at
 4 MiB each.
 
 Supported portable definitions are stdio command/arguments/environment and
-HTTP URL/headers (Claude's SSE marker is retained). OpenCode command arrays and
-`environment`, Antigravity `serverUrl`, and Codex `http_headers`, `env_vars`,
-`env_http_headers` and `bearer_token_env_var` are converted to that shape.
+HTTP URL/headers (Claude's SSE marker is retained). OpenCode reads both the
+current `mcp.servers` object and deprecated flat `mcp.<name>` entries (with
+`mcp.servers` winning on a same-name conflict in one file, `mcp.timeout`
+skipped without a warning, and flat servers literally named `servers` or
+`timeout` preserved), plus command arrays and `environment`; Antigravity
+`serverUrl`, and Codex `http_headers`, `env_vars`, `env_http_headers` and
+`bearer_token_env_var` are converted to that shape.
 Claude/Muse/Antigravity `${VAR}` references and `${VAR:-fallback}`, OpenCode
 `{env:VAR}` and `{file:path}` references are resolved locally. Missing required
 references skip an entry. File paths are relative to the OpenCode config file,

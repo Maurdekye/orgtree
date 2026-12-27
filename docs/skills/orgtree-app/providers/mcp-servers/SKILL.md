@@ -20,7 +20,7 @@ Each source is read only when its harness executable is installed. `~` below mea
 | Codex | `$CODEX_HOME/config.toml`, otherwise `~/.codex/config.toml` | TOML `mcp_servers` |
 | Antigravity | `~/.gemini/config/mcp_config.json`, `~/.gemini/antigravity/mcp_config.json`, `~/.gemini/antigravity-cli/mcp_config.json`, `~/.antigravity/mcp_config.json` | JSON `mcpServers` |
 | Muse | `$XDG_CONFIG_HOME/muse/settings.json`, otherwise `~/.config/muse/settings.json` | JSON `mcp_servers` |
-| OpenCode | `$XDG_CONFIG_HOME/opencode/opencode.json` and `opencode.jsonc`, otherwise under `~/.config`; additionally those filenames in `$OPENCODE_CONFIG_DIR`, then the explicit `$OPENCODE_CONFIG` file | JSON/JSONC `mcp`, including comments and trailing commas |
+| OpenCode | `$XDG_CONFIG_HOME/opencode/opencode.json` and `opencode.jsonc`, otherwise under `~/.config`; additionally those filenames in `$OPENCODE_CONFIG_DIR`, then the explicit `$OPENCODE_CONFIG` file | JSON/JSONC `mcp.servers` (current) and legacy flat `mcp`, including comments and trailing commas |
 
 This reader does not recursively import project or agent configurations. Generated Orgtree scratch/plugin paths and `.orgtree-mcp.json` are excluded, as are the `orgtree` server and commands whose arguments contain `mcp-bridge`. Missing, malformed, oversized, disabled and unsupported entries are skipped. Config files and OpenCode referenced files are limited to 4 MiB each.
 
@@ -44,8 +44,10 @@ args = ["serve"]
 ```
 
 ```json
-{"mcp":{"docs":{"type":"local","command":["example-runner","serve"]}}}
+{"mcp":{"servers":{"docs":{"type":"local","command":["example-runner","serve"]}}}}
 ```
+
+OpenCode's deprecated flat form (`{"mcp":{"docs":{...}}}`) is also read, including alongside `mcp.servers` in the same file; when a name appears in both forms in one file, `mcp.servers` wins (matching OpenCode 2.x). `mcp.timeout` is skipped as a setting, while a flat server literally named `servers` or `timeout` keeps working.
 
 These are illustrative source snippets, not instructions to install or execute that command. Harness-private OAuth stores and nonportable options are not migrated. A remote MCP requiring OAuth can still need authentication in its destination harness.
 
