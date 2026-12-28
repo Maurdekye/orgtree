@@ -28,10 +28,12 @@ export function formatInviteExpiry(iso?: string): { text: string; at: number | n
 const originOf = (address: string): string => {
   try { return new URL(address).origin } catch { return address.trim().replace(/\/+$/, '').toLowerCase() }
 }
-/** Which of an organization's hubs an invite is for, by address ONLY: the hub id in a file is whatever its writer put there. */
-export function hubOfInvite<H extends { address: string; connected: boolean }>(addresses: readonly string[], hubs: readonly H[]): { hub: H; address: string } | null {
+/** Which of an organization's hubs an invite is for, by address ONLY: the hub id in a file is whatever its writer put there.
+ *  `own`: the other addresses of this computer's hub, from its own settings; the organization uses it at the local one. */
+export function hubOfInvite<H extends { id: string; address: string; connected: boolean }>(addresses: readonly string[], hubs: readonly H[], own: readonly string[] = []): { hub: H; address: string } | null {
   const mine = addresses.flatMap(address => {
-    const hub = hubs.find(h => originOf(h.address) === originOf(address))
+    const at = originOf(address)
+    const hub = hubs.find(h => originOf(h.address) === at) ?? (own.some(o => originOf(o) === at) ? hubs.find(h => h.id === 'local') : undefined)
     return hub ? [{ hub, address }] : []
   })
   return mine.find(x => x.hub.connected) ?? mine[0] ?? null

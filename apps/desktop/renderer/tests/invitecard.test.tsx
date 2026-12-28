@@ -35,6 +35,7 @@ function served(t: TestContext, content: string | (() => Response), accept: () =
     // the app's own list of other computers, read by every page
     if (url !== '/api/app/records') asked.push(`${init?.method ?? 'GET'} ${url}`)
     if (url === href) return typeof content === 'string' ? new Response(content) : content()
+    if (url === '/api/desktop/hub') return json({ status: { addresses: ['http://127.0.0.1:7370', 'http://192.0.2.7:7370', 'http://desk.tail.example:7371'] } })
     if (url === '/api/orgs') return json([{ slug: 'other', name: 'Other' }, { slug: org, name: 'Mine' }])
     if (url.endsWith('/net/accept-invite')) return accept()
     return json({})
@@ -97,6 +98,22 @@ test('IC3 a hub the organization has is found by address, never by the hub id in
   assert.ok(button(el).querySelector('.oi-dot.mix'))
   await inAct(() => publishOrgHubs(s.org, [hub({ address: 'https://stranger.example.net', connected: false, token_error: 'hub_token_expired' } as Partial<NetHub>)]))
   assert.match(button(el).textContent!, /Access token expired/)
+})
+
+test('IC3b an invite for the hub hosted on this computer shows the organization\'s state with it, by the hub\'s own settings and never by the file', async t => {
+  const local = hub({ id: 'local', address: 'http://127.0.0.1:7370', name: 'Desk hub' })
+  // a file may claim anything: another address with this hub's name and id stays a stranger's
+  const claims = served(t, invite({ hubs: ['https://stranger.example.net'], hub_name: 'Desk hub', hub_id: 'own-id' }))
+  publishOrgHubs(claims.org, [local])
+  assert.match(button(await card(t, claims)).textContent!, /Not joined/)
+  assert.ok(claims.asked.includes('GET /api/desktop/hub'), 'the engine says where its own hub answers')
+  const s = served(t, invite({ hubs: ['http://desk.tail.example:7371'], hub_name: 'x' }))
+  publishOrgHubs(s.org, [local])
+  const el = await card(t, s)
+  assert.match(button(el).textContent!, /Desk hub.*http:\/\/desk\.tail\.example:7371.*Connected/)
+  // an organization that does not use this computer's hub has not joined it
+  await inAct(() => publishOrgHubs(s.org, [hub({ address: 'https://elsewhere.example' })]))
+  assert.match(button(el).textContent!, /Not joined/)
 })
 
 test('IC4 a file without an address says so and gives no state, until it was joined from here', async t => {

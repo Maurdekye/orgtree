@@ -1553,7 +1553,8 @@ but give it a longer timeout, say an hour" (23:06Z mac1516a71553); "Yes, widen t
   stands in for the file card in `filecard.tsx` (transcript, Files), `mail.tsx` `MailAttachments` and
   `events/segments.tsx`; the same texts and states as Hubchat's. It fetches the file from the engine's file route only,
   keeps the parsed preview and never the code, and reads the file again on the click. "Has this hub" is by address
-  (`hubOfInvite`), never by the file's `hub_id`. `canvas/orghubs.ts` publishes the org's hubs to it: do not pass the
+  (`hubOfInvite`), never by the file's `hub_id`; an invite for this computer's own hub is known by `status.addresses` of
+  `GET /api/desktop/hub` (`mailhub.rs` `own_addresses`: its settings and this computer's addresses, no request). `canvas/orghubs.ts` publishes the org's hubs to it: do not pass the
   tree or a context instead, that draws every open desk for each change. The dialog opens in the card's own window
   (`owner`). Tests `invitecard.test.tsx` IC1-IC10. Attachments of a docket item keep their chip.
 - **Agents invite people with invite files (USER 2026-12-28 `m48a9037b3d56`, `m918dcb0f85dc`):** `HUB_INVITES` in

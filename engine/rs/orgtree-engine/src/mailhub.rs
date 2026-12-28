@@ -779,6 +779,24 @@ pub async fn stop(engine: &Arc<Engine>) {
     engine.hub.address.store(None);
 }
 
+/// Every address this computer's own hub answers at, from its settings and this computer's addresses alone: loopback, and
+/// where the main port or the relay-only door is open to others. For telling that an address someone wrote down (an
+/// invite file) is this hub; nothing is asked of any address.
+#[nolog]
+fn own_addresses(port: u64, exposed: bool, door: Option<&str>, others: &[String]) -> Vec<String> {
+    let mut out = vec![format!("http://127.0.0.1:{port}"), format!("http://localhost:{port}")];
+    if exposed {
+        out.extend(others.iter().map(|h| format!("http://{h}:{port}")));
+    }
+    match door {
+        Some("0.0.0.0") => out.extend(others.iter().map(|h| format!("http://{h}:{PUBLIC_LISTENER_PORT}"))),
+        // open to one network: its address, and the name that stands for it
+        Some(at) => out.extend(others.iter().filter(|h| *h == at || h.parse::<std::net::Ipv4Addr>().is_err()).map(|h| format!("http://{h}:{PUBLIC_LISTENER_PORT}"))),
+        None => {}
+    }
+    out
+}
+
 /// `GET /api/desktop/hub`: the hosting settings and the hub's live status.
 #[logged]
 pub async fn hosting(engine: &Arc<Engine>) -> Value {
@@ -789,6 +807,13 @@ pub async fn hosting(engine: &Arc<Engine>) -> Value {
     let health = if st.running { healthz_local(engine, &address, Duration::from_secs(2)).await } else { None };
     let h = health.clone().unwrap_or(Value::Null);
     let supports_secure_hubs = h["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "secure_hubs"));
+    let exposed = cfg["bind"] == json!("0.0.0.0");
+    let others: Vec<String> = if exposed || st.door.is_some() {
+        let ts = crate::phone::tailscale_cached(engine, Duration::from_secs(300)).await;
+        [crate::phone::lan_ipv4(), ts.ipv4, ts.dns].into_iter().flatten().collect()
+    } else {
+        Vec::new()
+    };
     let mut out = json!({
         "version": 2, "port": port, "bind": cfg["bind"], "name": cfg["name"], "retention_days": cfg["retention_days"],
         "org_retention_days": cfg["org_retention_days"], "public_listener": cfg["public_listener"],
@@ -798,7 +823,7 @@ pub async fn hosting(engine: &Arc<Engine>) -> Value {
         "public_listener_port": PUBLIC_LISTENER_PORT,
         "status": {
             "running": st.running, "healthy": health.is_some(), "address": address,
-            "exposed": cfg["bind"] == json!("0.0.0.0"),
+            "exposed": exposed, "addresses": own_addresses(port, exposed, st.door.as_deref(), &others),
             "hub_name": h["name"], "hub_version": h["version"], "hub_id": h["hub_id"],
             "orgs": h["orgs"], "queued": h["queued"],
             "secure": h["secure"], "supports_secure_hubs": supports_secure_hubs,
@@ -1436,6 +1461,18 @@ mod cli_contract_tests {
         assert!(create_token_args("   ", "member", None).is_err());
         assert!(create_token_args("test", "admin", None).is_err());
         assert!(create_token_args("test", "member", Some("30 d")).is_err());
+    }
+
+    #[test]
+    fn own_addresses_name_only_where_the_hub_is_open() {
+        let others: Vec<String> = ["192.0.2.7", "100.64.0.9", "desk.tail.example"].map(String::from).to_vec();
+        let local = ["http://127.0.0.1:7370", "http://localhost:7370"];
+        assert_eq!(own_addresses(7370, false, None, &others), local, "this computer only");
+        let all = own_addresses(7370, true, Some("0.0.0.0"), &others);
+        assert_eq!(all.len(), 8);
+        assert!(all.contains(&"http://192.0.2.7:7370".into()) && all.contains(&"http://desk.tail.example:7371".into()));
+        // the door for one network: not the other network's address
+        assert_eq!(own_addresses(7370, false, Some("100.64.0.9"), &others)[2..], ["http://100.64.0.9:7371", "http://desk.tail.example:7371"]);
     }
 
     #[test]

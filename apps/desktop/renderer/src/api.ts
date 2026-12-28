@@ -2043,6 +2043,9 @@ export interface HubAccessOverview {
   invites: HubAccessInvite[]
   streams?: { open?: number; welcomed?: number; with_token?: number; without_token?: number } | null
 }
+/** Every address this computer's own hub answers at, from its settings; none from an older engine. */
+export const getOwnHubAddresses = (): Promise<string[]> =>
+  req<{ status?: { addresses?: string[] } }>('/api/desktop/hub').then(h => h.status?.addresses ?? [])
 export const getHubAccess = (): Promise<HubAccessOverview> => req('/api/desktop/hub/access')
 export const createHubToken = (body: { label: string; kind: 'member' | 'operator'; expires?: string }): Promise<HubAccessToken & { token: string }> =>
   req('/api/desktop/hub/tokens', {

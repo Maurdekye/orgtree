@@ -13,7 +13,7 @@ import { useContextMenu, useCopyFeedback } from './contextmenu'
 import { downloadFile } from './filedownload'
 import { hubStatusText } from './hubstatus'
 import { openInviteFileDialog } from './invitefiledialog'
-import { useOrgHubs } from './orghubs'
+import { useOrgHubs, useOwnHubAddresses } from './orghubs'
 
 type Read = { st: 'loading' | 'away' } | { st: 'ok'; preview: ParsedInvitePreview } | { st: 'bad'; why: string }
 interface Try { busy: boolean; error?: string; joined?: string }
@@ -57,10 +57,10 @@ const SHOWN = 3
 const dotOf = (h: NetHub): string => h.connected ? ' ok' : !h.enabled ? '' : h.token_error ? ' bad' : h.error ? ' mix' : ''
 
 /** Everything the card says, from the file, the organization's hubs and the last try. */
-export function inviteView(file: ParsedInvitePreview, hubs: readonly NetHub[] | null, tried?: Try) {
+export function inviteView(file: ParsedInvitePreview, hubs: readonly NetHub[] | null, tried?: Try, own: readonly string[] = []) {
   // a file without an address is known by the hub joined with it, until Orgtree restarts
   const urls = file.hubs.length || !tried?.joined ? file.hubs : [tried.joined]
-  const mine = hubOfInvite(urls, hubs ?? [])
+  const mine = hubOfInvite(urls, hubs ?? [], own)
   const known = file.hubs.length || mine ? mine ? [mine.address, ...urls.filter(u => u !== mine.address)] : urls : []
   const name = mine ? mine.hub.name || (mine.hub.id === 'local' ? 'This computer' : '') || file.hubName : file.hubName
   return {
@@ -90,7 +90,8 @@ export function InviteCard({ href, name, note, fallback }: { href: string; name:
   const menu = useContextMenu()
   const [, draw] = useState(0)
   useEffect(() => { if (!away) void readInvite(href) }, [href, away])
-  const view = read.st === 'ok' ? inviteView(read.preview, hubs, tried) : null
+  const own = useOwnHubAddresses(read.st === 'ok' && !!hubs?.some(h => h.id === 'local') && !hubOfInvite(read.preview.hubs, hubs))
+  const view = read.st === 'ok' ? inviteView(read.preview, hubs, tried, own) : null
   const ends = view?.expiry && !view.expiry.expired ? view.expiry.at : null
   useEffect(() => {
     if (ends === null) return
