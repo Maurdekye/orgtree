@@ -986,6 +986,8 @@ async fn cli_json(engine: &Engine, args: &[String]) -> Result<Value, String> {
         .env("HUB_DATA", &data)
         .env("HUB_DATABASE_URL", &db.url)
         .env("HUB_DATABASE_PASSWORD", &db.password)
+        // an invite file names the hub, as its running process does
+        .env("HUB_NAME", engine.hub.hosting_config()["name"].as_str().unwrap_or(""))
         .env_remove("ORGTREE_V2_TOKEN")
         .env_remove("ORGTREE_DATA")
         .env_remove("ELECTRON_RUN_AS_NODE")
@@ -1212,7 +1214,14 @@ pub async fn access_overview(engine: &Arc<Engine>) -> Result<Value, String> {
         let id = t["id"].as_str().unwrap_or("");
         t["managed"] = json!(engine.net.tokens.is_managed_local_id(engine, id));
     }
-    let invites = extract_invite_list(&invites_raw);
+    let mut invites = extract_invite_list(&invites_raw);
+    // which agent created it (`orgtree_hub_invite`); without one it is the user's own
+    let by = crate::tools::hub_invite::creators(engine, None).await.unwrap_or_default();
+    for i in &mut invites {
+        if let Some(who) = i["id"].as_str().and_then(|id| by.get(id)) {
+            i["created_by"] = who.clone();
+        }
+    }
     let streams = if st.running {
         crate::net::recent::ui_data_json(engine, &address)
             .await
@@ -1315,6 +1324,53 @@ pub async fn create_invite(
         v["qr"] = json!(crate::phone::qr_svg(&qr_url));
     }
     Ok(v)
+}
+
+/// Can the hub hosted here make invites now? `Ok(whether it requires access tokens)`, or why not and what to do.
+#[nolog]
+pub async fn invites_ready(engine: &Arc<Engine>) -> Result<bool, String> {
+    let st = engine.hub.state.load_full();
+    let Some(address) = engine.hub.address.load_full().filter(|_| hosts() && st.running) else {
+        return Err(format!(
+            "the mail hub on this computer isn't running{}. Ask the user to look in App settings > Mail hub; for a hub on another computer, its own operator creates the invite",
+            st.error.as_ref().map(|e| format!(" ({e})")).unwrap_or_default()
+        ));
+    };
+    let health = healthz_local(engine, address.as_str(), Duration::from_secs(5)).await.ok_or("the mail hub on this computer doesn't answer right now; try again shortly")?;
+    if !health["features"].as_array().is_some_and(|fs| fs.iter().any(|f| f == "secure_hubs")) {
+        return Err("the mail hub on this computer is too old for invites (Mail hub 2.10.1 or later); the user gets it with an Orgtree update".into());
+    }
+    Ok(engine.hub.config.load_full()["secure"].as_bool().unwrap_or(false))
+}
+
+/// The address `Create invite…` suggests, when others can reach it.
+#[nolog]
+pub async fn reachable_hub_url(engine: &Arc<Engine>) -> Option<String> {
+    Some(shareable_hub_url(engine).await).filter(|u| !u.starts_with("http://127."))
+}
+
+#[nolog]
+fn create_invite_file_args(label: &str, uses: u32, expires: &str, address: Option<&str>, path: &std::path::Path) -> Result<Vec<String>, String> {
+    let mut args = create_invite_args(label, uses, expires, None)?;
+    match address {
+        Some(a) => args.extend(["--hub".into(), a.to_string()]),
+        None => args.push("--no-hub".into()),
+    }
+    args.extend(["--out".into(), path.to_string_lossy().into_owned()]);
+    Ok(args)
+}
+
+/// `create_invite`, with the hub writing the invite file to `path`, which must not exist. The answer is without the code.
+#[nolog]
+pub async fn create_invite_file(engine: &Arc<Engine>, label: &str, uses: u32, expires: &str, address: Option<&str>, path: &std::path::Path) -> Result<Value, String> {
+    let v = cli_json(engine, &create_invite_file_args(label, uses, expires, address, path)?).await?;
+    Ok(json!({ "id": v["id"], "label": v["label"], "uses": v["max_uses"], "expires_at": v["expires_at"] }))
+}
+
+/// The invites that can still be used, as the hub lists them (never with a code).
+#[nolog]
+pub async fn active_invites(engine: &Arc<Engine>) -> Result<Vec<Value>, String> {
+    Ok(extract_invite_list(&cli_json(engine, &["invite".into(), "list".into(), "--json".into()]).await?))
 }
 
 /// `DELETE /api/desktop/hub/invites/{id}`: revoke an invite code.
@@ -1461,6 +1517,17 @@ mod cli_contract_tests {
         assert!(create_token_args("   ", "member", None).is_err());
         assert!(create_token_args("test", "admin", None).is_err());
         assert!(create_token_args("test", "member", Some("30 d")).is_err());
+    }
+
+    #[test]
+    fn an_invite_file_is_written_by_the_hub_with_an_address_or_without_one() {
+        let path = std::path::Path::new("D:/x/alex.mailhub-invite");
+        let base = ["invite", "create", "--label", "Alex", "--uses", "1", "--expires", "24h", "--json"];
+        let with = create_invite_file_args("Alex", 1, "24h", Some("https://hub.example"), path).unwrap();
+        assert_eq!(strs(&with), [&base[..], &["--hub", "https://hub.example", "--out", "D:/x/alex.mailhub-invite"]].concat());
+        let without = create_invite_file_args("Alex", 1, "24h", None, path).unwrap();
+        assert_eq!(strs(&without), [&base[..], &["--no-hub", "--out", "D:/x/alex.mailhub-invite"]].concat());
+        assert!(create_invite_file_args("Alex", 1001, "24h", None, path).is_err(), "the app's own limits");
     }
 
     #[test]

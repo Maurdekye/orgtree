@@ -59,7 +59,7 @@ pub fn intersect(child: &Value, parent: &Value) -> Value {
 pub fn required(name: &str) -> Option<&'static [&'static str]> {
     Some(match name.strip_prefix("orgtree_")? {
         "status" | "next_turn" | "session" | "interrupt" => &[],
-        "apps" | "org_logo" => &["orgmod"],
+        "apps" | "org_logo" | "hub_invite" => &["orgmod"],
         "work" => &["docket"],
         "staff" => &["docket", "team"],
         "hire" | "project" | "rehire" | "retire" | "dissolve" | "move" | "reorder" | "rename" | "reallocate"

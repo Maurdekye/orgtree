@@ -1127,6 +1127,7 @@
     "tool-thread",
     "tool-react",
     "tool-feed",
+    "tool-hub-invite",
     "tool-list-orgs",
     "mail-basics",
     "chain-and-audiences",
@@ -1505,6 +1506,37 @@
     "tool-inbox",
     "tool-watchdog",
     "do-not-disturb"
+   ]
+  },
+  {
+   "path": "orgtree-working/mail/tool-hub-invite",
+   "name": "orgtree-tool-hub-invite",
+   "level": 3,
+   "kind": "tool",
+   "covers": [
+    "orgtree_hub_invite"
+   ],
+   "tool_group": "orgmod",
+   "purpose": "Create an invite file for the mail hub this Orgtree hosts; list or revoke invites agents of the org created.",
+   "must_cover": [
+    "when to use it and when not",
+    "every parameter/action with defaults and limits from the definition",
+    "refusals and error texts agents hit",
+    "sending the file to one person and deleting it",
+    "a minimal correct example call"
+   ],
+   "sources": [
+    "engine/rs/orgtree-engine/src/tools/hub_invite.rs",
+    "engine/rs/orgtree-engine/src/mailhub.rs create_invite_file()",
+    "engine/rs/orgtree-engine/src/tools/defs.rs build_tool_hub_invite()"
+   ],
+   "writer": "desk-parity-opus",
+   "status": "fixed",
+   "registered": false,
+   "see_also": [
+    "org-mailbox",
+    "external-mail",
+    "tool-transfers"
    ]
   },
   {

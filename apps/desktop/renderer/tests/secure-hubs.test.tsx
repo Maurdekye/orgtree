@@ -82,7 +82,10 @@ test('HostHub Access control toggle confirms before turning secure on and lists 
               managed: true,
             },
           ],
-          invites: [],
+          invites: [
+            { id: 'inv_a', label: 'Alex', max_uses: 1, uses: 0, created_at: '2026-12-28T10:00:00Z', expires_at: '2099-01-01T10:00:00Z', created_by: { agent: 'rhea', org: 'Workshop', slug: 'workshop', at: '2026-12-28T10:00:00Z' } },
+            { id: 'inv_b', label: 'My phone', max_uses: 1, uses: 0, created_at: '2026-12-28T10:00:00Z', expires_at: '2099-01-01T10:00:00Z' },
+          ],
         }),
         { headers: { 'Content-Type': 'application/json' } },
       )
@@ -104,6 +107,9 @@ test('HostHub Access control toggle confirms before turning secure on and lists 
     assert.match(text, /Create invite/i, 'Create invite button must be available even while secure=false for staging')
     assert.match(text, /Create token/i, 'Create token button must be available even while secure=false for staging')
     assert.match(text, /Orgtree local organizations/, 'Managed local token must appear in token list')
+    const invites = [...view.el.querySelectorAll('ul[aria-label="Active hub invites"] li')].map(li => li.textContent!)
+    assert.match(invites[0]!, /Alex.*created by rhea \(Workshop\)/, 'an agent’s invite says who created it')
+    assert.doesNotMatch(invites[1]!, /created by/, 'the user’s own says nothing')
 
     const toggle = view.el.querySelector<HTMLInputElement>('input[type="checkbox"][aria-label*="Require access tokens" i]')
       ?? [...view.el.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find(c =>

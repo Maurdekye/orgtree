@@ -51,5 +51,5 @@ export const ORGTREE_GROUPS: ReadonlyArray<readonly [OrgtreeToolGroup, string, s
   ['watchdogs', 'Watchdogs', 'Create and manage persistent watchers. Command watchers also need Run commands.'],
   ['runtime', 'Runtime and accounts', 'Interrupt, halt or resume agents, change their account and inspect capacity marks.'],
   ['user', 'User questions and delivery', 'Ask questions, present documents, send files and request more scope or credits.'],
-  ['orgmod', 'Org-modifying tools', 'Manage Apps and saved panels; set or remove the organization logo, with logging and undo history.'],
+  ['orgmod', 'Org-modifying tools', 'Manage Apps and saved panels; set or remove the organization logo, with logging and undo history; create invite files for the mail hub on this computer (only agents that hold the org mailbox).'],
 ]

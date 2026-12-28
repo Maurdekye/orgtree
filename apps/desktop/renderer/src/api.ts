@@ -2034,6 +2034,8 @@ export interface HubAccessInvite {
   token_ttl_secs?: number | null
   revoked_at?: string | null
   active?: boolean
+  /** the agent that made it with orgtree_hub_invite; absent: the user's own */
+  created_by?: { agent: string; org: string; slug: string; at: string }
 }
 export interface HubAccessOverview {
   secure?: boolean

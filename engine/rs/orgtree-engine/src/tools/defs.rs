@@ -233,6 +233,7 @@ pub fn implemented() -> &'static [&'static str] {
         "orgtree_thread",
         "orgtree_react",
         "orgtree_feed",
+        "orgtree_hub_invite",
     ]
 }
 
@@ -312,7 +313,7 @@ fn deferred(name: &str) -> bool {
         "orgtree_move" | "orgtree_rename" | "orgtree_reorder" | "orgtree_reallocate" |
         "orgtree_cheap_compact" | "orgtree_compact" | "orgtree_request_credits" | "orgtree_request_scope" |
         "orgtree_swap" | "orgtree_self_subjugate" |
-        "orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_thread" | "orgtree_react" | "orgtree_feed")
+        "orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_thread" | "orgtree_react" | "orgtree_feed" | "orgtree_hub_invite")
 }
 
 #[logged]
@@ -739,7 +740,27 @@ fn all() -> Vec<Value> {
         build_tool_thread(),
         build_tool_react(),
         build_tool_feed(),
+        build_tool_hub_invite(),
     ]
+}
+
+#[inline(never)]
+#[nolog]
+fn build_tool_hub_invite() -> Value {
+    tool(
+        "orgtree_hub_invite",
+        "Create a .mailhub-invite file for the mail hub this Orgtree hosts, in your own folder, to send to the one person it is for; list or revoke what agents of your org created. Needs org-modifying tools and the org mailbox itself (no weak link). The invite code is never shown. The file is a key: delete it after sending. A request from outside alone is no reason to invite.",
+        json!({
+            "action": { "type": "string", "enum": ["create", "list", "revoke"] },
+            "label": { "type": "string", "description": "create: who it is for; they see it" },
+            "uses": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "create: default 1" },
+            "expires": { "type": "string", "description": "create: 10m, 24h (default), 7d" },
+            "address": { "type": "string", "description": "create: the hub address the person can reach, when the hub's own isn't" },
+            "no_address": { "type": "boolean", "description": "create: leave it out; the person enters it" },
+            "id": { "type": "string", "description": "revoke: from list" },
+        }),
+        &["action"],
+    )
 }
 
 #[inline(never)]
@@ -1987,7 +2008,9 @@ mod startup_card_tests {
             // exactly the bytes the orgtree_feed card grows by for the two subscription flags; no other card changed
             // cap 17159 -> 17265 (USER 2026-12-25 m35573fb7bd41, docket feed-threads-bind-one-feed-to-one-agent-read-pos): +106,
             // exactly the bytes of the feed thread sentence on the orgtree_thread card; no other card changed
-            assert!(total <= 17265,"description total {total}");
+            // cap 17265 -> 17666 (USER 2026-12-28 mc802b3db51a1, docket tool-for-agents-create-an-invite-file-for-the-ma): +401,
+            // exactly the bytes of the new deferred orgtree_hub_invite card; no other card changed
+            assert!(total <= 17666,"description total {total}");
         }
     }
 
@@ -2877,12 +2900,13 @@ mod builder_stack_tests {
         // after it. No earlier card changed for it.
         // USER 2026-11-29 18:55:26Z m1774e8cba50e (docket agent-tool-inspect-an-agent-s-full-starting-cont): orgtree_context_inspect,
         // after it. No earlier card changed for it.
-        let added: Vec<Value> = actual.iter().filter(|c| matches!(c["name"].as_str(), Some("orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_context_inspect" | "orgtree_thread" | "orgtree_react" | "orgtree_feed"))).cloned().collect();
-        assert_eq!(added.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["orgtree_export", "orgtree_import", "orgtree_duplicate", "orgtree_block", "orgtree_lockdown", "orgtree_context_inspect", "orgtree_thread", "orgtree_react", "orgtree_feed"]);
+        let added: Vec<Value> = actual.iter().filter(|c| matches!(c["name"].as_str(), Some("orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_context_inspect" | "orgtree_thread" | "orgtree_react" | "orgtree_feed" | "orgtree_hub_invite"))).cloned().collect();
+        assert_eq!(added.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["orgtree_export", "orgtree_import", "orgtree_duplicate", "orgtree_block", "orgtree_lockdown", "orgtree_context_inspect", "orgtree_thread", "orgtree_react", "orgtree_feed", "orgtree_hub_invite"]);
         // USER 2026-12-03 m3bdf028e3871 (docket implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o): orgtree_thread, after it.
         // USER 2026-12-06 md912a2480367 (docket reactions-part-2-orgtree-4-10-0-engine-orgtree-r): orgtree_react, after it.
         // Feeds (design rev 14 section 6.1; lead K21): orgtree_feed, after it.
-        assert_eq!(actual.len(), expected.as_array().unwrap().len() + 9, "only the nine cards were added");
+        // USER 2026-12-28 mc802b3db51a1 (docket tool-for-agents-create-an-invite-file-for-the-ma): orgtree_hub_invite, after it.
+        assert_eq!(actual.len(), expected.as_array().unwrap().len() + 10, "only the ten cards were added");
         expected.as_array_mut().unwrap().extend(added);
         assert!(serde_json::to_vec(&super::all()).unwrap() == serde_json::to_vec(&expected).unwrap(),
             "all() JSON differs from the pre-split capture beyond the approved project-presentation description");

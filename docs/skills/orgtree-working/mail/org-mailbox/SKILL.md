@@ -177,7 +177,7 @@ Invite a person or another organization with a `.mailhub-invite` file, never wit
 | Hub | How |
 | --- | --- |
 | A hub you administer, Mail hub 2.10.1 or later | On the hub's computer: `orgtree-mailhub invite create`, as below. It writes the file itself. |
-| The hub Orgtree hosts on this computer | You can't create it: agents have no tool for that. Ask the user to do it in **App settings > Mail hub** with **Create invite…** and **Download invite file**, and to send the file or give you its path. Say which label, number of uses and expiry you suggest. |
+| The hub Orgtree hosts on this computer | [orgtree_hub_invite](../tool-hub-invite/SKILL.md) writes the file into your folder. It needs the Org-modifying tools and the org mailbox itself. If you have only one of them, ask whom the refusal names, or the user: **App settings > Mail hub** has **Create invite…**. |
 | Someone else's hub | Only its operator can. `hubtool` can use an invite file but not create one. |
 
 In a container, run the command there and let it write to your working folder:

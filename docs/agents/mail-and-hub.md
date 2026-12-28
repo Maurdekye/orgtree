@@ -1561,11 +1561,16 @@ but give it a longer timeout, say an hour" (23:06Z mac1516a71553); "Yes, widen t
   `/api/net/probe`, `/api/desktop/hub/invites`, `/api/desktop/hub/tokens` and `/api/desktop/phone` are omitted
   (`http/mod.rs` `quiet_body`). `#[nolog]` on a handler does not do that: until this fix the log held every joined invite
   file whole. Add any new route that carries a code there.
+- **`orgtree_hub_invite` (USER 2026-12-28 `mc802b3db51a1`, `m62bb30e99dc3`):** `tools/hub_invite.rs`, group `orgmod` plus
+  the primary org mailbox. The hub's own command writes the file (`--out`) into the agent's folder, so the code is in no
+  answer, transcript or log. `ot.hub_agent_invites` keeps who created which invite, never the code; an invite without a
+  row is the user's, and `access_overview` adds `created_by`. If the row can't be written the invite is revoked. Proof
+  `tools/rig/proofs/hub-invite-tool.mjs`.
 - **Agents invite people with invite files (USER 2026-12-28 `m48a9037b3d56`, `m918dcb0f85dc`):** `HUB_INVITES` in
   `src/runtime/identity.rs` follows the FEEDS note, full and trimmed, for exactly the agents with the org-mailbox text;
   the steps are on the `orgtree-org-mailbox` help page. An agent can create an invite only with the hub's own command
-  line (`orgtree-mailhub invite create`, 2.10.1+). `hubtool` only redeems them, and the hub Orgtree hosts creates them
-  only through the desktop (`POST /api/desktop/hub/invites`), so there the agent asks the user.
+  line (`orgtree-mailhub invite create`, 2.10.1+), or for the hub Orgtree hosts with `orgtree_hub_invite`. `hubtool` only
+  redeems them.
 - **One-step shareable `.mailhub-invite` files (Orgtree 4.13.0 / Mail hub 2.10.1; USER 2026-12-15 `med6f95034c17`,
   `mcf39bfc36d6f`, `m0bf72296423c`, `mfe3078c9babc`, `mee4bf758c437`, `md7d75b5017b3`):**
   - `src/net/invite_file.rs` parses canonical `.mailhub-invite` v1 JSON (`format: "orgtree-mailhub-invite"`,

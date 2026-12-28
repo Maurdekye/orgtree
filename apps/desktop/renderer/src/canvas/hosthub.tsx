@@ -453,6 +453,7 @@ function AccessControlGroup({ config, take, running, revision, onChanged }: {
             <b>{inv.label}</b>
             <span className="dim"> · {inv.uses}/{inv.max_uses} used</span>
             <span className="dim" title={ageTitle(inv.expires_at)}> · expires {fmtDate(inv.expires_at)}</span>
+            {inv.created_by && <span className="dim" title={ageTitle(inv.created_by.at)}> · created by {inv.created_by.agent} ({inv.created_by.org}), {fmtDate(inv.created_by.at)}</span>}
           </span>
           <button type="button" disabled={busy} onClick={() => setRevokingInvite(inv)}>Revoke</button>
         </li>)}
