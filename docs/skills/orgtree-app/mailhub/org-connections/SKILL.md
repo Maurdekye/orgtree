@@ -60,6 +60,14 @@ The canonical way to join a secure hub is a `.mailhub-invite` file:
   nothing until you click **Join**. An address-less invite file first opens an
   **Enter hub address** step so you can try it against any hub address; a wrong
   hub refuses it without spending the invite.
+- **In a chat or mail:** an attached `.mailhub-invite` file shows as a card: the hub's name, its
+  addresses and whether each is encrypted, when the invite expires, and how this organization stands
+  with the hub (not joined, joining, or the same status as on this tab). Clicking it opens the same
+  dialog with this organization chosen. The right-click menu has **Join hub…** (**Open invite…** for a
+  hub the organization has) and **Download**. The card never shows the invite code, and showing it
+  contacts nobody named in the file. A file without an address says that you enter it when you join.
+  A file that isn't a readable invite, and any invite in an organization on another computer, keeps
+  the ordinary file card.
 - **In-app import or drop:** under **Add a mail hub**, **Join with an invite file**
   (**Import invite file…** or drag-and-drop) adds the hub if new, redeems the
   invite, and saves the token in one step (or prompts for the hub address first

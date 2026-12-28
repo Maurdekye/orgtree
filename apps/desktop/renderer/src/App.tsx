@@ -143,6 +143,7 @@ import { shareTree } from './treeshare'
 import type { RecordEvent, RecordFeed } from './recordfeed'
 import { RecordSocketLink } from './recordsocketlink'
 import { OrgRecordContext, OrgRecordStatusContext, useOrgRecordContext } from './recordsession'
+import { publishOrgHubs } from './canvas/orghubs'
 import { TreeReadPacer } from './treepace'
 import type { TreeRequest } from './treepace'
 import { AgentNavProvider, agentNavProps } from './canvas/agentnav'
@@ -1975,6 +1976,8 @@ export default function App() {
   if (!usageStoreRef.current) usageStoreRef.current = createUsageIndicatorStore()
   const usageStore = usageStoreRef.current
   const recordContext = useOrgRecordContext(recordMode ? slug : null, recordSession)
+  // the invite cards in the chats say how this organization stands with a hub
+  useEffect(() => { if (tree) publishOrgHubs(tree.slug, tree.net?.hubs) }, [tree?.slug, tree?.net?.hubs])   // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <CurrentOrg.Provider value={slug}><UsageIndicatorContext.Provider value={usageStore}><OrgRecordContext.Provider value={recordContext}><OrgRecordStatusContext.Provider value={treeStatus}><AgentNavProvider><ObjectNavProvider><ObjectMenuBoundary className="app" style={buttonColours} toast={toast}>

@@ -1549,6 +1549,13 @@ but give it a longer timeout, say an hour" (23:06Z mac1516a71553); "Yes, widen t
 - Connect your phone (`src/phone.rs`) emits `hubchat://setup?v=2&...&invite=...` (single-use 10-min invite) when
   the bundled hub has `secure == true`, persists `pending_enrollment` in `phone.json`, records `link.token_id` on
   link, revokes abandoned tokens on replacement, and revokes `link.token_id` on Unlink by default (`revoke_token`).
+- **The invite card (USER 2026-12-28 `me0871d357609`, `m7512c57d3a0d`, `m06b46de8f2b7`):** `canvas/invitecard.tsx`
+  stands in for the file card in `filecard.tsx` (transcript, Files), `mail.tsx` `MailAttachments` and
+  `events/segments.tsx`; the same texts and states as Hubchat's. It fetches the file from the engine's file route only,
+  keeps the parsed preview and never the code, and reads the file again on the click. "Has this hub" is by address
+  (`hubOfInvite`), never by the file's `hub_id`. `canvas/orghubs.ts` publishes the org's hubs to it: do not pass the
+  tree or a context instead, that draws every open desk for each change. The dialog opens in the card's own window
+  (`owner`). Tests `invitecard.test.tsx` IC1-IC10. Attachments of a docket item keep their chip.
 - **Agents invite people with invite files (USER 2026-12-28 `m48a9037b3d56`, `m918dcb0f85dc`):** `HUB_INVITES` in
   `src/runtime/identity.rs` follows the FEEDS note, full and trimmed, for exactly the agents with the org-mailbox text;
   the steps are on the `orgtree-org-mailbox` help page. An agent can create an invite only with the hub's own command

@@ -7544,6 +7544,16 @@ svg.MuiSvgIcon-root {
 .filecard .fc-ico { color: var(--agent-accent-text, var(--accent)); font-size: 17px; margin-top: 1px; }
 .filecard .fc-name { font-weight: 600; overflow-wrap: anywhere; }
 .filecard .fc-note { display: block; color: var(--dim); font-size: 11.5px; margin-top: 1px; }
+/* a mail hub invite (canvas/invitecard.tsx): the file card as a button, a line per address, and the state under it */
+.filecard.invitecard { font-family: inherit; line-height: inherit; text-align: left; }
+.invitecard .fc-body { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
+.invitecard .fc-note { margin-top: 0; }
+.inv-line { display: flex; align-items: baseline; gap: 5px; overflow-wrap: anywhere; min-width: 0; }
+.inv-line > svg { flex: none; align-self: flex-start; margin-top: .2em; color: var(--ok); }
+.inv-line.open > svg { color: var(--warn, #e5c07b); }
+.inv-line .mono-sm { overflow-wrap: anywhere; }
+.inv-line .oi-dot { align-self: flex-start; margin-top: .5em; }
+.filecard .fc-note.inv-late, .inv-late { color: var(--bad); }
 .fdl {
   display: inline-flex; align-items: center; color: var(--dim);
   margin-left: auto; padding: 0 2px;

@@ -8,6 +8,7 @@ import { fmtBytes, isImg } from './img'
 import { openLightbox } from './lightbox'
 import { FileDownload } from './filedownload'
 import { SentFileCard } from './filecard'
+import { isInviteFile } from './invitecard'
 import { mediaFormat } from './media'
 import { useSurfaceFeed } from '../lib/surfacefeed'
 
@@ -121,7 +122,7 @@ export function AgentFilesView({ slug, nid }: { slug: string; nid: string }) {
             title="Download" ariaLabel={`Download ${file.name}`}><DownloadIcon fontSize="inherit" /></FileDownload>
           {/* USER 2026-11-10 m3ef1104c77c6 "the listed files should have the embedded content inline": chat's own card for the
               types chat embeds (image, video, audio; lazy, same size limits); any other type stays this plain row. */}
-          {(isImg(file.name) || mediaFormat(file.name)) && <div className="agent-file-embed">
+          {(isImg(file.name) || mediaFormat(file.name) || isInviteFile(file.name, file.bytes, href)) && <div className="agent-file-embed">
             <SentFileCard slug={slug} nid={nid} file={{ name: file.name, path: file.path, bytes: file.bytes, note: file.note }} /></div>}
         </li>
       })}</ol>

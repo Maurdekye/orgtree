@@ -1453,7 +1453,9 @@ export function MailAttachments({ m, fileHref, transfer, viewAction }: {
 }
 
 function attachmentCard(a: NonNullable<MailRow['attachments']>[number], href: string, name: string,
-  viewAction?: (href: string, name: string) => LightboxAction): ReactNode {
+  viewAction?: (href: string, name: string) => LightboxAction, why?: string): ReactNode {
+  if (why === undefined && isInviteFile(name, a.bytes, href))
+    return <InviteCard key={a.path} href={href} name={name} fallback={note => attachmentCard(a, href, name, viewAction, note ?? '')} />
   return href && mediaFormat(name)
     ? <MediaCard key={a.path} href={href} name={name} bytes={a.bytes} />
     : href && isImg(name)
@@ -1463,7 +1465,7 @@ function attachmentCard(a: NonNullable<MailRow['attachments']>[number], href: st
       ? <a key={a.path} className="attach-chip" title="download"
           href={href} download={a.name}>
           <DownloadIcon fontSize="inherit" /> {a.name}
-          <span className="dim"> {a.bytes != null ? `${Math.round(a.bytes / 1024)} KB` : ''}</span></a>
+          <span className="dim"> {a.bytes != null ? `${Math.round(a.bytes / 1024)} KB` : ''}{why && ` · ${why}`}</span></a>
       : <span key={a.path ?? a.name} className="attach-chip">
           <FileIcon fontSize="inherit" /> {a.name}</span>
 }
@@ -3173,5 +3175,6 @@ function NetSection({ net, slug, lockKey, feeds }: { net?: TreePayload['net']; s
     </div>
   )
 }
+import { InviteCard, isInviteFile } from './invitecard'
 import { MediaCard, mediaFormat } from './media'
 import { attachmentOnlyBody } from './attachonly'

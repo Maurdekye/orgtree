@@ -20,6 +20,7 @@ import type { RefWorld, ResolvedRef } from '../canvas/reflinks'
 import { md } from '../canvas/shared'
 import { fileBase, fileUrl } from '../api'
 import { AttachThumb, fmtBytes, isImg } from '../canvas/img'
+import { InviteCard, isInviteFile } from '../canvas/invitecard'
 import { MediaCard, mediaFormat } from '../canvas/media'
 import { DownloadIcon } from '../icons'
 import { fmtFull } from '../timefmt'
@@ -73,9 +74,10 @@ export function SegmentAttachments({ values, slug, nid }: { values?: unknown[]; 
     const meta = bytes !== undefined ? fmtBytes(bytes) : undefined
     if (!path) return <span key={i} className="attach-chip">{name}</span>
     const href = fileUrl(slug, nid, path)
+    const chip = (why?: string) => <a key={i} className="attach-chip" href={href} download={name}><DownloadIcon fontSize="inherit" /> {name}<span className="dim">{meta}{why && ` · ${why}`}</span></a>
     return mediaFormat(name) ? <MediaCard key={i} href={href} name={name} bytes={bytes} note={typeof file.given === 'string' ? GIVEN[file.given] : null} />
       : isImg(name) ? <AttachThumb key={i} href={href} name={name} meta={meta} />
-      : <a key={i} className="attach-chip" href={href} download={name}><DownloadIcon fontSize="inherit" /> {name}<span className="dim">{meta}</span></a>
+      : isInviteFile(name, bytes, href) ? <InviteCard key={i} href={href} name={name} fallback={chip} /> : chip()
   })}</div>
 }
 interface SegmentProps { textSourceEvent?:string; bundle?: boolean; segments: AnySegment[]; profile: EventProfile; slug: string; nid: string

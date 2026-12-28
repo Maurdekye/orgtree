@@ -14,8 +14,9 @@
 import { useEffect, useState } from 'react'
 import { acceptHubInviteFile, listOrgs } from '../api'
 import { onHeldEvent } from '../events/heldbus'
-import { parseInviteFilePreview, type ParsedInvitePreview } from '../lib/inviteFile'
+import { formatInviteExpiry, parseInviteFilePreview, strangersText, type ParsedInvitePreview } from '../lib/inviteFile'
 import type { OrgListEntry } from '../types'
+import { SurfaceDocumentOwner } from '../popout'
 import { ProviderDialog } from './providerdialog'
 import { SetBlock, SetRow } from './settingskit'
 
@@ -27,6 +28,10 @@ export interface InviteFileDialogRequest {
   /** Lock org picker to one org when opened from inside a specific org's Connections tab. */
   lockedOrg?: string | null
   onJoined?: (message: string) => void
+  /** Joining started, or ended: with an error, or with the hub joined. */
+  onTry?: (t: { busy: boolean; error?: string; joined?: string }) => void
+  /** The window it was asked for in, when that is not the main one (a card in a popped-out desk). */
+  owner?: Document
 }
 
 const OPEN_EVENT = 'orgtree:open-invite-file'
@@ -57,7 +62,7 @@ export function InviteFileDialogHost({ defaultOrg, toast }: {
   }, [defaultOrg])
 
   if (!req) return null
-  return <InviteFileDialog
+  const dialog = <InviteFileDialog
     request={req}
     fallbackOrg={defaultOrg}
     onClose={() => setReq(null)}
@@ -66,13 +71,9 @@ export function InviteFileDialogHost({ defaultOrg, toast }: {
       toast?.([msg])
     }}
   />
-}
-
-function formatExpiry(iso?: string): string {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return iso
-  return d.toLocaleString()
+  const owner = req.owner
+  return owner && owner !== document && owner.defaultView && !owner.defaultView.closed
+    ? <SurfaceDocumentOwner owner={owner}>{dialog}</SurfaceDocumentOwner> : dialog
 }
 
 export function InviteFileDialog({ request, fallbackOrg, onClose, onJoined }: {
@@ -149,7 +150,7 @@ export function InviteFileDialog({ request, fallbackOrg, onClose, onJoined }: {
       }}>
         <SetBlock hint="This invite file does not include a hub address. Enter the hub address you want to try it against first — nothing is redeemed until you confirm on the next step." />
         {preview.label && <SetRow label="Invite label"><span>{preview.label}</span></SetRow>}
-        {preview.expiresAt && <SetRow label="Expires"><span>{formatExpiry(preview.expiresAt)}</span></SetRow>}
+        {preview.expiresAt && <SetRow label="Expires"><span>{formatInviteExpiry(preview.expiresAt)?.text}</span></SetRow>}
         <SetRow label="Hub address">
           <input
             aria-label="Hub address"
@@ -175,6 +176,7 @@ export function InviteFileDialog({ request, fallbackOrg, onClose, onJoined }: {
     if (!canJoin || !request.content) return
     setBusy(true)
     setError('')
+    request.onTry?.({ busy: true })
     try {
       const res = await acceptHubInviteFile(
         selectedOrg,
@@ -187,10 +189,14 @@ export function InviteFileDialog({ request, fallbackOrg, onClose, onJoined }: {
         : res.already_connected
           ? `Invite redeemed and updated access token for ${label}`
           : `Joined ${label}`
+      request.onTry?.({ busy: false, joined: res.address })
       onJoined?.(msg)
       onClose()
     } catch (e) {
-      setError((e as Error).message)
+      // it can hold words of the stranger's hub
+      const why = strangersText((e as Error).message)
+      setError(why)
+      request.onTry?.({ busy: false, error: why })
     } finally {
       setBusy(false)
     }
@@ -203,7 +209,7 @@ export function InviteFileDialog({ request, fallbackOrg, onClose, onJoined }: {
         <span className="mono-sm" data-streamer-field="ip">{displayAddresses.join(', ')}</span>
       </SetRow>
       {preview.label && <SetRow label="Invite label"><span>{preview.label}</span></SetRow>}
-      {preview.expiresAt && <SetRow label="Expires"><span>{formatExpiry(preview.expiresAt)}</span></SetRow>}
+      {preview.expiresAt && <SetRow label="Expires"><span>{formatInviteExpiry(preview.expiresAt)?.text}</span></SetRow>}
       {!request.lockedOrg && <SetRow label="Organization"
         hint="Hub access tokens are saved for this Orgtree installation — other organizations can add this hub later without a new invite.">
         {loadingOrgs ? <span>Loading organizations…</span>

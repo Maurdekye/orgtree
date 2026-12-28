@@ -9,6 +9,34 @@ export const INVITE_FILE_MAX_BYTES = 16 * 1024
 export const INVITE_FILE_MAX_HUBS = 8
 export const INVITE_FILE_ACCEPT = '.mailhub-invite,.json,application/json'
 
+export const isInviteFileName = (name?: string | null): boolean => /\.mailhub-invite$/i.test((name ?? '').trim())
+
+/** A name, label or error that a stranger wrote, for display: no control characters, and none that turn the text
+ *  direction around. */
+export const strangersText = (raw: string): string =>
+  raw.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, '').trim()
+
+/** The file's `expires_at` in words, and whether it has passed; null without one. */
+export function formatInviteExpiry(iso?: string): { text: string; at: number | null; expired: boolean } | null {
+  if (!iso) return null
+  const at = Date.parse(iso)
+  if (!Number.isFinite(at)) return { text: strangersText(iso).slice(0, 64), at: null, expired: false }
+  const when = new Date(at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }), expired = at <= Date.now()
+  return { text: expired ? `Expired (${when})` : when, at, expired }
+}
+
+const originOf = (address: string): string => {
+  try { return new URL(address).origin } catch { return address.trim().replace(/\/+$/, '').toLowerCase() }
+}
+/** Which of an organization's hubs an invite is for, by address ONLY: the hub id in a file is whatever its writer put there. */
+export function hubOfInvite<H extends { address: string; connected: boolean }>(addresses: readonly string[], hubs: readonly H[]): { hub: H; address: string } | null {
+  const mine = addresses.flatMap(address => {
+    const hub = hubs.find(h => originOf(h.address) === originOf(address))
+    return hub ? [{ hub, address }] : []
+  })
+  return mine.find(x => x.hub.connected) ?? mine[0] ?? null
+}
+
 export interface ParsedInvitePreview {
   hubs: string[]
   hubName?: string
@@ -33,7 +61,7 @@ export function validateHubUrlString(raw: string): string | null {
 
 /** Validate a `.mailhub-invite` (or legacy 2.10.0 `--json`) text payload without
  *  exposing the raw secret `mhi1_` code in the returned preview or error text. */
-export function parseInviteFilePreview(text: string): { ok: true; preview: ParsedInvitePreview } | { ok: false; error: string } {
+export function parseInviteFilePreview(text: string): { ok: true; preview: ParsedInvitePreview } | { ok: false; error: string; newer?: boolean } {
   const bytes = new TextEncoder().encode(text).length
   if (bytes > INVITE_FILE_MAX_BYTES) {
     return { ok: false, error: `Invite file is too large (maximum ${INVITE_FILE_MAX_BYTES / 1024} KiB).` }
@@ -60,7 +88,7 @@ export function parseInviteFilePreview(text: string): { ok: true; preview: Parse
       return { ok: false, error: 'Invite file is missing a valid version.' }
     }
     if (ver > INVITE_FILE_VERSION) {
-      return { ok: false, error: `This invite file uses newer version ${ver} — update Orgtree to open it.` }
+      return { ok: false, error: `This invite file uses newer version ${ver} — update Orgtree to open it.`, newer: true }
     }
     if (ver < 1) {
       return { ok: false, error: `Invalid invite file version ${ver}.` }
@@ -103,7 +131,7 @@ export function parseInviteFilePreview(text: string): { ok: true; preview: Parse
 
   const optStr = (k: string): string | undefined => {
     const v = obj[k]
-    return typeof v === 'string' && v.trim() ? v.trim() : undefined
+    return typeof v === 'string' ? strangersText(v).slice(0, 128) || undefined : undefined
   }
 
   return {
