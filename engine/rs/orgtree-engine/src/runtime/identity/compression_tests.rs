@@ -126,6 +126,8 @@ fn legacy_profiles_change_only_approved_mentions_and_claude_loading() {
         // text; nothing else. Undone before the renaming below, which would rewrite the rule's own words.
         // USER 2026-12-05 mbd5babeab2de: the THREADS line after either form (it names orgtree-org-mailbox), nothing else.
         let text = text.replace(THREAD_RULE, "").replace(THREAD_RULE_SHORT, "").replace(THREAD_USES, "");
+        // USER 2026-12-28 m48a9037b3d56: the sentence on mail hub invites after the FEEDS note, nothing else.
+        let text = text.replace(HUB_INVITES, "");
         // USER 2026-11-07 mb0175e053ee5: the org inbox became the org mailbox; the name is the only change.
         let text = text.replace("ORG MAILBOX", "ORG INBOX").replace("ORG-MAILBOX", "ORG-INBOX")
             .replace("org mailbox", "org inbox").replace("org-mailbox", "org-inbox").replace("Org mailbox", "Org inbox");
