@@ -69,6 +69,9 @@ export default async function (rig) {
 
   try {
     // ---- 2. a boot with nobody signed in
+    // the debug engine compares its data folder with this one before it honours the
+    // stand-in; without it in the run's fake profile every reading stays unknown
+    fs.mkdirSync(path.join(rig.data, 'rig-home', 'AppData', 'Roaming', 'Orgtree v2'), { recursive: true })
     fs.writeFileSync(signedOut, 'debug rig WTS input only')
     const mark = calls().length
     await rig.restart()
