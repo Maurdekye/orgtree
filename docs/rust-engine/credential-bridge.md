@@ -71,6 +71,14 @@ Both signed-in brokers allow 20 seconds for the real git/gh lookup, 25 seconds f
 
 Local `gh --version`, `gh --help`, command help and `gh help` run the real executable without a repository probe or credential request. Network/API commands still use the bridge and explicit-token precedence. This adds no credential cache and does not broaden decision 94's existing memory-only cache. Live installed verification follows the next authorized build; synthetic success/timeout tests do not establish live keyring latency.
 
+## Before the first Windows sign-in (2026-12-28)
+
+Until the user has signed in to Windows since the engine started, a bridge
+request answers `423` with `[before-sign-in]`, and the adapters do not fall back
+to the user's own sign-in store: reading it that early cost the user their saved
+sign-ins. The native fallbacks described here apply after that. See
+[the vault rule](boot-credential-warning.md#nothing-reads-the-vault-before-the-first-sign-in-2026-12-28).
+
 ## Availability and limits
 
 Since decision 68 (2026-10-10) the sign-in credential helper (below) serves the

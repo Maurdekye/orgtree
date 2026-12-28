@@ -192,6 +192,10 @@ works in the user's session); Codex keeps its own seat logic
 hosted through its ACP connection; the Claude keepalive CLI that holds a
 prompt cache warm stays in Session 0.
 
+Before the user's first Windows sign-in nothing reads their saved Windows
+sign-ins: Google agents wait on every account, and `gh` and `git` refuse.
+See [the vault rule](boot-credential-warning.md#nothing-reads-the-vault-before-the-first-sign-in-2026-12-28).
+
 ## Moves happen at a turn boundary
 
 Placement is chosen at each turn's start (`actor` `want_hosted`), never during

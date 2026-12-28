@@ -159,6 +159,11 @@ admission, refresh and placement use that profile's own `agy:<id>` reading;
 absent/stale/unavailable quota stays unknown instead of borrowing the default
 account's bars.
 
+On Windows the default sign-in is in Credential Manager, which must not be read
+before the user has signed in to Windows. After a restart, all Google agents wait
+until then (**Waiting for sign-in**), on added accounts too. See `orgtree-app-runtime-desktop`
+(orgtree-app › app-settings).
+
 A transient launch-check failure gets at most one bounded retry; an actual
 auth refusal, version refusal, or profile-isolation refusal is not converted
 into success.

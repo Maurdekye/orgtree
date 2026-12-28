@@ -369,7 +369,7 @@ placement settings and bounded failure. See [rig seed timing](docs/rust-engine/t
 
 - Windows startup tasks remain enabled for explicit demand launches. “Run on boot” off disables **every boot/logon trigger** on the owned boot engine and credential helper tasks; it never starts any of them. Installer stop temporarily disables tasks and restores prior states if draining fails. Keep the protected `RunOnStartup` preference and one UAC prompt per change. [decided: user 2026-10-10, coordinator 2026-10-21; verified: `tools/boot-engine-task.ps1`, `apps/desktop/main/runonstartup.ts`]
 
-- **The engine always runs in Session 0 (decision 94)**: restarts, updates and crash recovery start it through the S4U boot task, even with Run on boot off; invariants 1-10 are strict. Full entry: [run-on-boot.md](docs/rust-engine/run-on-boot.md#moved-from-agentsmd-2026-11-25).
+- **The engine always runs in Session 0 (decision 94)**: restarts, updates and crash recovery start it through the S4U boot task, even with Run on boot off; invariants 1-10 are strict. Nothing may read the user's Credential Manager before their first Windows sign-in (`vault_gate`, [why](docs/rust-engine/boot-credential-warning.md)). Full entry: [run-on-boot.md](docs/rust-engine/run-on-boot.md#moved-from-agentsmd-2026-11-25).
 
 - CLI reuse, warming and idle rehosting follow turn placement and helper readiness; see [placement and warming](docs/agents/agent-runtime.md#cli-placement-and-warming-2026-10-22).
 

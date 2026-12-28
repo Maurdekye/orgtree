@@ -75,6 +75,8 @@ session choice, or its CLI still running background work. Older records without
 a reason say **Runs in Windows Session 0**. A known placement time appears as
 **Since** with the local date and time. Keyboard focus exposes the same text
 as an accessible label. `orgtree_session` already reports placement to agents.
+**Waiting for sign-in** appears in the same places while a Google agent waits for the user's first Windows sign-in after a restart; the
+tooltip says what to do. Its mail is kept and it starts by itself.
 
 Other card furniture keeps its specific name: lifecycle/pinned/remote markers
 can be zoom-only; retired-count badges are plain labels rather than turn

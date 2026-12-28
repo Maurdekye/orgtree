@@ -17,7 +17,79 @@ That is **not proof that saved interactive credentials can decrypt**. No secret
 names, usernames or blobs were read; no gh/git auth commands were run. The
 outside organization's exact failure remains reported, not independently reproduced.
 
-## This stage: warning only
+## Nothing reads the vault before the first sign-in (2026-12-28)
+
+**What happened.** After some restarts the user's saved Windows sign-ins were
+gone. Measured on their PC, from the DPAPI event log and the engine log
+(Windows 10.0.26300, Microsoft account):
+
+- The boot task's S4U logon came before the user's sign-in at all 12 boots
+  from 2026-11-16 to 2026-12-28, by 1 to 230 s. That alone is not what differs.
+- 2026-12-28: 10 failed DPAPI reads before the sign-in, all inside the 39 ms in
+  which this file's probe asked Credential Manager. Every saved entry was gone.
+- 2026-12-18: 6 failed reads at a first boot, none before the sign-in at a
+  second one. The user's key opened normally, and the Google sign-in was gone.
+
+**Reproduced in a test VM** (2026-12-28, Windows 11 Enterprise Evaluation
+26300.9457, local account, five made-up entries; each row counts restarts):
+
+| What the S4U logon does | Restarts | Entries after the next sign-in |
+| --- | --- | --- |
+| There is none | 4 | all kept |
+| Reads nothing | 3 | all kept |
+| Calls `CredEnumerate` once before the first sign-in | 4 | **all gone, 4 of 4** |
+| Calls it once after the sign-in | 2 | all kept, also after one more restart |
+| Calls it once after a sign-out, 15 s later or 11 min later | 2 and 2 | all kept |
+
+The filter matched none of the entries, so one question about anything costs
+all of them: each entry gives one failed DPAPI read, and the entries are gone
+once the user has signed in. It made no difference whether the sign-in came
+seconds or a minute and a half after the question.
+
+**Not settled.** On 2026-12-28 Windows also sealed a new master key with
+another key at the sign-in, so browsers lost their logins too. New master keys
+appeared at the sign-ins of 2026-11-16 and 2026-11-27 as well, once with S4U
+only a second ahead. It never happened in the VM, where data encrypted before
+the restart stayed readable each time. The user's PC has a Microsoft account;
+whether that matters is unknown. This gate may not prevent it.
+
+**The rule** (`vault_gate.rs`, the one place that decides). It applies to an
+engine in Session 0; a per-user engine, a standalone engine and other systems
+are always open.
+
+| State | Engine's own reads | `agy` on any account, `gh`, `git` |
+| --- | --- | --- |
+| Not signed in since the engine started | no | wait or refuse |
+| Signed in: Windows says so and a helper or the app is connected, or Windows has said so for 60 s | yes | yes |
+| Windows cannot say, and a helper or the app is connected | yes | yes |
+| Signed out again | no | yes (the user, 2026-12-28: "Keep them running"; `HOLD_AFTER_SIGN_OUT`) |
+
+- `credential_context::probe` never asks the vault in Session 0, not even after
+  the sign-in: the warning there does not depend on the answer (`vault` is
+  `not_checked`).
+- `agy_auth::metadata` reads the default sign-in's metadata only while signed
+  in. After a sign-out the last reading stands in. Before the first sign-in it
+  is `Failure::BeforeSignIn` (`SignInUnknown` while Windows cannot say): an
+  admission hold. The mail stays, nothing is called signed out, and the agent
+  shows **Waiting for sign-in**. `vault_gate::tick` wakes these agents when
+  the vault opens.
+- `agy_auth::held` keeps every start of `agy` back until then: a turn, the
+  sign-in check, `--version`, the model list and the usage reading, on
+  registered accounts too. Whether `agy` with its own file sign-in looks into
+  Credential Manager is not measured, so it is treated as if it did.
+- An agent's `gh` refuses with `[before-sign-in]` instead of falling back to its
+  own sign-in. An explicit `GH_TOKEN` still works.
+- A CLI started before the sign-in gets an empty `credential.helper` after the
+  user's own, which drops them for that process. Git then asks the askpass
+  adapter, which answers from the bridge once the user has signed in.
+
+**Limits.** An engine restart while the user is signed out counts as "not
+signed in yet". A command that reads Credential Manager by itself (another
+tool, or `gh.exe` by its full path) is not stopped. Codex may keep sign-ins for
+remote MCP servers in Credential Manager and look for them when it starts; that
+is not checked, and Codex is not held.
+
+## The warning stage (2026-10-07)
 
 `credential_context.rs` records only session IDs, presence of a signed-in user,
 logon type, vault reachability/error code and warning text. Sensitive Win32
@@ -25,7 +97,7 @@ helpers use `#[nolog]`; no credential structures leave them. Non-Windows hosts
 have no warning. Session 0, missing interactive user or network/batch/service
 logons produce a warning; unavailable session/vault facts also warn.
 
-The engine probes at startup and `ensure_proc` (before reuse or launch).
+The engine probed at startup and in `ensure_proc` (before reuse or launch).
 Every 30 seconds a cheap WTS check refreshes the probe if session facts change.
 Signing in cannot upgrade an existing process token, so isolation keeps the
 warning active. Changes are logged, not repeatedly emitted on unchanged ticks.

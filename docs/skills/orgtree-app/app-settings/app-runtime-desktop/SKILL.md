@@ -107,6 +107,20 @@ The desktop preference switches do not rewrite agent instructions by themselves.
 
 The signed-in desktop or helper relays git HTTPS and GitHub CLI credentials to isolated agent processes without moving the engine. A lookup can take up to 20 seconds; its pipe and engine request have 25/30-second bounds. `[gh-timeout]` reports an unfinished lookup, not proof of a missing login. The command then tries GitHub CLI's native sign-in path. Local `gh --version` and help skip credential lookup. API/network commands still use the bridge, with explicit tokens retaining precedence. No new credential caching is added; general Windows vault access remains isolated. For diagnosis, report elapsed time and the fixed error code without tokens or tool stderr.
 
+## Before the first Windows sign-in after a restart
+
+With **Run on boot** on, Orgtree starts before anyone has signed in to Windows. Until the user signs in, their saved Windows sign-ins stay untouched, because reading them that early deletes them:
+
+- **Google agents** wait, on the default account and on added ones. They show **Waiting for sign-in**, their mail is kept, and they start by themselves after the sign-in.
+- `gh` and `git` over HTTPS don't get a saved sign-in. The command says so and ends with `[before-sign-in]`; try again once the user has signed in.
+- Agents on Claude, Codex, Muse and OpenCode work.
+
+If the user has signed in but the sign-in helper doesn't connect, the wait ends after a minute. If Windows can't say whether anyone is signed in, opening the Orgtree app ends it. Signing out later stops nothing. If Orgtree's engine restarts while the user is signed out, the wait starts again.
+
+**Not checked:** Codex may look for saved sign-ins of remote MCP servers when it starts. If the user has set up such servers in Codex and loses saved sign-ins after a restart, that could be the cause.
+
+**If saved sign-ins are gone after a restart** (Google, GitHub or others ask again): sign in to each once more. Orgtree 4.18.4 and earlier caused this on Windows 11 build 26300 when it started before the user signed in; 4.18.5 fixes it. If it happens again with this version, tell the user to turn **Run on boot** off before the next restart and to open Orgtree after signing in, and report it with the time of the restart and of the sign-in.
+
 ## Data location
 
 **Runtime > Data location** controls where Orgtree stores this computer's organizations, bundled PostgreSQL cluster, scratch folders, transcripts, diagnostics and managed provider profiles (`profiles/`). Native desktop preferences (`preferences.json`, window state) and the pointer file `<userData>/data-location.json` stay in `<userData>` (`%APPDATA%\Orgtree v2` on Windows). Precedence everywhere — the desktop main process, `orgtree-engine host`, `orgtree-credential-broker`, and installer/task scripts — is `ORGTREE_V2_DATA` first, then `dataRoot` in `data-location.json`, then `<userData>/data`. The panel shows the configured folder paths and enables **Open folder**, **Change location…**, **Use default location…** and **Delete previous folder** immediately while measuring directory byte totals in the background (`Measuring size…`, at most one walk per folder cached for the session). While `ORGTREE_V2_DATA` is set for the process, **Change location…** is disabled. Standalone engines (`orgtree-engine standalone`) keep their own `ORGTREE_DATA` and ignore `data-location.json`. In a remote-organization window, Data location appears under the **this computer** group and moves only this desktop's local data folder, never the remote engine's.
