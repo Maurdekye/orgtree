@@ -580,6 +580,8 @@ impl Actor {
                 }
             }
             SessionEvent::PermissionDenied { tool, arg, reason } => {
+                self.finish_acp_thinking().await?;
+                self.finish_agy_acp_text().await?;
                 if let Some(t) = self.turn.as_mut() {
                     t.last_event = Instant::now();
                     t.denials.push(json!({ "tool": tool, "arg": convo::tool_arg(&tool, &arg) }));
@@ -597,14 +599,18 @@ impl Actor {
                 self.stream("transcript", json!({}));
             }
             SessionEvent::SteerAccepted { turn: ev_turn, steer_id, .. } => {
-                let matches_turn = self
+                let matches_steer = self
                     .turn
                     .as_ref()
-                    .and_then(|t| t.codex_turn.as_deref())
-                    == Some(ev_turn.as_str());
-                if !matches_turn {
+                    .is_some_and(|t| {
+                        t.codex_turn.as_deref() == Some(ev_turn.as_str())
+                            && t.agy_acp_steer.as_ref().map(|s| s.id.as_str()) == Some(steer_id.as_str())
+                    });
+                if !matches_steer {
                     return Ok(());
                 }
+                self.finish_acp_thinking().await?;
+                self.finish_agy_acp_text().await?;
                 let taken = self.turn.as_mut().and_then(|t| {
                     if t.agy_acp_steer.as_ref().map(|s| s.id.as_str()) == Some(steer_id.as_str()) {
                         t.last_event = Instant::now();
@@ -716,12 +722,31 @@ impl Actor {
                     .unwrap_or((false, false));
                 match result {
                     Ok(outcome) => {
-                        let mut calibrate_candidate: Option<(String, u64)> = None;
                         if let Some(t) = self.turn.as_mut() {
                             let priced = !self.engine.catalog.antigravity_claude(&t.serving_tier);
                             t.usage = t.agy_acp_usage.finalize_with(&self.engine.catalog, &outcome.prompt_usages, &model, priced);
-                            t.acp_complete = outcome.stop_reason == "end_turn";
-                            if t.agy_acp_usage.total_thought_tokens == 0 && outcome.stop_reason == "end_turn" {
+                        }
+                        // the turn's last assistant text, where the CLI leaves
+                        // an API error it did not fail the request with
+                        let last_text = self.turn.as_ref().and_then(|t| {
+                            t.agy_acp_text_body()
+                                .filter(|s| !s.trim().is_empty())
+                                .map(str::to_string)
+                                .or_else(|| {
+                                    let mid = t.acp_text.as_deref()?;
+                                    t.rows.get(mid)?.1["text"].as_str().map(str::to_string)
+                                })
+                        });
+                        let error = agyrt::acp_stop_error(&outcome.stop_reason, interrupted, last_text.as_deref());
+                        let clean_end = outcome.stop_reason == "end_turn" && error.is_none();
+                        if clean_end {
+                            self.finish_acp_thinking().await?;
+                            self.finish_agy_acp_text().await?;
+                        }
+                        let mut calibrate_candidate: Option<(String, u64)> = None;
+                        if let Some(t) = self.turn.as_mut() {
+                            t.acp_complete = clean_end;
+                            if clean_end && t.agy_acp_usage.total_thought_tokens == 0 {
                                 if let (Some(out), Some(mid)) = (t.usage["output"].as_u64().filter(|&n| n > 0), t.acp_text.as_deref()) {
                                     if let Some((_, row)) = t.rows.get(mid) {
                                         if let Some(txt) = row["text"].as_str().filter(|s| !s.is_empty()) {
@@ -733,16 +758,6 @@ impl Actor {
                         }
                         if let Some((txt, out)) = calibrate_candidate {
                             token_counts::calibrate(Harness::Agy, txt, out).await;
-                        }
-                        // the turn's last assistant text, where the CLI leaves
-                        // an API error it did not fail the request with
-                        let last_text = self.turn.as_ref().and_then(|t| {
-                            let mid = t.acp_text.as_deref()?;
-                            t.rows.get(mid)?.1["text"].as_str().map(str::to_string)
-                        });
-                        let error = agyrt::acp_stop_error(&outcome.stop_reason, interrupted, last_text.as_deref());
-                        if let Some(t) = self.turn.as_mut().filter(|_| error.is_some()) {
-                            t.acp_complete = false;
                         }
                         if is_compact {
                             if error.is_none() {
@@ -795,10 +810,45 @@ impl Actor {
         Ok(())
     }
 
+    /// Commit the active buffered Antigravity ACP assistant text block as one
+    /// durable transcript row and atomically clear the live draft.
+    #[nolog]
+    pub(super) async fn finish_agy_acp_text(&mut self) -> Result<()> {
+        let Some((id, body)) = self.turn.as_mut().and_then(Turn::take_agy_acp_text) else {
+            return Ok(());
+        };
+        if body.trim().is_empty() {
+            self.stream("transcript", json!({}));
+            return Ok(());
+        }
+        let row = json!({
+            "role": "assistant",
+            "text": body,
+            "tools": [],
+            "ts": now_iso(),
+            "assistant_id": id,
+        });
+        let client = self.engine.db.get().await?;
+        let seq = self.convo.append(&client, row.clone()).await?;
+        drop(client);
+        if let Some(turn) = self.turn.as_mut() {
+            turn.rows.insert(id.clone(), (seq, row));
+            turn.codex_row = Some(id.clone());
+            turn.acp_text = Some(id);
+        }
+        self.text_landed().await;
+        Ok(())
+    }
+
     /// Map one `session/update` payload for an active Antigravity ACP turn.
+    #[nolog]
     async fn on_agy_acp_update(&mut self, update: &Value) -> Result<()> {
         match update["sessionUpdate"].as_str().unwrap_or("") {
             "agent_thought_chunk" => {
+                if update["content"]["text"].as_str().is_none_or(str::is_empty) {
+                    return Ok(());
+                }
+                self.finish_agy_acp_text().await?;
                 let (flushed, frames) = match self.turn.as_mut() {
                     Some(t) => t.observe_acp_thought(update),
                     None => return Ok(()),
@@ -814,45 +864,19 @@ impl Actor {
                 }
             }
             "agent_message_chunk" => {
-                let Some(text) = update["content"]["text"].as_str().filter(|s| !s.is_empty()) else {
+                if update["content"]["text"].as_str().is_none_or(str::is_empty) {
+                    return Ok(());
+                }
+                self.finish_acp_thinking().await?;
+                let raw_id = update["messageId"].as_str();
+                if self.turn.as_ref().is_some_and(|t| t.agy_acp_text_should_flush(raw_id)) {
+                    self.finish_agy_acp_text().await?;
+                }
+                let Some(chunk) = self.turn.as_mut().and_then(|t| t.observe_agy_acp_text(update)) else {
                     return Ok(());
                 };
-                self.finish_acp_thinking().await?;
-                let Some(turn) = self.turn.as_mut() else { return Ok(()) };
-                turn.activity = true;
-                let id = if let Some(mid) = update["messageId"].as_str().filter(|s| !s.is_empty()) {
-                    mid.to_string()
-                } else if let Some(cur) = turn.acp_text.clone() {
-                    cur
-                } else {
-                    turn.partial_serial = turn.partial_serial.saturating_add(1);
-                    format!("agy-acp-{}-text-{}", turn.id, turn.partial_serial)
-                };
-                turn.acp_text = Some(id.clone());
-                turn.agy_response_seen = true;
-                turn.agy_final_text_after_tools = true;
-                let existing = turn.rows.get(&id).cloned();
-                let mut row = existing
-                    .as_ref()
-                    .map(|(_, r)| r.clone())
-                    .unwrap_or_else(|| json!({ "role": "assistant", "text": "", "tools": [], "ts": now_iso(), "assistant_id": id }));
-                let current = row["text"].as_str().unwrap_or("");
-                row["text"] = json!(convo::clip(&format!("{current}{text}"), 64_000).0);
-                let client = self.engine.db.get().await?;
-                let seq = if let Some((seq, _)) = existing {
-                    self.convo.update(&client, seq, row.clone()).await?;
-                    seq
-                } else {
-                    self.convo.append(&client, row.clone()).await?
-                };
-                drop(client);
-                if let Some(turn) = self.turn.as_mut() {
-                    turn.rows.insert(id.clone(), (seq, row));
-                    turn.codex_row = Some(id);
-                }
-                self.text_landed().await;
                 self.set_activity("writing", None);
-                self.stream("delta", json!({ "text": text }));
+                self.stream("delta", json!({ "text": chunk }));
             }
             "tool_call" | "tool_call_update" => {
                 let Some(id) = update["toolCallId"].as_str().filter(|s| !s.is_empty()) else {
@@ -860,6 +884,7 @@ impl Actor {
                 };
                 let id = id.to_string();
                 self.finish_acp_thinking().await?;
+                self.finish_agy_acp_text().await?;
                 let (raw_name, raw_params, prev_name, status, item_snapshot, live_output) = {
                     let Some(turn) = self.turn.as_mut() else { return Ok(()) };
                     turn.activity = true;
@@ -1085,6 +1110,7 @@ impl Actor {
             }
             "plan" => {
                 self.finish_acp_thinking().await?;
+                self.finish_agy_acp_text().await?;
                 let plan: Vec<Value> = update["entries"]
                     .as_array()
                     .into_iter()

@@ -529,6 +529,11 @@ struct Turn {
     stream_message: String,
     acp_complete: bool,
     acp_text: Option<String>,
+    /// Buffered live Antigravity ACP assistant text block:
+    /// `(raw_message_id, row_key, body, char_count)`. Committed once per block
+    /// boundary rather than on every streamed `agent_message_chunk`.
+    agy_acp_text: Option<(Option<String>, String, String, usize)>,
+    agy_acp_text_seq: u64,
     acp_thought: Option<(Option<String>, String, String)>,
     thinking: String,
     partial_serial: u64,
@@ -728,6 +733,78 @@ impl Turn {
         Some((id, body))
     }
 
+    #[nolog]
+    pub(super) fn agy_acp_text_should_flush(&self, raw_id: Option<&str>) -> bool {
+        let raw = raw_id.filter(|s| !s.is_empty());
+        self.agy_acp_text
+            .as_ref()
+            .is_some_and(|(prev_raw, _, _, _)| {
+                raw.is_some() && prev_raw.is_some() && raw != prev_raw.as_deref()
+            })
+    }
+
+    #[nolog]
+    pub(super) fn agy_acp_text_body(&self) -> Option<&str> {
+        self.agy_acp_text.as_ref().map(|(_, _, body, _)| body.as_str())
+    }
+
+    /// Buffer one streamed Antigravity ACP `agent_message_chunk` into live draft
+    /// state without writing to `ot.convo`. Callers flush first when
+    /// `agy_acp_text_should_flush` is true so `draft_clear: true` lands before a
+    /// new block opens.
+    #[nolog]
+    pub(super) fn observe_agy_acp_text(&mut self, update: &Value) -> Option<String> {
+        const MAX_CHARS: usize = 64_000;
+        let text = update["content"]["text"].as_str().filter(|s| !s.is_empty())?;
+        self.activity = true;
+        self.agy_response_seen = true;
+        let raw_id = update["messageId"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if self.agy_acp_text.is_none() {
+            self.agy_acp_text_seq = self.agy_acp_text_seq.saturating_add(1);
+            let row_key = format!("agy-acp-{}-text-{}", self.id, self.agy_acp_text_seq);
+            self.acp_text = None;
+            self.draft.clear();
+            self.draft_order = None;
+            self.draft_key = Some(super::incomplete_response::key("agy-acp", &row_key));
+            self.agy_acp_text = Some((raw_id.clone(), row_key, String::new(), 0));
+        }
+        if let Some((prev_raw, _, body, chars)) = self.agy_acp_text.as_mut() {
+            if prev_raw.is_none() && raw_id.is_some() {
+                *prev_raw = raw_id;
+            }
+            let room = MAX_CHARS.saturating_sub(*chars);
+            if room > 0 {
+                let add_chars = text.chars().count();
+                if add_chars <= room {
+                    body.push_str(text);
+                    self.draft.push_str(text);
+                    *chars += add_chars;
+                } else {
+                    let clipped: String = text.chars().take(room).collect();
+                    body.push_str(&clipped);
+                    self.draft.push_str(&clipped);
+                    *chars += room;
+                }
+            }
+            if !body.trim().is_empty() {
+                self.agy_final_text_after_tools = true;
+            }
+        }
+        Some(text.to_string())
+    }
+
+    #[nolog]
+    pub(super) fn take_agy_acp_text(&mut self) -> Option<(String, String)> {
+        let (_, row_key, body, _) = self.agy_acp_text.take()?;
+        self.draft.clear();
+        self.draft_order = None;
+        self.draft_key = None;
+        Some((row_key, body))
+    }
+
     fn new(id: i64, compact: bool) -> Turn {
         Turn {
             id,
@@ -758,6 +835,8 @@ impl Turn {
             stream_message: String::new(),
             acp_complete: false,
             acp_text: None,
+            agy_acp_text: None,
+            agy_acp_text_seq: 0,
             acp_thought: None,
             thinking: String::new(),
             partial_serial: 0,
@@ -834,8 +913,10 @@ impl Turn {
         self.agy_final_text_after_tools = false;
         self.agy_open_responses.clear();
         self.agy_text.clear();
+        self.agy_acp_text = None;
         self.draft.clear();
         self.draft_order = None;
+        self.draft_key = None;
     }
 
     #[nolog]
@@ -9658,15 +9739,25 @@ impl Actor {
     #[nolog]
     async fn retain_incomplete(&mut self) -> Result<()> {
         let Some(t)=self.turn.as_ref() else {return Ok(())};
+        let is_agy_acp=t.agy_acp;
+        let had_agy_draft=is_agy_acp && (t.agy_acp_text.is_some() || !t.draft.is_empty());
         let key=t.draft_key.clone().unwrap_or_else(||super::incomplete_response::key("turn",&t.id.to_string()));
         let partial=t.incomplete_response(&now_iso());
-        let acp=if (t.acp || t.agy_acp) && !t.acp_complete {t.acp_text.as_ref().and_then(|id|t.rows.get(id)).filter(|(_,r)|r["text"].as_str().is_some_and(|s|!s.trim().is_empty())).cloned().into_iter().collect::<Vec<_>>()} else {Vec::new()};
+        let acp=if t.acp && !t.acp_complete {t.acp_text.as_ref().and_then(|id|t.rows.get(id)).filter(|(_,r)|r["text"].as_str().is_some_and(|s|!s.trim().is_empty())).cloned().into_iter().collect::<Vec<_>>()} else {Vec::new()};
         let interrupted=t.interrupted||t.killed;
-        if partial.is_none() && acp.is_empty() {return Ok(())}
+        if partial.is_none() && acp.is_empty() {
+            if had_agy_draft {
+                if let Some(t)=self.turn.as_mut() {t.agy_acp_text=None;t.draft.clear();t.draft_order=None;t.draft_key=None;}
+                self.stream("transcript",json!({}));
+            }
+            return Ok(())
+        }
         let client=self.engine.db.get().await?;
+        let mut saved_partial: Option<(i64, Value)> = None;
         if let Some(row)=partial {
             if self.convo.incomplete(&client,&key).await?.is_none() {
-                self.convo.append(&client,row).await.map_err(|_|anyhow!("unfinished response save failed"))?;
+                let seq=self.convo.append(&client,row.clone()).await.map_err(|_|anyhow!("unfinished response save failed"))?;
+                saved_partial=Some((seq,row));
             }
         }
         for (seq,mut row) in acp {
@@ -9674,7 +9765,17 @@ impl Actor {
             self.convo.update(&client,seq,row).await.map_err(|_|anyhow!("unfinished ACP response save failed"))?;
         }
         drop(client);
-        if let Some(t)=self.turn.as_mut() {t.draft.clear();t.draft_order=None;}
+        if let Some(t)=self.turn.as_mut() {
+            t.agy_acp_text=None;t.draft.clear();t.draft_order=None;
+            if is_agy_acp {
+                t.draft_key=None;
+                if let Some((seq,row))=saved_partial {
+                    t.rows.insert(key.clone(),(seq,row));
+                    t.codex_row=Some(key.clone());
+                    t.acp_text=Some(key);
+                }
+            }
+        }
         self.text_landed().await;
         Ok(())
     }
@@ -12634,6 +12735,105 @@ mod acp_thinking_tests {
         let second = t.take_acp_thought().expect("second thought block");
         assert_ne!(second.0, "msg_kimi_thought_1");
         assert_eq!(second.1, "Second thought block after tool call");
+    }
+
+    #[test]
+    fn agy_acp_text_buffers_live_draft_without_committing_and_uses_unique_turn_scoped_ids() {
+        let mut t1 = Turn::new(41, false);
+        t1.agy_acp = true;
+
+        // Leading blank lines and multi-chunk accumulation stay live in t.draft.
+        for chunk in ["\n\n", "First ", "answer."] {
+            let upd = json!({
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": "step-1",
+                "content": { "type": "text", "text": chunk }
+            });
+            assert!(!t1.agy_acp_text_should_flush(upd["messageId"].as_str()));
+            assert_eq!(t1.observe_agy_acp_text(&upd).as_deref(), Some(chunk));
+        }
+        assert_eq!(t1.draft, "\n\nFirst answer.");
+        assert_eq!(t1.agy_acp_text_body(), Some("\n\nFirst answer."));
+        assert!(t1.rows.is_empty(), "streamed chunks must not write durable rows mid-block");
+        assert!(t1.agy_final_text_after_tools);
+
+        // Changing messageId signals a flush before the new block opens.
+        assert!(t1.agy_acp_text_should_flush(Some("step-2")));
+        let (id1, body1) = t1.take_agy_acp_text().expect("first block");
+        assert_eq!(id1, "agy-acp-41-text-1");
+        assert_eq!(body1, "\n\nFirst answer.");
+        assert!(t1.draft.is_empty());
+        assert!(t1.draft_order.is_none());
+        assert!(t1.draft_key.is_none());
+
+        // Second block with identical text inside the same turn gets a distinct id.
+        let upd2 = json!({
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "step-2",
+            "content": { "type": "text", "text": "\n\nFirst answer." }
+        });
+        assert_eq!(t1.observe_agy_acp_text(&upd2).as_deref(), Some("\n\nFirst answer."));
+        let (id2, body2) = t1.take_agy_acp_text().expect("second block");
+        assert_eq!(id2, "agy-acp-41-text-2");
+        assert_eq!(body2, "\n\nFirst answer.");
+        assert_ne!(id1, id2);
+
+        // Whitespace-only block does not mark final answer or produce an incomplete_response row.
+        let ws = json!({
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "step-3",
+            "content": { "type": "text", "text": " \n\n\t " }
+        });
+        t1.agy_final_text_after_tools = false;
+        assert_eq!(t1.observe_agy_acp_text(&ws).as_deref(), Some(" \n\n\t "));
+        assert!(!t1.agy_final_text_after_tools);
+        assert!(t1.incomplete_response("2026-12-28T18:00:00Z").is_none());
+        let (_, ws_body) = t1.take_agy_acp_text().expect("whitespace block");
+        assert!(ws_body.trim().is_empty());
+
+        // Interrupted partial text produces one partial row via incomplete_response.
+        let cut = json!({
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "step-4",
+            "content": { "type": "text", "text": "Halfway answer" }
+        });
+        t1.observe_agy_acp_text(&cut);
+        t1.interrupted = true;
+        let partial = t1.incomplete_response("2026-12-28T18:00:01Z").expect("partial row");
+        assert_eq!(partial["text"], "Halfway answer");
+        assert_eq!(partial["assistant_state"], "partial");
+        assert_eq!(partial["interrupted"], true);
+
+        // A later/resumed/reset turn reusing CLI messageId "step-1" gets a fresh turn-scoped id.
+        let mut t2 = Turn::new(42, false);
+        t2.agy_acp = true;
+        let upd_t2 = json!({
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "step-1",
+            "content": { "type": "text", "text": "\n\nFirst answer." }
+        });
+        t2.observe_agy_acp_text(&upd_t2);
+        let (id_t2, body_t2) = t2.take_agy_acp_text().expect("turn 2 block");
+        assert_eq!(id_t2, "agy-acp-42-text-1");
+        assert_eq!(body_t2, "\n\nFirst answer.");
+        assert_ne!(id1, id_t2);
+    }
+
+    #[test]
+    fn agy_acp_text_caps_at_64000_chars_safely_on_multibyte_chunks() {
+        let mut t = Turn::new(43, false);
+        t.agy_acp = true;
+        let chunk = "🦀".repeat(20_000);
+        for _ in 0..4 {
+            t.observe_agy_acp_text(&json!({
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": "step-big",
+                "content": { "type": "text", "text": chunk }
+            }));
+        }
+        assert_eq!(t.draft.chars().count(), 64_000);
+        let (_, body) = t.take_agy_acp_text().expect("capped body");
+        assert_eq!(body.chars().count(), 64_000);
     }
 }
 
