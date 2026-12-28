@@ -340,7 +340,7 @@ impl std::fmt::Display for Failure {
             Self::NotIsolated => "this Antigravity account is signed in as the same Google account as the default Antigravity sign-in: \
                 Antigravity did not keep the two sign-ins apart, so Orgtree will not run it; sign this account in again in its own terminal",
             Self::UnsupportedVersion => "secondary Antigravity accounts require Antigravity CLI 1.5.30 or newer; update the Antigravity CLI or use an API key",
-            Self::BeforeSignIn => "Waiting for you to sign in to Windows: this agent uses the Google account saved there, and starts by itself once you have signed in",
+            Self::BeforeSignIn => "Waiting for you to sign in to Windows: Google agents start by themselves once you have signed in",
             Self::SignInUnknown => "Waiting for your Windows sign-in: Windows can't say whether you are signed in. If you are, open the Orgtree app and this agent starts by itself",
         })
     }
@@ -352,8 +352,8 @@ impl Failure {
         matches!(self, Self::Unavailable | Self::Timeout)
     }
 
-    /// The default sign-in cannot be read before the user signs in to Windows:
-    /// no refusal and no error, the agent's mail waits.
+    /// Nothing of `agy` runs before the user signs in to Windows: no refusal and
+    /// no error, the agent's mail waits.
     #[nolog]
     pub fn waits_for_sign_in(self) -> bool {
         matches!(self, Self::BeforeSignIn | Self::SignInUnknown)
@@ -499,6 +499,19 @@ fn metadata(engine: &Engine) -> Result<Option<Stamp>, Failure> {
     }
 }
 
+/// Why no `agy` may start yet, on any account: before the user's first Windows
+/// sign-in even one with its own file sign-in may look into Credential Manager
+/// (not measured), and one look there costs the user their saved sign-ins.
+#[nolog]
+pub fn held(engine: &Engine) -> Option<Failure> {
+    use crate::vault_gate::Vault;
+    match crate::vault_gate::now(engine) {
+        state if state.agents_may_read() => None,
+        Vault::Unknown => Some(Failure::SignInUnknown),
+        _ => Some(Failure::BeforeSignIn),
+    }
+}
+
 #[nolog]
 fn read_metadata(engine: &Engine) -> Result<Option<Stamp>, Failure> {
     #[cfg(test)]
@@ -534,7 +547,10 @@ pub(super) fn profile_stamp(home: &Path) -> Result<Option<Stamp>, Failure> {
 fn metadata_for(engine: &Engine, login: &Login) -> Result<Option<Stamp>, Failure> {
     match login {
         Login::Primary => metadata(engine),
-        Login::Profile { home, .. } => profile_stamp(home),
+        Login::Profile { home, .. } => match held(engine) {
+            Some(e) => Err(e),
+            None => profile_stamp(home),
+        },
     }
 }
 
@@ -890,6 +906,7 @@ where F: FnOnce(&Path) -> BoxFuture<'static, Option<String>> + Send + 'a {
                 return Some(cached);
             }
         }
+        if held(engine).is_some() { return None; }
         let ver = read(exe).await?;
         if let Some(k) = key.or_else(|| version_key(exe)) {
             let mut cache = engine.providers.agy_auth.version_cache.lock().unwrap_or_else(|p| p.into_inner());
@@ -1219,6 +1236,7 @@ async fn preflight_inner(engine: &Engine, exe: &Path, login: &Login) -> Result<(
 async fn preflight_inner_with<R>(engine: &Engine, exe: &Path, login: &Login, use_file_token: bool, mut run_check: R) -> Result<(Stamp, Option<String>), Failure>
 where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, Failure>> {
     let _check = engine.providers.agy_auth.check.lock().await;
+    if let Some(e) = held(engine) { return Err(e); }
     if *login != Login::Primary {
         let ver = version_cached(engine, exe).await;
         if !multi_account_supported(ver.as_deref()) {
@@ -1275,10 +1293,7 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
                     if cfg!(windows) && latched(engine, login, stamp) {
                         return Err(Failure::SignedOut);
                     }
-                    // before the Windows sign-in the default account cannot be asked who
-                    // it is; its reading then changes this pass's key, so the first
-                    // check after the sign-in compares the two
-                    if *login != Login::Primary && crate::vault_gate::now(engine).agents_may_read() && default_identity(engine, exe)
+                    if *login != Login::Primary && default_identity(engine, exe)
                         .await
                         .map_err(|e| check_failure("default_identity_check", e))?
                         .is_some_and(|d| same_account(&d, &me))
@@ -1836,6 +1851,40 @@ mod tests {
         windows(boot);
         assert!(matches!(metadata(&engine), Ok(Some(Stamp(7)))));
         assert!(blocked_for(&engine, &Login::Primary).is_none(), "agents go on after a sign-out");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Whether `agy` with its own file sign-in looks into Credential Manager is
+    /// not measured, so before the Windows sign-in it is not started at all:
+    /// not for the check, the version, the models or a turn.
+    #[tokio::test]
+    async fn agy_on_an_added_account_waits_for_windows_too() {
+        use crate::vault_gate::Reading;
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-gate2-{}", crate::util::random_hex(6)));
+        let home = dir.join("profile");
+        std::fs::create_dir_all(file_token_path(&home).parent().unwrap()).unwrap();
+        std::fs::write(file_token_path(&home), b"synthetic").unwrap();
+        let engine = Engine::for_tests(dir.clone());
+        let exe = dir.join("fake-agy.exe");
+        std::fs::write(&exe, b"not a program").unwrap();
+        catalog_test_metadata(&engine, Ok(None));
+        let login = Login::Profile { id: "google-2".into(), home };
+        let boot = Reading { isolated: true, signed_in: Some(false), signed_in_ms: 0, helper: false, seen: false };
+        let windows = |r: Reading| *engine.credential_bridge.vault.test.lock().unwrap() = Some(r);
+
+        windows(boot);
+        assert!(version_cached_with(&engine, &exe, |_| panic!("agy --version ran before the Windows sign-in")).await.is_none());
+        let check = preflight_inner_with(&engine, &exe, &login, false, |_, _| panic!("agy ran before the Windows sign-in")).await;
+        assert!(matches!(check, Err(Failure::BeforeSignIn)), "waits, instead of an unsupported version or a sign-out");
+        assert!(blocked_for(&engine, &login).is_some_and(Failure::waits_for_sign_in));
+        windows(Reading { signed_in: None, ..boot });
+        assert!(matches!(blocked_for(&engine, &login), Some(Failure::SignInUnknown)));
+
+        windows(Reading { signed_in: Some(true), helper: true, ..boot });
+        assert!(blocked_for(&engine, &login).is_none());
+        assert_eq!(version_cached_with(&engine, &exe, |_| Box::pin(async { Some("1.6.1".to_string()) })).await.as_deref(), Some("1.6.1"));
+        windows(boot);
+        assert!(blocked_for(&engine, &login).is_none(), "goes on after a sign-out");
         let _ = std::fs::remove_dir_all(dir);
     }
 

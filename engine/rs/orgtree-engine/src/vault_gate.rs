@@ -21,8 +21,8 @@ use crate::engine::Engine;
 /// these agents by a minute and never holds them for good.
 const CONFIRM_MS: i64 = crate::runtime::session_host::SETTLE_MS;
 
-/// The user, 2026-12-28 20:24:16Z: "Keep them running". Agents on the default
-/// Google sign-in, `gh` and `git` go on after a sign-out. True makes a
+/// The user, 2026-12-28 20:24:16Z: "Keep them running". Google agents, `gh`
+/// and `git` go on after a sign-out. True makes a
 /// sign-out hold them again, as before the first sign-in.
 const HOLD_AFTER_SIGN_OUT: bool = false;
 
@@ -97,6 +97,8 @@ pub struct Gate {
     since: AtomicI64,
     /// the last state the watch acted on was `Open`
     open: AtomicBool,
+    /// a rig engine has seen its stand-in for a signed-out user
+    stand_in: AtomicBool,
     #[cfg(test)]
     pub test: std::sync::Mutex<Option<Reading>>,
 }
@@ -143,14 +145,21 @@ pub fn now(engine: &Engine) -> Vault {
 
 /// The boot engine: Session 0 on Windows. A standalone engine has no desktop
 /// sign-in to wait for. A rig engine's fixtures never reach the real vault, so
-/// it is gated only while its stand-in for a signed-out user is present.
+/// it is gated only once its stand-in for a signed-out user has been there.
 #[cfg(not(test))]
 #[nolog]
 fn isolated(engine: &Engine) -> bool {
     if !cfg!(windows) || engine.cfg.standalone || !crate::runtime::codex::session0() {
         return false;
     }
-    !crate::rig::active() || engine.cfg.data_root.join("core-rig-signed-out").is_file()
+    if !crate::rig::active() {
+        return true;
+    }
+    let stand_in = &engine.credential_bridge.vault.stand_in;
+    if engine.cfg.data_root.join("core-rig-signed-out").is_file() {
+        stand_in.store(true, Ordering::Relaxed);
+    }
+    stand_in.load(Ordering::Relaxed)
 }
 
 /// The session watch's check, every two seconds: once the vault opens, the
@@ -172,7 +181,7 @@ pub fn tick(engine: &Arc<Engine>) {
     let engine = engine.clone();
     tokio::spawn(async move {
         crate::providers::refresh_status(&engine, crate::providers::status_refresh::Scope::Google).await;
-        crate::accounts::wake_waiting(&engine, crate::accounts::Waiting::Native("google".into())).await;
+        crate::accounts::wake_waiting(&engine, crate::accounts::Waiting::Provider("google".into())).await;
     });
 }
 

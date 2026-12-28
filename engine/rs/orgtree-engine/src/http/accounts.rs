@@ -176,6 +176,9 @@ async fn require_agy_multi_account_cli(e: &Engine) -> ApiResult<PathBuf> {
             "Secondary Antigravity accounts require Antigravity CLI 1.5.30 or newer, which is not installed on this machine.",
         ));
     };
+    if let Some(wait) = crate::providers::agy_auth::held(e) {
+        return Err(ApiError::conflict(wait.to_string()));
+    }
     let ver = crate::providers::agy_auth::version_cached(e, &exe).await;
     if !crate::providers::agy_auth::multi_account_supported(ver.as_deref()) {
         let found = ver.as_deref().unwrap_or("unknown");
@@ -414,6 +417,8 @@ pub async fn identity(State(e): State<Arc<Engine>>, Path(id): Path<String>) -> A
             Ok(who) => (true, who),
             Err(f @ crate::providers::agy_auth::Failure::NotIsolated) => { refused = Some((f.to_string(), "not_isolated")); (false, None) }
             Err(f @ crate::providers::agy_auth::Failure::UnsupportedVersion) => { refused = Some((f.to_string(), "unsupported_version")); (false, None) }
+            // not asked yet, so the account keeps the state it has
+            Err(f) if f.waits_for_sign_in() => return Err(ApiError::conflict(f.to_string())),
             Err(_) => (false, None),
         }
     } else if a.provider == "muse" {
