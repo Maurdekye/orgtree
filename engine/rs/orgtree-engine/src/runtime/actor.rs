@@ -493,6 +493,15 @@ pub(super) fn steer_handoff_id(turn_id: i64, mail_ids: &[i64], reaction_ids: &[i
     }
 }
 
+/// One finished text or thought block of an ACP turn, kept until its row is saved.
+#[derive(Clone)]
+struct AcpBlock {
+    id: String,
+    row: Value,
+    /// The input it answers (`agy_input_epoch`): mail during the turn starts a new one.
+    epoch: u64,
+}
+
 struct Turn {
     id: i64,
     started: Instant,
@@ -534,6 +543,8 @@ struct Turn {
     /// boundary rather than on every streamed `agent_message_chunk`.
     agy_acp_text: Option<(Option<String>, String, String, usize)>,
     agy_acp_text_seq: u64,
+    /// Finished blocks whose transcript row is not saved yet, oldest first.
+    acp_unsaved: Vec<AcpBlock>,
     acp_thought: Option<(Option<String>, String, String)>,
     thinking: String,
     partial_serial: u64,
@@ -689,6 +700,13 @@ impl Turn {
         super::incomplete_response::row(&self.draft,&key,self.interrupted||self.killed,at)
     }
 
+    /// `update` belongs to another thought than the open one.
+    #[nolog]
+    fn acp_thought_ends(&self, update: &Value) -> bool {
+        let raw = update["messageId"].as_str();
+        self.acp_thought.as_ref().is_some_and(|(prev, _, _)| raw.is_some() && prev.is_some() && raw != prev.as_deref())
+    }
+
     #[nolog]
     fn observe_acp_thought(&mut self, update: &Value) -> (Option<(String, String)>, Vec<(&'static str, Value)>) {
         let Some(text) = update["content"]["text"].as_str().filter(|s| !s.is_empty()) else {
@@ -696,7 +714,7 @@ impl Turn {
         };
         self.activity = true;
         let raw_id = update["messageId"].as_str().map(str::to_string);
-        let flushed = if self.acp_thought.as_ref().is_some_and(|(prev_raw, _, _)| raw_id.is_some() && prev_raw.is_some() && raw_id != *prev_raw) {
+        let flushed = if self.acp_thought_ends(update) {
             self.take_acp_thought()
         } else {
             None
@@ -796,6 +814,54 @@ impl Turn {
         Some(text.to_string())
     }
 
+    /// Close the open thought and the open text block: from here on each is a row of its own,
+    /// which a failed save cannot lose or join with the next block. False when nothing was open.
+    #[nolog]
+    pub(super) fn close_agy_acp_blocks(&mut self) -> bool {
+        let thought = self.take_acp_thought();
+        let text = self.take_agy_acp_text();
+        let closed = thought.is_some() || text.is_some();
+        if let Some((id, body)) = thought {
+            self.queue_acp_thought(id, body);
+        }
+        if let Some((id, body)) = text.filter(|(_, body)| !body.trim().is_empty()) {
+            self.acp_unsaved.push(AcpBlock {
+                row: json!({ "role": "assistant", "text": body, "tools": [], "ts": now_iso(), "assistant_id": id }),
+                id,
+                epoch: self.agy_input_epoch,
+            });
+        }
+        closed
+    }
+
+    #[nolog]
+    pub(super) fn queue_acp_thought(&mut self, mut id: String, body: String) {
+        if self.rows.contains_key(&id) || self.acp_unsaved.iter().any(|b| b.id == id) {
+            id = format!("{id}-{}", self.rows.len() + self.acp_unsaved.len() + 1);
+        }
+        self.acp_unsaved.push(AcpBlock {
+            row: json!({ "role": "assistant", "text": "", "tools": [], "ts": now_iso(), "assistant_id": id, "thinking": body }),
+            id,
+            epoch: self.agy_input_epoch,
+        });
+    }
+
+    /// The oldest unsaved block is now row `seq`. True for text, false for a thought.
+    #[nolog]
+    pub(super) fn acp_block_saved(&mut self, seq: i64) -> bool {
+        let AcpBlock { id, row, epoch } = self.acp_unsaved.remove(0);
+        let text = row.get("thinking").is_none();
+        self.rows.insert(id.clone(), (seq, row));
+        // a block saved only after the next mail answers the earlier input
+        if epoch == self.agy_input_epoch {
+            self.codex_row = Some(id.clone());
+            if text {
+                self.acp_text = Some(id);
+            }
+        }
+        text
+    }
+
     #[nolog]
     pub(super) fn take_agy_acp_text(&mut self) -> Option<(String, String)> {
         let (_, row_key, body, _) = self.agy_acp_text.take()?;
@@ -837,6 +903,7 @@ impl Turn {
             acp_text: None,
             agy_acp_text: None,
             agy_acp_text_seq: 0,
+            acp_unsaved: Vec::new(),
             acp_thought: None,
             thinking: String::new(),
             partial_serial: 0,
@@ -5015,6 +5082,8 @@ impl Actor {
 
     #[nolog]
     async fn finish_acp_thinking(&mut self) -> Result<()> {
+        // `retain_incomplete` saves an Antigravity turn's open thought with its text
+        if self.turn.as_ref().is_some_and(|t|t.agy_acp) {return Ok(())}
         let Some((id,body))=self.turn.as_mut().and_then(Turn::take_acp_thought) else {return Ok(())};
         self.commit_acp_thought(id,body).await
     }
@@ -9739,25 +9808,16 @@ impl Actor {
     #[nolog]
     async fn retain_incomplete(&mut self) -> Result<()> {
         let Some(t)=self.turn.as_ref() else {return Ok(())};
-        let is_agy_acp=t.agy_acp;
-        let had_agy_draft=is_agy_acp && (t.agy_acp_text.is_some() || !t.draft.is_empty());
+        if t.agy_acp {return self.retain_agy_acp().await;}
         let key=t.draft_key.clone().unwrap_or_else(||super::incomplete_response::key("turn",&t.id.to_string()));
         let partial=t.incomplete_response(&now_iso());
         let acp=if t.acp && !t.acp_complete {t.acp_text.as_ref().and_then(|id|t.rows.get(id)).filter(|(_,r)|r["text"].as_str().is_some_and(|s|!s.trim().is_empty())).cloned().into_iter().collect::<Vec<_>>()} else {Vec::new()};
         let interrupted=t.interrupted||t.killed;
-        if partial.is_none() && acp.is_empty() {
-            if had_agy_draft {
-                if let Some(t)=self.turn.as_mut() {t.agy_acp_text=None;t.draft.clear();t.draft_order=None;t.draft_key=None;}
-                self.stream("transcript",json!({}));
-            }
-            return Ok(())
-        }
+        if partial.is_none() && acp.is_empty() {return Ok(())}
         let client=self.engine.db.get().await?;
-        let mut saved_partial: Option<(i64, Value)> = None;
         if let Some(row)=partial {
             if self.convo.incomplete(&client,&key).await?.is_none() {
-                let seq=self.convo.append(&client,row.clone()).await.map_err(|_|anyhow!("unfinished response save failed"))?;
-                saved_partial=Some((seq,row));
+                self.convo.append(&client,row).await.map_err(|_|anyhow!("unfinished response save failed"))?;
             }
         }
         for (seq,mut row) in acp {
@@ -9765,17 +9825,7 @@ impl Actor {
             self.convo.update(&client,seq,row).await.map_err(|_|anyhow!("unfinished ACP response save failed"))?;
         }
         drop(client);
-        if let Some(t)=self.turn.as_mut() {
-            t.agy_acp_text=None;t.draft.clear();t.draft_order=None;
-            if is_agy_acp {
-                t.draft_key=None;
-                if let Some((seq,row))=saved_partial {
-                    t.rows.insert(key.clone(),(seq,row));
-                    t.codex_row=Some(key.clone());
-                    t.acp_text=Some(key);
-                }
-            }
-        }
+        if let Some(t)=self.turn.as_mut() {t.draft.clear();t.draft_order=None;}
         self.text_landed().await;
         Ok(())
     }
@@ -11832,7 +11882,8 @@ fn given_sound(raw: &[Value]) -> bool {
 #[nolog]
 fn acp_silent(turn: &Turn) -> bool {
     let text = turn.acp_text.as_deref().and_then(|id| turn.rows.get(id)).and_then(|(_, row)| row["text"].as_str()).unwrap_or("");
-    turn.codex_row.as_deref().is_none_or(|id| turn.acp_text.as_deref() == Some(id))
+    turn.acp_unsaved.is_empty()
+        && turn.codex_row.as_deref().is_none_or(|id| turn.acp_text.as_deref() == Some(id))
         && (text.trim().is_empty() || (text.trim().lines().count() == 1 && agyrt::agy_api_error_in_text(text).is_some()))
 }
 
@@ -12817,6 +12868,47 @@ mod acp_thinking_tests {
         assert_eq!(id_t2, "agy-acp-42-text-1");
         assert_eq!(body_t2, "\n\nFirst answer.");
         assert_ne!(id1, id_t2);
+    }
+
+    #[test]
+    fn a_closed_block_stays_queued_until_saved_and_never_joins_the_next_one() {
+        let say = |t: &mut Turn, id: &str, text: &str| {
+            t.observe_agy_acp_text(&json!({ "messageId": id, "content": { "type": "text", "text": text } }));
+        };
+        let mut t = Turn::new(44, false);
+        t.agy_acp = true;
+        say(&mut t, "step-1", "Before the mail.");
+        assert!(t.close_agy_acp_blocks());
+        assert!(!t.close_agy_acp_blocks(), "nothing is open any more");
+        // not saved yet; mail arrives, then the next block opens
+        t.agy_on_input_delivered(Utc::now());
+        t.codex_row = None;
+        say(&mut t, "step-1", "After the mail.");
+        assert_eq!(t.agy_acp_text_body(), Some("After the mail."));
+        t.observe_acp_thought(&json!({ "messageId": "step-2", "content": { "text": "Hm." } }));
+        assert!(t.close_agy_acp_blocks());
+        let texts: Vec<_> = t.acp_unsaved.iter().map(|b| b.row["text"].as_str().unwrap().to_string()).collect();
+        assert_eq!(texts, ["Before the mail.", "", "After the mail."]);
+        assert!(t.acp_unsaved.iter().all(|b| b.row.get("assistant_state").is_none()), "a finished block is not partial");
+        assert!(!acp_silent(&t), "unsaved text is still an answer");
+
+        // saved only now, the block from before the mail is not the answer to the mail
+        assert!(t.acp_block_saved(7));
+        assert!(t.codex_row.is_none() && t.acp_text.is_none());
+        assert!(!t.acp_block_saved(8), "a thought");
+        assert!(t.acp_text.is_none());
+        assert!(t.acp_block_saved(9));
+        assert_eq!(t.acp_text, t.codex_row);
+        assert_eq!(t.acp_text.as_deref(), Some("agy-acp-44-text-2"));
+        assert_eq!(t.rows.len(), 3);
+        // a second thought under the same CLI id gets a row of its own
+        t.queue_acp_thought("step-2".into(), "Again.".into());
+        assert_ne!(t.acp_unsaved[0].id, "step-2");
+        // whitespace alone closes without a row
+        t.acp_unsaved.clear();
+        say(&mut t, "step-5", " \n ");
+        assert!(t.close_agy_acp_blocks());
+        assert!(t.acp_unsaved.is_empty());
     }
 
     #[test]

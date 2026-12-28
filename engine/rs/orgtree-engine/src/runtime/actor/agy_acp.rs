@@ -580,8 +580,7 @@ impl Actor {
                 }
             }
             SessionEvent::PermissionDenied { tool, arg, reason } => {
-                self.finish_acp_thinking().await?;
-                self.finish_agy_acp_text().await?;
+                self.finish_agy_acp_blocks().await;
                 if let Some(t) = self.turn.as_mut() {
                     t.last_event = Instant::now();
                     t.denials.push(json!({ "tool": tool, "arg": convo::tool_arg(&tool, &arg) }));
@@ -609,8 +608,7 @@ impl Actor {
                 if !matches_steer {
                     return Ok(());
                 }
-                self.finish_acp_thinking().await?;
-                self.finish_agy_acp_text().await?;
+                self.finish_agy_acp_blocks().await;
                 let taken = self.turn.as_mut().and_then(|t| {
                     if t.agy_acp_steer.as_ref().map(|s| s.id.as_str()) == Some(steer_id.as_str()) {
                         t.last_event = Instant::now();
@@ -740,8 +738,7 @@ impl Actor {
                         let error = agyrt::acp_stop_error(&outcome.stop_reason, interrupted, last_text.as_deref());
                         let clean_end = outcome.stop_reason == "end_turn" && error.is_none();
                         if clean_end {
-                            self.finish_acp_thinking().await?;
-                            self.finish_agy_acp_text().await?;
+                            self.finish_agy_acp_blocks().await;
                         }
                         let mut calibrate_candidate: Option<(String, u64)> = None;
                         if let Some(t) = self.turn.as_mut() {
@@ -810,34 +807,92 @@ impl Actor {
         Ok(())
     }
 
-    /// Commit the active buffered Antigravity ACP assistant text block as one
-    /// durable transcript row and atomically clear the live draft.
+    /// Close the open thought and text block and save each as one row. A failed save never stops the
+    /// caller: the event behind it (a tool call, a mail receipt, the turn's end) is still processed, the
+    /// block stays in `Turn::acp_unsaved`, and the next block boundary or the turn's end saves it.
     #[nolog]
-    pub(super) async fn finish_agy_acp_text(&mut self) -> Result<()> {
-        let Some((id, body)) = self.turn.as_mut().and_then(Turn::take_agy_acp_text) else {
-            return Ok(());
-        };
-        if body.trim().is_empty() {
+    pub(super) async fn finish_agy_acp_blocks(&mut self) {
+        let Some(t) = self.turn.as_mut() else { return };
+        let closed = t.close_agy_acp_blocks();
+        if !t.acp_unsaved.is_empty() {
+            self.save_acp_blocks().await;
+        } else if closed {
             self.stream("transcript", json!({}));
+        }
+    }
+
+    /// Save the finished blocks in order. A refused save is tried once more at once, so that a passing
+    /// fault leaves the order as it was. True when none is left.
+    #[nolog]
+    pub(super) async fn save_acp_blocks(&mut self) -> bool {
+        let mut refused = false;
+        while let Some(row) = self.turn.as_ref().and_then(|t| t.acp_unsaved.first()).map(|b| b.row.clone()) {
+            let saved = match self.engine.db.get().await {
+                Ok(client) => self.convo.append(&client, row).await.ok(),
+                Err(_) => {
+                    refused = true;
+                    None
+                }
+            };
+            let Some(seq) = saved else {
+                // no error text: a database error can quote the row
+                tracing::warn!(agent = %self.name, again = !refused, "an Antigravity ACP block could not be saved; it is kept");
+                if std::mem::replace(&mut refused, true) {
+                    self.show_unsaved_acp_text();
+                    return false;
+                }
+                continue;
+            };
+            refused = false;
+            if let Some(t) = self.turn.as_mut() {
+                // what a failed save left on screen
+                if t.agy_acp_text.is_none() {
+                    t.draft.clear();
+                    t.draft_order = None;
+                }
+                if t.acp_block_saved(seq) {
+                    self.text_landed().await;
+                } else {
+                    self.stream("thought", json!({ "thinking_clear": true }));
+                }
+            }
+        }
+        true
+    }
+
+    /// The text a save failed for stays visible as live text until its row is there.
+    #[nolog]
+    fn show_unsaved_acp_text(&mut self) {
+        let Some(t) = self.turn.as_mut().filter(|t| t.agy_acp_text.is_none()) else { return };
+        if let Some(text) = t.acp_unsaved.last().and_then(|b| b.row["text"].as_str()).filter(|s| !s.is_empty()) {
+            t.draft = text.to_string();
+        }
+    }
+
+    /// The turn is over: save what is still open or unsaved. Only the open text is unfinished.
+    #[nolog]
+    pub(super) async fn retain_agy_acp(&mut self) -> Result<()> {
+        let Some(t) = self.turn.as_mut() else { return Ok(()) };
+        let partial = t.agy_acp_text.is_some().then(|| t.incomplete_response(&now_iso())).flatten();
+        let left = t.agy_acp_text.take().is_some() || !t.draft.is_empty();
+        t.draft.clear();
+        t.draft_order = None;
+        t.draft_key = None;
+        t.close_agy_acp_blocks();
+        if let Some(row) = partial {
+            let id = row["assistant_id"].as_str().unwrap_or_default().to_string();
+            t.acp_unsaved.push(super::AcpBlock { id, row, epoch: t.agy_input_epoch });
+        }
+        if t.acp_unsaved.is_empty() {
+            if left {
+                self.stream("transcript", json!({}));
+            }
             return Ok(());
         }
-        let row = json!({
-            "role": "assistant",
-            "text": body,
-            "tools": [],
-            "ts": now_iso(),
-            "assistant_id": id,
-        });
-        let client = self.engine.db.get().await?;
-        let seq = self.convo.append(&client, row.clone()).await?;
-        drop(client);
-        if let Some(turn) = self.turn.as_mut() {
-            turn.rows.insert(id.clone(), (seq, row));
-            turn.codex_row = Some(id.clone());
-            turn.acp_text = Some(id);
+        if self.save_acp_blocks().await {
+            return Ok(());
         }
-        self.text_landed().await;
-        Ok(())
+        Err(anyhow!("unfinished response save failed"))
     }
 
     /// Map one `session/update` payload for an active Antigravity ACP turn.
@@ -848,14 +903,14 @@ impl Actor {
                 if update["content"]["text"].as_str().is_none_or(str::is_empty) {
                     return Ok(());
                 }
-                self.finish_agy_acp_text().await?;
-                let (flushed, frames) = match self.turn.as_mut() {
+                // text always ends here; a thought only when another one starts
+                if self.turn.as_ref().is_some_and(|t| t.agy_acp_text.is_some() || t.acp_thought_ends(update)) {
+                    self.finish_agy_acp_blocks().await;
+                }
+                let (_, frames) = match self.turn.as_mut() {
                     Some(t) => t.observe_acp_thought(update),
                     None => return Ok(()),
                 };
-                if let Some((id, body)) = flushed {
-                    self.commit_acp_thought(id, body).await?;
-                }
                 if !frames.is_empty() {
                     self.set_activity("thinking", None);
                     for (kind, extra) in frames {
@@ -867,10 +922,14 @@ impl Actor {
                 if update["content"]["text"].as_str().is_none_or(str::is_empty) {
                     return Ok(());
                 }
-                self.finish_acp_thinking().await?;
                 let raw_id = update["messageId"].as_str();
-                if self.turn.as_ref().is_some_and(|t| t.agy_acp_text_should_flush(raw_id)) {
-                    self.finish_agy_acp_text().await?;
+                if self.turn.as_ref().is_some_and(|t| t.agy_acp_text.is_none() || t.agy_acp_text_should_flush(raw_id)) {
+                    self.finish_agy_acp_blocks().await;
+                }
+                // an earlier text still unsaved leaves the live view here: the new one must not join it
+                if let Some(t) = self.turn.as_mut().filter(|t| t.agy_acp_text.is_none() && !t.draft.is_empty()) {
+                    t.draft.clear();
+                    self.stream("transcript", json!({}));
                 }
                 let Some(chunk) = self.turn.as_mut().and_then(|t| t.observe_agy_acp_text(update)) else {
                     return Ok(());
@@ -883,8 +942,7 @@ impl Actor {
                     return Ok(());
                 };
                 let id = id.to_string();
-                self.finish_acp_thinking().await?;
-                self.finish_agy_acp_text().await?;
+                self.finish_agy_acp_blocks().await;
                 let (raw_name, raw_params, prev_name, status, item_snapshot, live_output) = {
                     let Some(turn) = self.turn.as_mut() else { return Ok(()) };
                     turn.activity = true;
@@ -1109,8 +1167,7 @@ impl Actor {
                 }
             }
             "plan" => {
-                self.finish_acp_thinking().await?;
-                self.finish_agy_acp_text().await?;
+                self.finish_agy_acp_blocks().await;
                 let plan: Vec<Value> = update["entries"]
                     .as_array()
                     .into_iter()
