@@ -67,14 +67,12 @@ fn runnable_tiers(engine: &Engine, org_slug: &str) -> Vec<Offer> {
         }
     }
     // the offered models of every enabled language model server whose harness is
-    // installed (no effort: a local model's reasoning switch is its own)
+    // installed (levels only where that harness is OpenCode: `providers::own_server_efforts`)
     if engine.settings.provider_enabled(catalog::LANGSERVER) {
         for (tier, seat, _, _, _) in crate::langserver::tiers(engine) {
-            let harness_ok = crate::langserver::route_of(engine, &tier)
-                .map(|(s, _)| crate::harnesses::installed(engine, s["harness"].as_str().unwrap_or("claude-code")))
-                .unwrap_or(false);
-            if harness_ok {
-                out.push(Offer { tier, seat, provider: catalog::LANGSERVER, efforts: Vec::new(), version_efforts: Value::Null });
+            if let Some(harness) = crate::harnesses::next_of(engine, &tier, None, None).filter(|h| crate::harnesses::installed(engine, h)) {
+                let efforts = crate::providers::own_server_efforts(Some(harness.as_str())).to_vec();
+                out.push(Offer { tier, seat, provider: catalog::LANGSERVER, efforts, version_efforts: Value::Null });
             }
         }
     }
@@ -156,6 +154,13 @@ fn version_efforts(t: &catalog::Tier, state: &crate::providers::State) -> Value 
         Some((v.key.clone(), json!(levels)))
     }).collect();
     Value::Object(by)
+}
+
+/// Whether a new hire on `tier` takes only a level picked for it (`providers::own_effort_only`): the hire forms then
+/// say that nothing is sent instead of naming the organization's default.
+#[nolog]
+fn own_effort(engine: &Engine, tier: &str) -> bool {
+    crate::providers::own_effort_only(tier, crate::harnesses::next_of(engine, tier, None, None).as_deref())
 }
 
 /// The effort fields `orgtree_list_tiers` gives a built-in tier: the staffing options' `efforts` and
@@ -413,6 +418,7 @@ fn quick_preview_models(engine: &Engine, org_slug: &str, request: bool, org_defa
         .into_iter()
         .filter_map(|t| {
             let mut m = json!({ "tier": t.tier, "seat": t.seat, "provider": t.provider, "efforts": t.efforts, "version_efforts": t.version_efforts });
+            if own_effort(engine, &t.tier) { m["own_effort"] = json!(true); }
             if !request {
                 let accounts = if accountless(t.provider) { Vec::new() } else { eligible_accounts(engine, &t.tier, org_slug) };
                 let signed_in = host_for(engine, org_slug, &t.tier, t.provider)
@@ -820,6 +826,7 @@ pub fn options(engine: &Engine, org_slug: &str) -> Value {
             if !tier_warnings.is_empty() {
                 row["limit_warnings"] = json!(tier_warnings);
             }
+            if own_effort(engine, &t.tier) { row["own_effort"] = json!(true); }
             Some(row)
         })
         .collect();

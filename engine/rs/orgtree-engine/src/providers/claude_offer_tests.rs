@@ -244,8 +244,8 @@ fn mythos_takes_the_effort_levels_its_login_names() {
     limited["response"]["models"][0]["supportedEffortLevels"] = json!(["high", "low", "medium"]);
     claude_login_seen(&e, "claude-2", &limited);
     assert_eq!(effort_names_on(&e, "mythos", None, Some(&two)), Some(vec!["low".to_string(), "medium".into(), "high".into()]));
-    assert!(check_effort_on(&e, "mythos", None, Some(&two), "medium").is_ok());
-    assert!(check_effort_on(&e, "mythos", None, Some(&two), "max").is_err());
+    assert!(check_effort_on(&e, "mythos", None, Some(&two), None, "medium").is_ok());
+    assert!(check_effort_on(&e, "mythos", None, Some(&two), None, "max").is_err());
     claude_login_seen(&e, CLAUDE_OWN, &answer(&[MYTHOS], None));
     assert_eq!(effort_names_on(&e, "mythos", None, None).map(|l| l.len()), Some(5), "no levels named: low to max");
     assert_eq!(effort_names_on(&e, "fable", None, Some(&two)).map(|l| l.len()), Some(5), "other tiers as before");

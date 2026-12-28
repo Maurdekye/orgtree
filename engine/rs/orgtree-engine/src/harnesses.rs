@@ -158,6 +158,29 @@ pub fn pin_target(pinned: bool, pin_to: Option<&str>, stamp: Option<&str>) -> Op
     pinned.then(|| pin_to.or(stamp)).flatten().map(str::to_string)
 }
 
+/// The harness an OpenRouter or language model server seat's next turn runs on: its own (`pin`), else its key's or its
+/// server's. None for a tier without a harness choice, and for a server this app no longer knows.
+#[nolog]
+pub fn next_of(engine: &Engine, tier: &str, account: Option<&str>, pin: Option<&str>) -> Option<String> {
+    if catalog::is_openrouter(tier) {
+        Some(crate::openrouter::seat_harness(engine, account, pin))
+    } else if catalog::is_langserver(tier) {
+        crate::langserver::route_of(engine, tier).map(|(server, _)| crate::langserver::seat_harness(&server, pin))
+    } else {
+        None
+    }
+}
+
+/// `next_of` for the stored seat `id`, on `tier`.
+#[nolog]
+pub async fn next_of_seat<C: tokio_postgres::GenericClient>(engine: &Engine, client: &C, id: i64, tier: &str, account: Option<&str>) -> Result<Option<String>> {
+    if !(catalog::is_openrouter(tier) || catalog::is_langserver(tier)) {
+        return Ok(None);
+    }
+    let extra: Value = client.query_one("SELECT coalesce(extra, '{}'::jsonb) FROM ot.agents WHERE id = $1", &[&id]).await?.get(0);
+    Ok(next_of(engine, tier, account, seat_pin(&extra).as_deref()))
+}
+
 /// Why a seat on `tier` may not run harness `id` as its own, or None when
 /// it may: the one rule the Model tab, the hire dialog, the hire tool and
 /// orgtree_retool share (user 2026-10-30 07:36Z "fix both yes"). An

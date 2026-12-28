@@ -3486,7 +3486,8 @@ impl Actor {
         };
         let harness = harness_stamp.clone().or_else(|| harness_want.clone());
         let local_window = local.as_ref().map(|(_, m)| crate::langserver::context_of(m) as i32);
-        let effort = catalog::effective_effort(&configured, &settings);
+        // a model of the user's own server, or an OpenRouter one on OpenCode, takes only the agent's own level
+        let effort = crate::providers::seat_effort(&tier, harness_want.as_deref().or(harness.as_deref()), &configured, &settings);
         // a tier found by name keeps to the levels its listed id carries (a saved max runs as the nearest listed)
         let effort = if tier_error.is_none() && self.engine.catalog.agy_named(&tier).is_some() && !effort.is_empty() {
             crate::providers::launch_effort(&self.engine, &tier, &model, &effort).0
@@ -3674,7 +3675,7 @@ impl Actor {
         // the seat's harness: its own, else its server's (user 2026-10-29)
         let harness = ctx.harness.as_deref().unwrap_or("claude-code");
         let r = crate::langserver::route(&self.engine, &ctx.tier, harness).await?;
-        // no effort is sent: a local model's reasoning switch is its own
+        // Claude Code and Codex send no effort to a server; OpenCode sends the agent's own (`opencode::thinking`)
         Ok(OrRoute { key: r.key.clone(), codex: r.codex, reasoning: false, local: Some(r) })
     }
 
@@ -4989,7 +4990,8 @@ impl Actor {
         let plan = self.plan(ctx);
         let want = self.want_hosted(ctx);
         if self.proc.as_mut().is_some_and(|p| p.is_acp() && p.alive() && p.hosted_in() == want)
-            && self.proc_print.as_ref() == Some(&plan.print) && !self.reconfigured { return Ok(()); }
+            && self.proc_print.as_ref() == Some(&plan.print) && self.proc_effort.as_deref() == Some(ctx.effort.as_str())
+            && !self.reconfigured { return Ok(()); }
         self.close_proc().await;
         self.reconfigured = false;
         let skill_use = self.skill_use(ctx, &plan).await?;
@@ -5016,7 +5018,15 @@ impl Actor {
             mcp_prefixes:granted.keys().filter(|k| k.as_str()!="orgtree").map(|k| format!("{}_",opencodert::server_alias(k))).collect() };
         let context = route.local.as_ref().map(|r| r.context as u64)
             .or_else(|| crate::openrouter::favorite(&self.engine,&ctx.tier).and_then(|f| f["context"].as_u64())).unwrap_or(65536).max(1024);
-        let spec = opencodert::Spec { exe,cwd:ctx.scratch.clone(),
+        let to = match &route.local {
+            Some(r) => opencodert::Target::Server(crate::langserver::server(&self.engine, &r.server)
+                .and_then(|s| s["preset"].as_str().map(str::to_string)).unwrap_or_default()),
+            // a model OpenRouter lists without reasoning gets none, as on Codex
+            None => opencodert::Target::OpenRouter { reasoning: route.reasoning },
+        };
+        let thinking = opencodert::thinking(&to, &ctx.effort);
+        if ctx.effort != "none" { self.forget_thinking_off_note().await; }
+        let spec = opencodert::Spec { exe,cwd:ctx.scratch.clone(),thinking,
             skills_roots: vec![skills_root],
             skill_names: plan.skills.names(),
             profile:crate::portable::sessions::opencode_profile(&self.engine,self.org_id,self.id,ctx.generation),
@@ -5031,7 +5041,7 @@ impl Actor {
                 opencodert::SessionEvent::Finished { turn,result } => {
                     let message = match result {
                         Ok(result) => json!({"turn":turn,"result":result}),
-                        Err(e) => json!({"turn":turn,"error":e.to_string()}),
+                        Err(e) => json!({"turn":turn,"error":e.to_string(),"thinking_refused":e.is::<super::acp::ThinkingRefused>()}),
                     };
                     actor.post(AgentMsg::Acp(process,message));
                 },
@@ -5058,7 +5068,7 @@ impl Actor {
         }
         self.init=json!({"model":ctx.model,"session":proc.session_id,"harness":"opencode","protocol":"ACP1",
             "mcp_handshake_observed":proc.mcp_observed,"mid_turn_mail":if proc.mail_available() {"tool_boundary"} else {"queued"},
-            "effort":"not configured","cost":"unknown; provider usage authoritative"});
+            "effort":if ctx.effort.is_empty() { "nothing sent" } else { ctx.effort.as_str() },"cost":"unknown; provider usage authoritative"});
         self.mcp=McpState { state:Some(if proc.mcp_observed {"handshake_observed"} else {"unobserved"}.into()),
             reason:Some("OpenCode registers tools asynchronously; handshake plus catalog settle is not a catalog acknowledgement".into()),
             last_turn_count:self.mcp.last_turn_count,..McpState::default() };
@@ -5067,6 +5077,28 @@ impl Actor {
         crate::providers::skills::retention::schedule(&self.engine);
         self.proc=Some(Proc::Acp(proc));self.proc_print=Some(plan.print);self.proc_notes=Some(plan.notes);
         self.proc_effort=Some(ctx.effort.clone());self.provider=ctx.provider.clone();self.publish();Ok(())
+    }
+
+    /// Thinking text arrived although the agent's level is Off: its chat says so once, until another level is used.
+    async fn note_thinking_off_ignored(&mut self) -> Result<()> {
+        let client=self.engine.db.get().await?;
+        let first=client.execute("UPDATE ot.agents SET extra=coalesce(extra,'{}'::jsonb)||'{\"thinking_off_noted\":true}'::jsonb
+            WHERE id=$1 AND NOT coalesce(extra,'{}'::jsonb) ? 'thinking_off_noted'",&[&self.id]).await?==1;
+        if first {
+            let row=json!({"role":"system","kind":"session","ts":now_iso(),"tokens":token_counts::not_counted(token_counts::NOT_SENT),
+                "text":opencodert::OFF_IGNORED});
+            self.convo.append(&client,row).await?;
+        }
+        Ok(())
+    }
+
+    async fn forget_thinking_off_note(&self) {
+        let forgotten=async {
+            let client=self.engine.db.get().await?;
+            client.execute("UPDATE ot.agents SET extra=extra-'thinking_off_noted' WHERE id=$1 AND extra ? 'thinking_off_noted'",&[&self.id]).await?;
+            Ok::<_,anyhow::Error>(())
+        }.await;
+        if let Err(e)=forgotten {tracing::warn!(agent=self.id,error=%format!("{e:#}"),"the note about thinking that stays on could not be cleared");}
     }
 
     async fn on_acp(&mut self, event: Value) -> Result<()> {
@@ -5087,10 +5119,17 @@ impl Actor {
             if result["stopReason"]=="end_turn" {self.finish_acp_blocks().await;}
             return self.end_turn(error,json!({"acp":true})).await;
         }
-        if let Some(error)=event["error"].as_str() { return self.end_turn(Some(error.to_string()),json!({"acp":true})).await; }
+        if let Some(error)=event["error"].as_str() {
+            let level=self.proc_effort.clone().unwrap_or_default();
+            let said=if event["thinking_refused"]==true {opencodert::refused_text(&level)} else {None};
+            return self.end_turn(Some(said.unwrap_or_else(||error.to_string())),json!({"acp":true})).await;
+        }
         let update=&event["update"];
         match update["sessionUpdate"].as_str().unwrap_or("") {
-            "agent_thought_chunk" => self.on_acp_thought(update).await,
+            "agent_thought_chunk" => {
+                self.on_acp_thought(update).await;
+                boxed(||self.note_thinking_off_ignored()).await?;
+            },
             "agent_message_chunk" => self.on_acp_text(update).await,
             "tool_call" | "tool_call_update" => {
                 let Some(id)=update["toolCallId"].as_str() else {return Ok(())};

@@ -2255,6 +2255,10 @@ fn parse_and_merge(
 // Catalog-independent constants & effort / label helpers
 // ---------------------------------------------------------------------------
 
+/// The levels an agent on a model of the user's own server can pick while OpenCode runs it (user 2026-12-27
+/// mc50afa1b4a2a). `none` turns thinking off. No level picked sends nothing, which is a choice of its own.
+pub const OWN_SERVER_EFFORTS: &[&str] = &["none", "low", "medium", "high", "max"];
+
 /// Where a level name stands in `EFFORT_ORDER`.
 #[nolog]
 pub fn effort_rank(level: &str) -> Option<usize> {

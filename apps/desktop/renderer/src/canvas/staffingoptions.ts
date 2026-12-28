@@ -31,6 +31,8 @@
 import { useSyncExternalStore } from 'react'
 import { req } from '../api'
 import { fmtWhen } from '../timefmt'
+import { OWN_SERVER_LEVELS } from './effortlevels'
+import { isLangServerTier, isOpenRouterTier } from './shared'
 
 export interface LimitWarning {
   account: string
@@ -68,6 +70,8 @@ export interface StaffingTier {
   efforts: string[]
   /** A Codex tier's levels by version key (each version's own model; Astra 6.3 alone has Persistent) */
   version_efforts?: Record<string, string[]> | null
+  /** a new hire takes only a level picked for it, never the organization's default */
+  own_effort?: boolean
   /** Signed-in eligible accounts (accounts with room first, then limited
    *  accounts by soonest reset). Empty means this lane has no registered account
    *  rows (native-only or OpenRouter routed key). */
@@ -305,6 +309,23 @@ export function peekStaffingOptions(org: string): StaffingOptions | undefined {
 export function tierEffortLevels(org: string, tier: string | undefined | null, version?: string | null): string[] | undefined {
   if (!tier) return undefined
   return effortLevelsFor(peekStaffingOptions(org)?.tiers?.find((t) => t.tier === tier), version)
+}
+
+/** `tierEffortLevels` for a seat whose harness is known: a model of the user's own server takes a level only while
+ *  OpenCode runs it, and a seat can have a harness of its own. */
+export function seatEffortLevels(org: string, tier: string | undefined | null, version?: string | null,
+  harness?: string | null): string[] | undefined {
+  if (tier && harness && isLangServerTier(tier)) return harness === 'opencode' ? [...OWN_SERVER_LEVELS] : []
+  return tierEffortLevels(org, tier, version)
+}
+
+/** Whether an agent on `tier` takes only the level picked on it, never the organization's default (the engine's
+ *  `providers::own_effort_only`). Without a harness: what a new hire gets, as the staffing options say. */
+export function ownEffort(org: string, tier: string | undefined | null, harness?: string | null): boolean {
+  if (!tier) return false
+  if (isLangServerTier(tier)) return true
+  if (!isOpenRouterTier(tier)) return false
+  return harness ? harness === 'opencode' : peekStaffingOptions(org)?.tiers?.find((t) => t.tier === tier)?.own_effort === true
 }
 
 /** A tier row's levels for the version a seat runs or a picker names: empty

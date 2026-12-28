@@ -1250,6 +1250,8 @@ pub(crate) async fn apply_user_scope_in_tx_with_pre_clamp(
         Some(v) => v.as_str().filter(|s| !s.is_empty() && *s != crate::providers::catalog::LATEST).map(str::to_string),
         None => before.get("model_version").and_then(Value::as_str).map(str::to_string),
     };
+    // the harness its next turn runs on: whether a level is sent can depend on it
+    let seat_harness = if effort_saved { crate::harnesses::next_of_seat(e, tx, a.id, &tier, login.as_deref()).await? } else { None };
     let view = e.accounts.view();
     let seat_login = login.as_deref().and_then(|id| view.get(id)).filter(|a| a.provider == crate::providers::catalog::MUSE);
     if let Some(value) = b.get("fast_mode") {
@@ -1260,7 +1262,12 @@ pub(crate) async fn apply_user_scope_in_tx_with_pre_clamp(
     if let Some(v) = b.get("effort") {
         let level = v.as_str().unwrap_or("").to_string();
         // the agent's own harness and model name its levels (user 2026-10-12)
-        crate::providers::check_effort_on(e, &tier, version.as_deref(), seat_login, &level)?;
+        // with a move to the user's own server queued, the level picked now is for that model
+        let queued: Option<String> = row.get(7);
+        match queued.as_deref().filter(|q| crate::providers::catalog::is_langserver(q) && !crate::providers::catalog::is_langserver(&tier)) {
+            Some(next) => crate::providers::check_effort_on(e, next, None, None, crate::harnesses::next_of(e, next, None, None).as_deref(), &level)?,
+            None => crate::providers::check_effort_on(e, &tier, version.as_deref(), seat_login, seat_harness.as_deref(), &level)?,
+        }
         if level.is_empty() {
             obj.remove("effort");
         } else {
@@ -1348,7 +1355,7 @@ pub(crate) async fn apply_user_scope_in_tx_with_pre_clamp(
     let effort_change = if effort_saved {
         let stored: Value = tx.query_one("SELECT settings FROM ot.orgs WHERE id = $1", &[&org.id]).await?.get(0);
         let settings = crate::feed::groups::effective_settings(&stored, &e.settings.defaults());
-        let level = |s: &Value| crate::providers::catalog::effective_effort(s, &settings);
+        let level = |s: &Value| crate::providers::seat_effort(&tier, seat_harness.as_deref(), s, &settings);
         Some((level(&before), level(&sc)))
     } else {
         effort_adjusted.clone()

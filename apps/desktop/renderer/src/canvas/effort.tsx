@@ -56,7 +56,7 @@ import { NextTurnBadge } from './nextturn'
 // (multi-window-design, 2026-09-21).
 
 import { createContext, useContext } from 'react'
-import { EFFORT_LEVELS } from './effortlevels'
+import { EFFORT_LEVELS, levelName, NOTHING_SENT } from './effortlevels'
 import type { CanvasNode } from './shared'
 import type { OpResult } from '../types'
 
@@ -170,9 +170,11 @@ export function explicitEffort(
  * effort is set, whatever the org default is, and a live change to the
  * agent's effort re-renders it.
  */
-export function EffortLevelBadge({ node, effortLevels }: {
+export function EffortLevelBadge({ node, effortLevels, own = false }: {
   node: Pick<CanvasNode, 'id' | 'scope' | 'effort_effective' | 'effort_current' | 'pending_effort'>
   effortLevels?: readonly string[]
+  /** `ownEffort`: its `none` reads "off" */
+  own?: boolean
 }) {
   if (effortLevels?.length === 0) return null
   const pending = validLevel(node.pending_effort) && validLevel(node.effort_current)
@@ -190,24 +192,25 @@ export function EffortLevelBadge({ node, effortLevels }: {
   // The visible text is the level ALONE (user 2026-09-29, image-14: "Effort
   // medium" → "medium"); the tooltip and the accessible name still say what
   // the word is.
-  const detail = `thinking effort — ${level}`
+  const detail = `thinking effort — ${levelName(level, own)}`
   return (<>
     <span className="badge effort-level" data-effort-level={level}
       title={detail} aria-label={detail}>
-      {level}
+      {levelName(level, own)}
     </span>
   </>)
 }
 
 /** The pending target belongs with the other next-turn cards, not the current level. */
-export function QueuedEffortBadge({ node, effortLevels }: {
+export function QueuedEffortBadge({ node, effortLevels, own = false }: {
   node: Pick<CanvasNode, 'id' | 'effort_current' | 'pending_effort'>
   effortLevels?: readonly string[]
+  own?: boolean
 }) {
   if (effortLevels?.length === 0 || !validLevel(node.pending_effort)
     || !validLevel(node.effort_current) || node.pending_effort === node.effort_current) return null
   return <NextTurnBadge agent={node.id} kind="effort"
-    current={node.effort_current} next={node.pending_effort} />
+    current={levelName(node.effort_current, own)} next={levelName(node.pending_effort, own)} />
 }
 
 /** Help for controls that change an individual agent's effort. */
@@ -225,13 +228,14 @@ export const EFFORT_CHANGE_HELP =
  *  A CLI that ignores it still gets the new level when the next turn starts.
  *  A reply without the field (an older engine) keeps the plain wording. */
 export function effortChangeToast(
-  nodeId: string, requested: string, result: OpResult | undefined,
+  nodeId: string, requested: string, result: OpResult | undefined, own = false,
 ): string {
   const d = result?.effort_delivery as
     { delivery?: string, effort?: string } | undefined
   const level = validLevel(d?.effort) ? d.effort : ''
   const what = requested
-    ? `${nodeId} thinking effort: ${requested}`
+    ? `${nodeId} thinking effort: ${levelName(requested, own)}`
+    : own ? `${nodeId} thinking effort: ${NOTHING_SENT.toLowerCase()}`
     : `${nodeId} thinking effort: back to the org default${level ? ` (${level})` : ''}`
   if (d?.delivery === 'sent') return `${what} — sent to the running agent`
   if (d?.delivery === 'next_turn') return `${what} — applies from its next turn`

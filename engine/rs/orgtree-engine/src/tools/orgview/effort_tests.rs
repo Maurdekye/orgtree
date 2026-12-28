@@ -10,44 +10,44 @@ fn names(v: &[&str]) -> Vec<String> {
 
 #[test]
 fn an_explicit_level_is_the_seats_own() {
-    let v = effort_view(&json!({"effort": "medium"}), &json!({"default_effort": "max"}), Some(names(catalog::EFFORTS).as_slice()), None);
+    let v = effort_view(&json!({"effort": "medium"}), &json!({"default_effort": "max"}), Some(names(catalog::EFFORTS).as_slice()), false, None);
     assert_eq!(v, json!({"level": "medium", "source": "explicit"}));
 }
 
 #[test]
 fn without_its_own_level_a_seat_takes_the_org_default_then_the_built_in_one() {
     let all = names(catalog::EFFORTS);
-    assert_eq!(effort_view(&json!({}), &json!({"default_effort": "low"}), Some(all.as_slice()), None),
+    assert_eq!(effort_view(&json!({}), &json!({"default_effort": "low"}), Some(all.as_slice()), false, None),
         json!({"level": "low", "source": "org default"}));
-    assert_eq!(effort_view(&json!({"effort": ""}), &json!({"default_effort": ""}), Some(all.as_slice()), None),
+    assert_eq!(effort_view(&json!({"effort": ""}), &json!({"default_effort": ""}), Some(all.as_slice()), false, None),
         json!({"level": catalog::DEFAULT_EFFORT, "source": "built-in default"}));
     // a stored level no harness names reads as the built-in default, never the org's (catalog::effective_effort)
-    assert_eq!(effort_view(&json!({"effort": "turbo"}), &json!({"default_effort": "low"}), Some(all.as_slice()), None),
+    assert_eq!(effort_view(&json!({"effort": "turbo"}), &json!({"default_effort": "low"}), Some(all.as_slice()), false, None),
         json!({"level": catalog::DEFAULT_EFFORT, "source": "built-in default"}));
 }
 
 #[test]
 fn a_model_without_an_effort_setting_says_so() {
-    assert_eq!(effort_view(&json!({"effort": "high"}), &json!({}), Some(&[][..]), None),
+    assert_eq!(effort_view(&json!({"effort": "high"}), &json!({}), Some(&[][..]), false, None),
         json!({"level": null, "source": "unsupported"}));
 }
 
 #[test]
 fn a_level_the_model_does_not_name_shows_what_its_turns_are_sent() {
-    let v = effort_view(&json!({"effort": "max"}), &json!({}), Some(names(&["low", "medium", "high", "xhigh"]).as_slice()), None);
+    let v = effort_view(&json!({"effort": "max"}), &json!({}), Some(names(&["low", "medium", "high", "xhigh"]).as_slice()), false, None);
     assert_eq!(v, json!({"level": "max", "source": "explicit", "sent_as": "xhigh"}));
     // levels not known yet: nothing to map against
-    assert_eq!(effort_view(&json!({"effort": "max"}), &json!({}), None, None), json!({"level": "max", "source": "explicit"}));
+    assert_eq!(effort_view(&json!({"effort": "max"}), &json!({}), None, false, None), json!({"level": "max", "source": "explicit"}));
 }
 
 #[test]
 fn a_change_waiting_for_the_running_turn_is_shown_as_pending() {
     let live = json!({"effort_current": "high", "pending_effort": "low"});
-    let v = effort_view(&json!({"effort": "low"}), &json!({}), Some(names(catalog::EFFORTS).as_slice()), Some(&live));
+    let v = effort_view(&json!({"effort": "low"}), &json!({}), Some(names(catalog::EFFORTS).as_slice()), false, Some(&live));
     assert_eq!(v, json!({"level": "low", "source": "explicit", "pending": {"running": "high", "next": "low"}}));
     // an idle seat (the actor publishes neither) or one already on its level: no pending entry
     let idle = json!({"effort_current": null, "pending_effort": null});
-    assert_eq!(effort_view(&json!({"effort": "low"}), &json!({}), None, Some(&idle)), json!({"level": "low", "source": "explicit"}));
+    assert_eq!(effort_view(&json!({"effort": "low"}), &json!({}), None, false, Some(&idle)), json!({"level": "low", "source": "explicit"}));
 }
 
 fn row(tier: &str, effort: Option<&str>, project: bool) -> Row {
@@ -69,9 +69,9 @@ fn the_chart_line_shows_the_effective_effort_next_to_the_tier() {
 
 #[test]
 fn the_chart_effort_is_the_effective_level_or_none_when_unsupported() {
-    assert_eq!(chart_effort(&json!({"effort": "xhigh"}), &json!({}), Some(names(catalog::EFFORTS).as_slice())), Some("xhigh".to_string()));
-    assert_eq!(chart_effort(&json!({}), &json!({"default_effort": "low"}), None), Some("low".to_string()));
-    assert_eq!(chart_effort(&json!({"effort": "high"}), &json!({}), Some(&[][..])), None);
+    assert_eq!(chart_effort(&json!({"effort": "xhigh"}), &json!({}), Some(names(catalog::EFFORTS).as_slice()), false), Some("xhigh".to_string()));
+    assert_eq!(chart_effort(&json!({}), &json!({"default_effort": "low"}), None, false), Some("low".to_string()));
+    assert_eq!(chart_effort(&json!({"effort": "high"}), &json!({}), Some(&[][..]), false), None);
 }
 
 #[test]
@@ -84,15 +84,15 @@ fn chart_and_effort_view_handle_persistent_for_astra_versions() {
         line(&row("astra", Some("persistent"), false), false)
     );
     assert_eq!(
-        chart_effort(&json!({"effort": "persistent"}), &json!({}), Some(astra63.as_slice())),
+        chart_effort(&json!({"effort": "persistent"}), &json!({}), Some(astra63.as_slice()), false),
         Some("persistent".to_string())
     );
     assert_eq!(
-        effort_view(&json!({"effort": "persistent"}), &json!({}), Some(astra63.as_slice()), None),
+        effort_view(&json!({"effort": "persistent"}), &json!({}), Some(astra63.as_slice()), false, None),
         json!({"level": "persistent", "source": "explicit"})
     );
     assert_eq!(
-        effort_view(&json!({"effort": "persistent"}), &json!({}), Some(astra62.as_slice()), None),
+        effort_view(&json!({"effort": "persistent"}), &json!({}), Some(astra62.as_slice()), false, None),
         json!({"level": "persistent", "source": "explicit", "sent_as": "max"})
     );
 }

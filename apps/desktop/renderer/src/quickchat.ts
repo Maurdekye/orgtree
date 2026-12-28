@@ -1,4 +1,4 @@
-import { isTopLevel, type CanvasNode } from './canvas/shared'
+import { isLangServerTier, isOpenRouterTier, isTopLevel, type CanvasNode } from './canvas/shared'
 import { newHirePlacement } from './hireposition'
 // quickchat.ts — Quick chat's memory and its pure rules (docket
 // `quick-prompt-hire-kick-off-and-focus-an-agent-fr`).
@@ -54,6 +54,8 @@ export interface QuickChatMemory {
   tier?: string
   /** '' = the org default effort, chosen deliberately */
   effort?: string
+  /** the model that effort was picked for: an agent that takes only its own level (`ownEffort`) gets no other */
+  effort_tier?: string
   /** per organization; absent = no history there */
   superior?: QuickSuperior
 }
@@ -92,10 +94,15 @@ export function readQuickChat(org: string, defaults?: QuickChatDefaults | null):
   if (tier !== undefined) out.tier = tier
   const effort = effortIn(o) ?? effortIn(d) ?? effortIn(g)
   if (effort !== undefined) out.effort = effort
+  const from = effortIn(o) !== undefined ? o : effortIn(d) !== undefined ? d : g
+  if (effort && typeof from.effort_tier === 'string' && from.effort_tier) out.effort_tier = from.effort_tier
   const superior = superiorIn(o) !== undefined ? superiorIn(o) : superiorIn(d)
   if (superior !== undefined) out.superior = superior
   return out
 }
+
+/** the model a picked level is kept with: only those that can take nothing but their own (`ownEffort`) */
+const ownTier = (tier?: string | null) => tier && (isLangServerTier(tier) || isOpenRouterTier(tier)) ? tier : ''
 
 /** a pick made by hand, kept for its org and (model, effort) app-wide */
 function rememberIn(org: string, pick: QuickChatMemory) {
@@ -110,13 +117,13 @@ function rememberIn(org: string, pick: QuickChatMemory) {
 export function rememberHire(org: string, h: { tier: string; superior: QuickSuperior;
   effort?: string }) {
   rememberIn(org, { tier: h.tier, superior: h.superior,
-    ...(h.effort !== undefined ? { effort: h.effort } : {}) })
+    ...(h.effort !== undefined ? { effort: h.effort, effort_tier: ownTier(h.tier) } : {}) })
 }
 export function rememberTier(org: string, tier: string) {
   rememberIn(org, { tier })
 }
-export function rememberEffort(org: string, effort: string) {
-  rememberIn(org, { effort })
+export function rememberEffort(org: string, effort: string, tier?: string | null) {
+  rememberIn(org, { effort, effort_tier: ownTier(tier) })
 }
 export function rememberSuperior(org: string, superior: QuickSuperior) {
   rememberIn(org, { superior })

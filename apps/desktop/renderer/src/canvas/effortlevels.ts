@@ -15,6 +15,16 @@
 export const EFFORT_LEVELS: readonly string[] =
   ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'persistent']
 
+/** What an agent on a model of the user's own server can pick while OpenCode runs it (the engine's
+ *  `catalog::OWN_SERVER_EFFORTS`; user 2026-12-27). `none` turns thinking off; no level picked sends nothing. */
+export const OWN_SERVER_LEVELS: readonly string[] = ['none', 'low', 'medium', 'high', 'max']
+
+/** What the controls say for an agent that takes only its own level (`ownEffort`) and has none. */
+export const NOTHING_SENT = 'Nothing sent'
+
+/** A level's name on screen: beside "Nothing sent", the harnesses' `none` reads as what it does. */
+export const levelName = (level: string, own = false): string => own && level === 'none' ? 'off' : level
+
 /** What the bar offers while a tier's own levels are not known yet (the
  *  staffing options have not loaded, or the tier is not offered here):
  *  Claude Code's five, the list this bar always showed before the native

@@ -114,7 +114,8 @@ fn settings_here(engine: &Engine, tier: &str, stored: &Value, pin: Option<&str>,
     }
     let version = members.get("model_version").and_then(Value::as_str).map(str::to_string);
     if let Some(level) = members.get("effort").and_then(Value::as_str).map(str::to_string) {
-        if crate::providers::check_effort_on(engine, tier, version.as_deref(), None, &level).is_err() {
+        let harness = crate::harnesses::next_of(engine, tier, None, pin);
+        if crate::providers::check_effort_on(engine, tier, version.as_deref(), None, harness.as_deref(), &level).is_err() {
             members.remove("effort");
             notes.push(format!("its effort level ({level}) is not one {tier} has here; it takes the default"));
         }

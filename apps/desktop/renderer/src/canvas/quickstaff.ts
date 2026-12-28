@@ -1,6 +1,6 @@
 import { refreshAgyModels, req } from '../api'
 import type { MenuItem } from './contextmenu'
-import { DEFAULT_EFFORT_LEVELS } from './effortlevels'
+import { DEFAULT_EFFORT_LEVELS, levelName } from './effortlevels'
 import { ANTIGRAVITY_TIERS, CODEX_TIERS, MUSE_TIERS, museEffortLevels, orderAntigravityTiers, tierLabel } from './shared'
 import { effortLevelsFor, formatLimitWarning, formatLimitWarnings, formatOpWarnings, type LimitWarning, type StaffingAccount } from './staffingoptions'
 import { newHirePlacement } from '../hireposition'
@@ -11,6 +11,7 @@ export interface QuickStaffModel {
   provider?: string
   efforts: string[]
   version_efforts?: Record<string, string[]> | null
+  own_effort?: boolean
   /** ELIGIBLE accounts only; empty for a lane that has no account at all. */
   accounts?: StaffingAccount[]
   /** may the tier be taken without naming an account. */
@@ -131,7 +132,7 @@ export function quickStaffEntry(org: string, item: string, preview: QuickStaffPr
       ? efforts.map(e => {
           const accounts = accountRows(m, e)
           return {
-            label: e,
+            label: levelName(e, m.own_effort),
             // Same rule as the tier row below: an effort taken without naming an
             // account means the account a plain hire would pick, so it closes
             // exactly when that account cannot run the tier.

@@ -59,7 +59,7 @@ import { ageTitle, turnEndedTitle } from './listage'
 import { AccountSelect } from './accountselect'
 import { AgentHarnessRow, harnessOp, useHireHarness, useNodeHarness } from './agentharness'
 import { AgentAntigravityTransportRow, antigravityTransportOp, isAntigravityClaudeTier, useAppAntigravityTransport } from './agytransport'
-import { formatLimitWarning, peekStaffingOptions, tierEffortLevels, useHireTierLimitWarnings } from './staffingoptions'
+import { formatLimitWarning, peekStaffingOptions, ownEffort, seatEffortLevels, useHireTierLimitWarnings } from './staffingoptions'
 import { useAgyModelsRefresh } from './shared'
 import { draftAccountLimitWarning, hireAccount, hireNeedsChoice } from './hireaccount'
 import { accountProvider, accountValue, primaryAccount, providerAccounts } from '../accountidentity'
@@ -854,6 +854,7 @@ export function DraftScopeModal({ draft, map, tree, scope, onSave, close, accoun
   const museTier = MUSE_TIERS.includes(draft.tier)
   const museWhy = museTier ? museUnofferedWhy(draft.tier, modelVersion || null, selectedAccount || null) : null
   const harnessRow = useHireHarness(tree.slug, draft.tier, selectedAccount)
+  const hireHarness = harness || harnessRow?.follow?.id || null
 
   useEffect(() => {
     getMcpServers().then((r) => {
@@ -922,8 +923,8 @@ export function DraftScopeModal({ draft, map, tree, scope, onSave, close, accoun
       </select></SetRow>}
       {harnessRow?.lane && <AgentHarnessRow row={harnessRow} value={harness} onChange={setHarness} draft />}
       <SetRow label="Thinking effort" hint="Choose how much effort the model spends reasoning."><EffortBar value={effort}
-        level={tree.default_effort || tree.effort_default || 'high'} levels={museTier ? museEffortLevels(draft.tier, modelVersion || null, selectedAccount || null) : tierEffortLevels(tree.slug, draft.tier, versions.includes(modelVersion) ? modelVersion : null)}
-        inheritLabel="Organization default" title={EFFORT_CHANGE_HELP} onSet={setEffort} /></SetRow>
+        level={tree.default_effort || tree.effort_default || 'high'} levels={museTier ? museEffortLevels(draft.tier, modelVersion || null, selectedAccount || null) : seatEffortLevels(tree.slug, draft.tier, versions.includes(modelVersion) ? modelVersion : null, hireHarness)}
+        own={ownEffort(tree.slug, draft.tier, hireHarness)} inheritLabel="Organization default" title={EFFORT_CHANGE_HELP} onSet={setEffort} /></SetRow>
       {supportsFastMode && <SetToggle label="Fast mode" checked={fastOverride ?? tree.default_fast_mode?.[draft.tier] ?? false}
         hint={FAST_MODE_HELP} onChange={setFastOverride} />}
       <SetRow label="Account" hint="Choose the account this agent uses."><AccountSelect rows={acctRows} provider={targetProvider} value={selectedAccount} host={hostIdentity}
@@ -1601,6 +1602,8 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
   // its lane and server
   const harnessRow = useNodeHarness(slug, node.id, model)
   const harness = val<string>('harness', harnessRow?.pin ?? '')
+  /** what it runs on after its next turn boundary, as this form leaves it */
+  const nextHarness = (harnessRow?.moves ? '' : harness) || harnessRow?.follow?.id || null
   const harnessChanged = 'harness' in edit && !!harnessRow?.lane && !harnessRow.moves && harness !== (harnessRow.pin ?? '')
   const isGoogleModel = providerOf(model) === 'google'
   const appAgyTransport = useAppAntigravityTransport(isGoogleModel)
@@ -2108,8 +2111,8 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
           onChange={(value) => setEdit((old) => ({ ...old, agyTransport: value }))} />}
 
         <SetRow label="Thinking effort" hint="Choose how much effort the model spends reasoning."><EffortBar value={effort} level={tree.default_effort || tree.effort_default || 'high'}
-          levels={museModel ? museEffortLevels(model, museVersion, levelsAcct) : tierEffortLevels(tree.slug, model, versions.includes(modelVersion) ? modelVersion : null)}
-          inheritLabel="Organization default" title={EFFORT_CHANGE_HELP} onSet={setEffort} /></SetRow>
+          levels={museModel ? museEffortLevels(model, museVersion, levelsAcct) : seatEffortLevels(tree.slug, model, versions.includes(modelVersion) ? modelVersion : null, nextHarness)}
+          own={ownEffort(tree.slug, model, nextHarness)} inheritLabel="Organization default" title={EFFORT_CHANGE_HELP} onSet={setEffort} /></SetRow>
         {supportsFastMode && <SetToggle label="Fast mode" checked={fastMode}
           hint={FAST_MODE_HELP} onChange={setFastMode} />}
 

@@ -44,13 +44,17 @@ struct Row {
 /// for a model without an effort setting. `sent_as` when the model doesn't name the level and its turns are sent a
 /// neighbour (`catalog::launch_effort`); `pending` while a running turn still uses the level it started with.
 /// `offered`: the tier's effort names (`providers::effort_names`), None while unknown. `live`: the actor's view.
+/// `own_only` (`providers::own_effort_only`): with none set on the seat, its source is `nothing sent`.
 #[nolog]
-pub(crate) fn effort_view(scope: &Value, settings: &Value, offered: Option<&[String]>, live: Option<&Value>) -> Value {
+pub(crate) fn effort_view(scope: &Value, settings: &Value, offered: Option<&[String]>, own_only: bool, live: Option<&Value>) -> Value {
     if offered.is_some_and(<[String]>::is_empty) {
         return json!({ "level": null, "source": "unsupported" });
     }
     let named = |v: Option<&Value>| v.and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_string);
     let own = named(scope.get("effort"));
+    if own_only && own.is_none() {
+        return json!({ "level": null, "source": "nothing sent" });
+    }
     let org = named(settings.get("default_effort")).filter(|l| catalog::effort_rank(l).is_some());
     let level = catalog::effective_effort(scope, settings);
     // a stored level no harness names reads as the built-in default, never the org's (catalog::effective_effort)
@@ -74,10 +78,11 @@ pub(crate) fn effort_view(scope: &Value, settings: &Value, offered: Option<&[Str
     v
 }
 
-/// The chart's compact effort: the effective level, or None for a model without an effort setting.
+/// The chart's compact effort: the effective level, or None for a model without an effort setting and for a seat that
+/// takes only its own level (`own_only`) and has none.
 #[nolog]
-fn chart_effort(scope: &Value, settings: &Value, offered: Option<&[String]>) -> Option<String> {
-    if offered.is_some_and(<[String]>::is_empty) {
+fn chart_effort(scope: &Value, settings: &Value, offered: Option<&[String]>, own_only: bool) -> Option<String> {
+    if offered.is_some_and(<[String]>::is_empty) || (own_only && scope["effort"].as_str().unwrap_or("").is_empty()) {
         return None;
     }
     Some(catalog::effective_effort(scope, settings))
@@ -106,7 +111,8 @@ async fn rows(engine: &Engine, org_id: i64, archived: bool) -> Result<Vec<Row>> 
                     a.halt IS NOT NULL, a.frozen IS NOT NULL, a.inflight_at IS NOT NULL, a.team_charter,
                     (SELECT coalesce(sum(c.seat + c.grant_credits), 0)::float8 FROM ot.agents c WHERE c.parent_id = a.id AND c.state = 'live'),
                     a.kind = 'project',
-                    CASE WHEN a.kind = 'project' THEN (SELECT count(*) FROM ot.mail m WHERE m.recipient_agent_id = a.id AND m.state = 'pending') ELSE 0 END, a.scope
+                    CASE WHEN a.kind = 'project' THEN (SELECT count(*) FROM ot.mail m WHERE m.recipient_agent_id = a.id AND m.state = 'pending') ELSE 0 END, a.scope,
+                    a.account, jsonb_build_object('harness', a.extra->'harness', 'harness_pin', a.extra->'harness_pin', 'harness_pin_to', a.extra->'harness_pin_to')
                FROM ot.agents a
               WHERE a.org_id = $1 AND (a.state = 'live' OR ($2 AND a.state IN ('archived', 'unrecoverable')))
               ORDER BY a.sibling_order, a.id",
@@ -125,7 +131,10 @@ async fn rows(engine: &Engine, org_id: i64, archived: bool) -> Result<Vec<Row>> 
                 let scope: Value = r.get(16);
                 let pin = scope.get("model_version").and_then(Value::as_str).filter(|v| !v.is_empty());
                 let model = engine.catalog.model_for(&tier, pin);
-                chart_effort(&scope, &settings, crate::providers::model_effort_names(&providers, &tier, &model).as_deref())
+                let harness = crate::harnesses::next_of(engine, &tier, r.get::<_, Option<String>>(17).as_deref(),
+                    crate::harnesses::seat_pin(&r.get(18)).as_deref());
+                chart_effort(&scope, &settings, crate::providers::seat_effort_names(&providers, &tier, &model, harness.as_deref()).as_deref(),
+                    crate::providers::own_effort_only(&tier, harness.as_deref()))
             },
             audiences: audiences.get(&r.get::<_, String>(1)).cloned().unwrap_or_default(),
             id: r.get(0),
@@ -458,6 +467,8 @@ pub async fn state_inspect(engine: &Arc<Engine>, caller: &Caller, args: &Value) 
     let ceiling = crate::domain::scope::org_ceiling(&settings["dirs"]);
     let mut scopes = HashMap::new();
     let mut reporting = HashMap::new();
+    // each agent's account and own harness, for its thinking level
+    let mut seats: HashMap<i64, (Option<String>, Option<String>)> = HashMap::new();
     let mut records = Vec::new();
     let mut after = 0i64;
     loop {
@@ -487,7 +498,8 @@ pub async fn state_inspect(engine: &Arc<Engine>, caller: &Caller, args: &Value) 
               || CASE WHEN a.kind='project' THEN jsonb_build_object('kind', 'project') ELSE '{}'::jsonb END
               || CASE WHEN a.provider IN ('openrouter','langserver') AND a.extra ? 'harness' THEN jsonb_build_object('harness', a.extra->'harness',
                    'harness_pinned', coalesce((a.extra->>'harness_pin')::boolean, false)) ELSE '{}'::jsonb END,
-              a.kind='agent', ot.superior_of(a.id)
+              a.kind='agent', ot.superior_of(a.id), a.account,
+              jsonb_build_object('harness', a.extra->'harness', 'harness_pin', a.extra->'harness_pin', 'harness_pin_to', a.extra->'harness_pin_to')
              FROM ot.agents a WHERE a.org_id=$1 AND a.state<>'deleted' AND a.id>$2 ORDER BY a.id LIMIT 256",
             &[&caller.org_id, &after]).await?;
         if page.is_empty() { break; }
@@ -496,7 +508,10 @@ pub async fn state_inspect(engine: &Arc<Engine>, caller: &Caller, args: &Value) 
             let agent:bool=r.get(4);
             // Project kind, not stale scope keys, makes this row transparent.
             scopes.insert(id, (r.get(1), if agent { r.get(2) } else { json!({"transparent":true}) }));
-            if agent { reporting.insert(id,r.get(5)); }
+            if agent {
+                reporting.insert(id,r.get(5));
+                seats.insert(id, (r.get(6), crate::harnesses::seat_pin(&r.get(7))));
+            }
             records.push((id, r.get::<_, Value>(3)));
             after = id;
         }
@@ -536,8 +551,11 @@ pub async fn state_inspect(engine: &Arc<Engine>, caller: &Caller, args: &Value) 
             let tier = row["tier"].as_str().unwrap_or("");
             let pin = scopes[&*id].1.get("model_version").and_then(Value::as_str).filter(|v| !v.is_empty());
             let model = engine.catalog.model_for(tier, pin);
-            let offered = crate::providers::model_effort_names(&providers, tier, &model);
-            row["effort"] = effort_view(&scopes[&*id].1, &settings, offered.as_deref(), live.as_deref());
+            let (account, pin) = seats.remove(id).unwrap_or_default();
+            let harness = crate::harnesses::next_of(engine, tier, account.as_deref(), pin.as_deref());
+            let offered = crate::providers::seat_effort_names(&providers, tier, &model, harness.as_deref());
+            row["effort"] = effort_view(&scopes[&*id].1, &settings, offered.as_deref(),
+                crate::providers::own_effort_only(tier, harness.as_deref()), live.as_deref());
         }
     }
     let (caller_id, caller_name) = (caller.agent_id, caller.name.clone());
@@ -706,7 +724,8 @@ pub async fn list_tiers(engine: &Arc<Engine>, args: &Value) -> Result<Done> {
         for (tier, seat, model, _, server) in crate::langserver::tiers(engine) {
             let context = crate::langserver::route_of(engine, &tier).map(|(_, m)| crate::langserver::context_of(&m));
             out.push(json!({ "tier": tier, "provider": "Language model server", "seat": seat, "model": model,
-                             "server": server, "context": context, "efforts": [] }));
+                             "server": server, "context": context,
+                             "efforts": crate::providers::own_server_efforts(crate::harnesses::next_of(engine, &tier, None, None).as_deref()) }));
         }
     }
     Done::json(&json!({ "tiers": out, "seat_floor": catalog::SEAT_FLOOR }))

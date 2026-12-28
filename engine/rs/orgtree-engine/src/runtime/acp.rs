@@ -420,12 +420,31 @@ fn bounded_detail(text: &str, max_bytes: usize) -> String {
     out
 }
 
+/// The provider refused a request and named its thinking level: the numeric text as for any other error, and a type of
+/// its own so that a caller can say so in Orgtree's words. The provider's text stays out, it can contain keys.
+#[derive(Debug)]
+pub struct ThinkingRefused(String);
+
+#[nolog]
+impl std::fmt::Display for ThinkingRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(&self.0) }
+}
+impl std::error::Error for ThinkingRefused {}
+
+/// OpenCode names a request the provider answered 4xx `provider.invalid-request` (measured, 2.0.28 and 2.6.6).
+#[nolog]
+fn thinking_refused(err: &Value) -> bool {
+    let said = err["message"].as_str().unwrap_or("").to_lowercase();
+    err["data"]["errorName"] == "provider.invalid-request" && ["reasoning", "thinking", "effort"].iter().any(|w| said.contains(w))
+}
+
 #[nolog]
 fn format_rpc_error(method: &str, err: &Value, include_detail: bool) -> anyhow::Error {
     let code = err["code"].as_i64().unwrap_or(-32603);
     if !include_detail {
         // Keep classification numeric; provider text can contain keys.
-        return anyhow!("ACP {method} failed (JSON-RPC code {code})");
+        let text = format!("ACP {method} failed (JSON-RPC code {code})");
+        return if thinking_refused(err) { ThinkingRefused(text).into() } else { anyhow!(text) };
     }
     let msg = err["message"].as_str().map(str::trim).filter(|s| !s.is_empty());
     let extra = err.get("data").and_then(|d| {
@@ -882,6 +901,20 @@ mod tests {
         let err = req.await.unwrap().unwrap_err().to_string();
         assert_eq!(err, "ACP session/prompt failed (JSON-RPC code -32602)");
         assert!(!err.contains("sk-secret-must-not-leak") && !err.contains("hidden-token"));
+        // A refused thinking level is told apart, still without the provider's words.
+        for (said, name, refused) in [
+            ("reasoning_effort: Input should be 'low' or 'high' sk-secret", "provider.invalid-request", true),
+            ("messages: roles must alternate", "provider.invalid-request", false),
+            ("reasoning backend crashed", "provider.internal", false),
+        ] {
+            let c = numeric.client.clone();
+            let req = tokio::spawn(async move { c.request("session/prompt", json!({"sessionId":"s"}), Duration::from_secs(2)).await });
+            let call = numeric.read().await;
+            numeric.send(json!({"jsonrpc":"2.0","id":call["id"],"error":{"code":-32603,"message":said,"data":{"errorName":name}}})).await;
+            let err = req.await.unwrap().unwrap_err();
+            assert_eq!(err.is::<ThinkingRefused>(), refused, "{said}");
+            assert_eq!(err.to_string(), "ACP session/prompt failed (JSON-RPC code -32603)");
+        }
         numeric.close().await;
 
         // Opt-in (first-party CLI): error message + distinct data detail are included and bounded to <= 600 bytes.

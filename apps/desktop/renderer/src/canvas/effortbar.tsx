@@ -14,7 +14,7 @@
 // queues (user 2026-10-27, "it should animate between every position").
 import { useEffect, useRef, useState } from 'react'
 import type { KeyboardEvent, PointerEvent } from 'react'
-import { DEFAULT_EFFORT_LEVELS, EFFORT_LEVELS } from './effortlevels'
+import { DEFAULT_EFFORT_LEVELS, EFFORT_LEVELS, levelName, NOTHING_SENT } from './effortlevels'
 
 /** the level nearest `frac` (0 = left end of the bar, 1 = right end) */
 export function nearestLevel(frac: number, count = DEFAULT_EFFORT_LEVELS.length): number {
@@ -23,7 +23,7 @@ export function nearestLevel(frac: number, count = DEFAULT_EFFORT_LEVELS.length)
   return Math.round(f * (count - 1))
 }
 
-export function EffortBar({ value, level, label, title, onSet, disabled: disabledProp, compact, inheritLabel, levels: levelsProp }: {
+export function EffortBar({ value, level, label, title, onSet, disabled: disabledProp, compact, inheritLabel, levels: levelsProp, own = false }: {
   /** the level set on this agent/form itself; '' = inheriting */
   value: string
   /** the level that will actually be used (value, else the inherited one) */
@@ -43,6 +43,8 @@ export function EffortBar({ value, level, label, title, onSet, disabled: disable
    *  setting, the bar is disabled; undefined = not known yet, Claude Code's five. A stored level the model does not
    *  name shows clamped (the highest offered at or below it, else the lowest), as the engine sends it. */
   levels?: readonly string[]
+  /** only a level picked here is used, nothing is inherited (`ownEffort`) */
+  own?: boolean
 }) {
   const LV = levelsProp ? EFFORT_LEVELS.filter((l) => levelsProp.includes(l)) : DEFAULT_EFFORT_LEVELS
   const none = LV.length === 0
@@ -58,7 +60,7 @@ export function EffortBar({ value, level, label, title, onSet, disabled: disable
   }
   const track = useRef<HTMLDivElement | null>(null)
   const pinned = clamp(value)
-  const idx = pinned >= 0 ? pinned : clamp(level)
+  const idx = pinned >= 0 ? pinned : own ? -1 : clamp(level)
   const [hover, setHover] = useState<number | null>(null)
   const [drag, setDrag] = useState<number | null>(null)
   const moved = useRef(false)
@@ -77,10 +79,10 @@ export function EffortBar({ value, level, label, title, onSet, disabled: disable
   }
   const preview = drag ?? hover
   const shown = drag ?? held ?? idx
-  const name = LV[shown] ?? ''
+  const name = levelName(LV[shown] ?? '', own)
   const text = none ? 'No effort setting' : preview !== null && LV[preview]
-    ? `Effort (${LV[preview]})`
-    : label ?? (pinned < 0 && inheritLabel ? `${inheritLabel}${name ? ` (${name})` : ''}` : `Effort${name ? ` (${name})` : ''}`)
+    ? `Effort (${levelName(LV[preview]!, own)})`
+    : label ?? (pinned < 0 && own && !name ? NOTHING_SENT : pinned < 0 && inheritLabel ? `${inheritLabel}${name ? ` (${name})` : ''}` : `Effort${name ? ` (${name})` : ''}`)
   const key = (e: KeyboardEvent) => {
     if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return
     if (disabled) return
@@ -102,7 +104,7 @@ export function EffortBar({ value, level, label, title, onSet, disabled: disable
       {!compact && <div className="effort-bar-label">{text}</div>}
       <div className="effort-bar-track" ref={track} role="slider" tabIndex={disabled ? -1 : 0}
         aria-label="Thinking effort" aria-valuemin={0} aria-valuemax={LV.length - 1}
-        aria-valuenow={Math.max(idx, 0)} aria-valuetext={name || 'not set'}
+        aria-valuenow={Math.max(idx, 0)} aria-valuetext={name || (own ? NOTHING_SENT : 'not set')}
         aria-disabled={disabled || undefined} data-effort-pinned={pinned >= 0 ? LV[pinned] : ''}
         onKeyDown={key}
         onPointerDown={(e) => {

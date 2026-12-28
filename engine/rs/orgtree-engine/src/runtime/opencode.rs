@@ -205,6 +205,51 @@ async fn wait_for_tools(mut ready: watch::Receiver<bool>, timeout: Duration, set
     observed
 }
 
+/// Where an OpenCode agent's requests go, as far as its thinking level is concerned.
+pub enum Target {
+    /// the user's own server, by its preset ("custom" or unknown: any OpenAI-compatible server)
+    Server(String),
+    /// `reasoning`: OpenRouter lists the model with a reasoning setting
+    OpenRouter { reasoning: bool },
+}
+
+/// The request fields for a thinking level, empty when none is sent. OpenCode passes a model's `body` on unchanged
+/// (measured, 2.0.28 and 2.6.6; docs/rust-engine/opencode-thinking.md).
+#[nolog]
+pub fn thinking(to: &Target, level: &str) -> Map<String, Value> {
+    let fields = match to {
+        _ if level.is_empty() => json!({}),
+        Target::OpenRouter { reasoning: false } => json!({}),
+        Target::OpenRouter { .. } => json!({"reasoning": {"effort": level}}),
+        Target::Server(preset) => {
+            let offered: Vec<String> = crate::providers::catalog::OWN_SERVER_EFFORTS.iter().map(|l| l.to_string()).collect();
+            let level = crate::providers::catalog::launch_effort(level, &offered).0;
+            // Off has no one name: a server that runs the model's own chat template also gets the two switches
+            // templates read (Qwen's and DeepSeek's)
+            if level == "none" && !matches!(preset.as_str(), "ollama" | "lmstudio" | "opencodego") {
+                json!({"reasoning_effort": level, "chat_template_kwargs": {"enable_thinking": false, "thinking": false}})
+            } else {
+                json!({"reasoning_effort": level})
+            }
+        }
+    };
+    fields.as_object().cloned().unwrap_or_default()
+}
+
+/// What the agent's chat says when Off is set and thinking text still arrives.
+pub const OFF_IGNORED: &str = "Thinking is set to Off, but this model still thinks. The server ignores the setting, or the model can't turn thinking off.";
+
+/// The turn's error when the provider refused the level it was sent; None when none was sent.
+#[nolog]
+pub fn refused_text(level: &str) -> Option<String> {
+    let name = match level {
+        "" => return None,
+        "none" => "Off".to_string(),
+        l => l[..1].to_uppercase() + &l[1..],
+    };
+    Some(format!("The server refused the thinking level {name}. Choose another level for this agent, or Nothing sent."))
+}
+
 /// Sensitive by construction: do not add Debug/Serialize or logged arguments.
 pub struct Spec {
     pub skills_roots: Vec<PathBuf>,
@@ -217,6 +262,8 @@ pub struct Spec {
     pub model: String,
     pub context: u64,
     pub output: u64,
+    /// `thinking`
+    pub thinking: Map<String, Value>,
     pub identity: String,
     pub policy: acp_scope::Policy,
     /// OpenCode-format MCP entries, generated only from granted engine servers.
@@ -317,9 +364,11 @@ fn configuration(spec: &Spec) -> Value {
     if !spec.policy.bypass {
         rules.push(json!({"action":"execute","resource":"*","effect":"deny"}));
     }
+    let mut body = spec.thinking.clone();
+    body.insert("max_tokens".into(), json!(spec.output.max(1)));
     let model = json!({"name":spec.model, "capabilities":{"tools":true,"input":["text"],"output":["text"]},
         "limit":{"context":spec.context.max(1024),"output":spec.output.max(1)},
-        "body":{"max_tokens":spec.output.max(1)}});
+        "body":body});
     json!({
         "update":"disable","share":"disabled","warming":false,"snapshots":false,"lsp":false,"formatter":false,
         "skills":spec.skills_roots,"instructions":[],"plugins":[],
@@ -385,7 +434,7 @@ pub async fn discover(profile: PathBuf) -> Option<(PathBuf, String)> {
     let mut launch = Launch::prepare(Spec { exe:exe.clone(),cwd:profile.clone(),profile,
         skills_roots:vec![],skill_names:vec![],
         base_url:"http://127.0.0.1:9/v1".into(),key:"unused-discovery".into(),model:"discovery".into(),
-        context:1024,output:1,identity:String::new(),policy,servers:Map::new(),who:"OpenCode ACP discovery".into(),host:None }).ok()?;
+        context:1024,output:1,thinking:Map::new(),identity:String::new(),policy,servers:Map::new(),who:"OpenCode ACP discovery".into(),host:None }).ok()?;
     let (mut child, _events) = acp::Process::spawn(launch.take_spec().ok()?).await.ok()?;
     let result = child.client.request("initialize",json!({"protocolVersion":1,"clientCapabilities":{},
         "clientInfo":{"name":"Orgtree discovery","version":env!("CARGO_PKG_VERSION")}}),Duration::from_secs(15)).await;

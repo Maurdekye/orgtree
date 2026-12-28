@@ -32,8 +32,8 @@ import { TierChip, nodeTierOf } from './canvas/identity'
 import { ProjectMark } from './canvas/projecttheme'
 import { resolveOrgDefault } from './canvas/effort'
 import { EffortBar } from './canvas/effortbar'
-import { DEFAULT_EFFORT_LEVELS } from './canvas/effortlevels'
-import { effortLevelsFor, formatLimitWarning, staffingOptions, tierEffortLevels, type StaffingOptions } from './canvas/staffingoptions'
+import { DEFAULT_EFFORT_LEVELS, levelName, NOTHING_SENT } from './canvas/effortlevels'
+import { effortLevelsFor, formatLimitWarning, ownEffort, staffingOptions, tierEffortLevels, type StaffingOptions } from './canvas/staffingoptions'
 import { museHireAccount, museLandingAccount } from './canvas/musehire'
 import { hireAccount } from './canvas/hireaccount'
 import { agentNavProps } from './canvas/agentnav'
@@ -162,7 +162,9 @@ export function QuickChat({ slug, tree, op, toast, onHired, agentList, label = '
   const chosen = choices.find(choice => choice.row.tier === tier)
   const chosenLimitWarn = chosen?.limitWarning ? formatLimitWarning(chosen.limitWarning) : null
   // Model fallback never erases a separate manual effort choice. Unsupported levels inherit at hire.
-  const effort = quickChatEffort(memo.effort)
+  // An agent that takes only its own level starts with nothing sent: a level picked for another model isn't its own.
+  const own = ownEffort(slug, tier)
+  const effort = own && memo.effort_tier !== tier ? '' : quickChatEffort(memo.effort)
   const orgDefault = resolveOrgDefault(tree.default_effort, tree.effort_default)
   // a Muse hire's levels are its model's row on the login it lands on
   // (`museHireAccount` names one when the default login cannot run it);
@@ -282,10 +284,11 @@ export function QuickChat({ slug, tree, op, toast, onHired, agentList, label = '
         </button>
       ),
       effort: (
-        <EffortBar key="effort" compact value={effort} level={effort || orgDefault} levels={levelsFor(tier)}
-          title={`effort for the new agent: ${effort || `org default${orgDefault ? ` (${orgDefault})` : ''}`}`
+        <EffortBar key="effort" compact value={effort} level={effort || orgDefault} levels={levelsFor(tier)} own={own}
+          title={own ? `effort for the new agent: ${levelName(effort, own) || NOTHING_SENT.toLowerCase()} — click the chosen level again to send nothing`
+            : `effort for the new agent: ${effort || `org default${orgDefault ? ` (${orgDefault})` : ''}`}`
             + ' — click the chosen level again for the org default'}
-          onSet={(lvl) => rememberEffort(slug, lvl)} disabled={busy} />
+          onSet={(lvl) => rememberEffort(slug, lvl, tier)} disabled={busy} />
       ),
       attach: (
         <button key="attach" type="button" className="quickchat-btn quickchat-attach"
@@ -420,7 +423,7 @@ export function QuickChat({ slug, tree, op, toast, onHired, agentList, label = '
         ? (
           <button type="button" className="quickchat-btn quickchat-options" aria-label="hire options"
             title={`hire options — model ${tier ? tierLabel(tier) : 'none'}, placement ${superior ?? TOP_LEVEL_LABEL}, `
-              + `effort ${effort || 'org default'}${files.length ? `, ${files.length} attached` : ''}`}
+              + `effort ${levelName(effort, own) || (own ? NOTHING_SENT.toLowerCase() : 'org default')}${files.length ? `, ${files.length} attached` : ''}`}
             aria-haspopup="dialog" aria-expanded={pop?.kind === 'options'} onClick={open('options')}>
             {tier && <TierChip tier={tier} />}
             <ExpandMoreIcon fontSize="inherit" />

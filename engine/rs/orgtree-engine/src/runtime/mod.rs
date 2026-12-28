@@ -40,6 +40,8 @@ pub mod muse_thinking;
 pub mod next_turn;
 pub mod opencode;
 pub mod opencode_mail;
+#[cfg(test)]
+mod opencode_thinking_tests;
 pub mod prompt;
 pub mod prompt_sections;
 pub mod rate_limit;

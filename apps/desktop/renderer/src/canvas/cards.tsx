@@ -57,7 +57,7 @@ import { DocChips } from './docs'
 import { useContextMenu } from './contextmenu'
 import type { MenuEntry } from './contextmenu'
 import { AgentBatchHaltConfirm, AgentRetireConfirm, agentMenuEntries, continueFrozenOnAccount } from './agentmenu'
-import { hireTierChoices, museEffortLevels } from './shared'
+import { hireTierChoices, isLangServerTier, museEffortLevels } from './shared'
 import { scratchFolderAction } from '../scratch-folder'
 import { PickerPopover } from './pickerpopover'
 import type { RetireKind } from './agentmenu'
@@ -70,7 +70,7 @@ import { CardName } from './cardname'
 import { FarZoomName, useFarZoomReveal } from './farzoomname'
 import { ConfirmModal, DraftScopeModal } from './modals'
 import { firstUseName, useFirstUse } from './firstuse'
-import { peekStaffingOptions, tierEffortLevels, useHireTierLimitWarnings } from './staffingoptions'
+import { peekStaffingOptions, tierEffortLevels, ownEffort, seatEffortLevels, useHireTierLimitWarnings } from './staffingoptions'
 import { EFFORT_LEVELS } from './effortlevels'
 import { normalizeUserEnteredName } from './nameinput'
 import type { SlotLease } from './slots'
@@ -1241,6 +1241,8 @@ export function DraftNode({ pos, draft, map, seats, maxTop, defaultTop,
           || (next.account && offer && !offer.accounts.some(a => a.value === next.account || a.id === next.account))) {
         delete next.account
       }
+      // a level picked for another model is never sent to the user's own server
+      if (tier !== draft.tier && isLangServerTier(tier)) delete next.effort
       const levels = MUSE_TIERS.includes(tier)
         ? museEffortLevels(tier, null, next.account || null) : tierEffortLevels(tree.slug, tier)
       if (next.effort && levels && !levels.includes(next.effort)) {
@@ -2262,7 +2264,8 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
           <QueuedModelBadge node={node} />
           <QueuedEffortBadge node={node} effortLevels={MUSE_TIERS.includes(node.tier ?? '')
             ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null, node.account ?? null)
-            : tierEffortLevels(slug, node.tier, node.scope?.model_version ?? null)} />
+            : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, node.native_tool_harness)}
+            own={ownEffort(slug, node.tier, node.native_tool_harness)} />
           <QueuedFastBadge node={node} />
           {/* NON-DEFAULT THINKING EFFORT (docket
               `show-non-default-effort-level-on-agent-headers`), on the card's
@@ -2275,7 +2278,8 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
               ones this whole `.sq-badges` block already carries. */}
           <EffortLevelBadge node={node} effortLevels={MUSE_TIERS.includes(node.tier ?? '')
             ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null, node.account ?? null)
-            : tierEffortLevels(slug, node.tier, node.scope?.model_version ?? null)} />
+            : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, node.native_tool_harness)}
+            own={ownEffort(slug, node.tier, node.native_tool_harness)} />
           <DndBadge active={node.dnd} nextTurn={node.dnd_next_turn} />
           <SessionZeroBadge node={node} />
           <SignInWaitBadge node={node} />

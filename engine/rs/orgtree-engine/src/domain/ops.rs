@@ -1927,8 +1927,9 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
     // A non-Muse seat uses the exact staged version, before funding changes.
     // Muse validation waits for its selected login below.
     if let Some(e) = str_arg(req, "effort").filter(|_| !engine.catalog.is_muse(&tier)) {
+        let harness = crate::harnesses::next_of(engine, &tier, str_arg(req, "account"), str_arg(req, "harness"));
         crate::providers::check_effort_on(engine, &tier,
-            req["model_version"].as_str().filter(|v| !v.is_empty()), None, e)?;
+            req["model_version"].as_str().filter(|v| !v.is_empty()), None, harness.as_deref(), e)?;
     }
     let grant = req["grant"].as_f64().unwrap_or(0.0);
     if grant < 0.0 {
@@ -2193,7 +2194,7 @@ async fn hire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>, 
         muse_admit(engine, &tier, version, account.as_deref())?;
         if let Some(e) = str_arg(req, "effort") {
             let view = engine.accounts.view();
-            crate::providers::check_effort_on(engine, &tier, version, account.as_deref().and_then(|id| view.get(id)), e)?;
+            crate::providers::check_effort_on(engine, &tier, version, account.as_deref().and_then(|id| view.get(id)), None, e)?;
         }
     }
     // Ordinary hires without placement retain historical append ordering.
@@ -2661,7 +2662,8 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     let effort_adjusted = if req.get("effort").and_then(Value::as_str).is_none() {
         let view = engine.accounts.view();
         let acct = effective_account.as_deref().and_then(|id| view.get(id));
-        crate::providers::clamp_explicit_effort_on(engine, &tier, version_owned.as_deref(), acct, &mut restored)
+        crate::providers::clear_effort_for_own_server(&n.tier, &tier, &mut restored).or_else(||
+            crate::providers::clamp_explicit_effort_on(engine, &tier, version_owned.as_deref(), acct, &mut restored))
     } else {
         None
     };
@@ -2783,9 +2785,7 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     let mut warnings = Vec::new();
     if let Some((from_e, to_e)) = &effort_adjusted {
         let model_id = engine.catalog.model_for(&tier, version_owned.as_deref());
-        warnings.push(format!(
-            "{name}'s explicit effort was adjusted from {from_e} to {to_e} ({model_id} does not offer {from_e})"
-        ));
+        warnings.push(crate::providers::effort_adjusted_text(&n.name, from_e, to_e, &model_id));
     }
     if let Some(note) = rehire_account_notice {
         warnings.push(note);
@@ -4300,10 +4300,7 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
                 if let Some((from_e, to_e)) = &effort_adjusted {
                     let model_id = view["model_id"].as_str().unwrap_or(&tier);
                     out["effort_adjusted"] = json!({ "from": from_e, "to": to_e });
-                    out["warnings"] = json!([format!(
-                        "{}'s explicit effort was adjusted from {from_e} to {to_e} ({model_id} does not offer {from_e})",
-                        n.name
-                    )]);
+                    out["warnings"] = json!([crate::providers::effort_adjusted_text(&n.name, from_e, to_e, model_id)]);
                 }
                 return Ok(out);
             }
@@ -4375,7 +4372,7 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
     }
     if is_busy {
         let replaced = queue_config(tx, &n, actor, json!({ "tier": tier, "from": n.tier, "crossing": crossing, "account": req["account"],
-            "model_version": req["model_version"] }), true).await?;
+            "model_version": req["model_version"], "effort_was": n.scope["effort"] }), true).await?;
         event(tx, org.id, "switch_queued", actor, Some(n.id), json!({ "node": n.name, "old": n.tier, "new": tier, "by": actor.label() }), fx).await?;
         fx.agents.insert(n.id);
         fx.queued.push(n.id);
@@ -4459,15 +4456,15 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
         let view = engine.accounts.view();
         let land_acct = lands.as_deref().and_then(|id| view.get(id));
         let next_ver = pinned(&next_scope).map(str::to_string);
-        crate::providers::clamp_explicit_effort_on(engine, &tier, next_ver.as_deref(), land_acct, &mut next_scope)
+        // a level picked after this switch was queued is meant for the new model (`effort_was`: the one stored then)
+        let picked = req.get("effort_was").is_some_and(|was| was.as_str() != next_scope["effort"].as_str());
+        (!picked).then(|| crate::providers::clear_effort_for_own_server(&n.tier, &tier, &mut next_scope)).flatten().or_else(||
+            crate::providers::clamp_explicit_effort_on(engine, &tier, next_ver.as_deref(), land_acct, &mut next_scope))
     } else {
         None
     };
     if let Some((from_e, to_e)) = &effort_adjusted {
-        warnings.push(format!(
-            "{}'s explicit effort was adjusted from {from_e} to {to_e} ({tier} does not offer {from_e})",
-            n.name
-        ));
+        warnings.push(crate::providers::effort_adjusted_text(&n.name, from_e, to_e, &tier));
     }
     if next_scope != n.scope {
         tx.execute("UPDATE ot.agents SET scope = $2 WHERE id = $1", &[&n.id, &next_scope]).await?;
@@ -5351,6 +5348,12 @@ async fn retool(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
         }
         o.insert("permission_mode".into(), json!(v));
     }
+    // the harness its next turn runs on, the one this call names included
+    let effort_harness = match (&harness, req.get("effort").is_some_and(Value::is_string)) {
+        (_, false) => None,
+        (Some(want), true) => crate::harnesses::next_of(engine, &n.tier, n.account.as_deref(), want.as_deref()),
+        (None, true) => crate::harnesses::next_of_seat(engine, tx, n.id, &n.tier, n.account.as_deref()).await?,
+    };
     if let Some(v) = req.get("effort").and_then(Value::as_str) {
         if v.is_empty() {
             o.remove("effort");
@@ -5380,7 +5383,7 @@ async fn retool(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
                     _ => None,
                 },
             };
-            crate::providers::check_effort_on(engine, &n.tier, version, login, v)?;
+            crate::providers::check_effort_on(engine, &n.tier, version, login, effort_harness.as_deref(), v)?;
             o.insert("effort".into(), json!(v));
         }
     }
@@ -5406,7 +5409,7 @@ async fn retool(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     } else { None };
     let mut effort_levels = None;
     if req.get("effort").is_some_and(Value::is_string) {
-        let level = |s: &Value| catalog::effective_effort(s, &settings);
+        let level = |s: &Value| crate::providers::seat_effort(&n.tier, effort_harness.as_deref(), s, &settings);
         fx.effort = Some((n.id, level(&n.scope), level(&sc)));
         effort_levels = Some((level(&n.scope), level(&sc)));
     }

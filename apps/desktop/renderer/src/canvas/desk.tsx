@@ -61,7 +61,8 @@ import { useStreamedLines, useWritingMask } from '../streamedoutput'
 import { ToolFilePath } from './toolfilepath'
 import { EFFORT_CHANGE_HELP, effortChangeToast, EffortLevelBadge, QueuedEffortBadge, useOrgDefaultEffort } from './effort'
 import { EffortBar } from './effortbar'
-import { tierEffortLevels } from './staffingoptions'
+import { levelName, NOTHING_SENT } from './effortlevels'
+import { ownEffort, seatEffortLevels } from './staffingoptions'
 import { museEffortLevels } from './shared'
 import { useAgyModelsRefresh } from './shared'
 import { downJumpTargets, upJumpTargets } from './shared'
@@ -4247,13 +4248,15 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
           effortLevels={MUSE_TIERS.includes(node.tier ?? '')
             ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null,
               node.pending_account?.account ?? node.account ?? null)
-            : tierEffortLevels(slug, node.tier, node.scope?.model_version ?? null)} />
+            : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, node.native_tool_harness)}
+            own={ownEffort(slug, node.tier, node.native_tool_harness)} />
         <QueuedFastBadge node={node} />
         {node.pending_effort && <EffortLevelBadge node={node}
           effortLevels={MUSE_TIERS.includes(node.tier ?? '')
             ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null,
               node.pending_account?.account ?? node.account ?? null)
-            : tierEffortLevels(slug, node.tier, node.scope?.model_version ?? null)} />}
+            : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, node.native_tool_harness)}
+            own={ownEffort(slug, node.tier, node.native_tool_harness)} />}
         <DndBadge active={node.dnd} nextTurn={node.dnd_next_turn} />
         <SessionZeroBadge node={node} />
         <SignInWaitBadge node={node} />
@@ -5736,16 +5739,19 @@ export function AgentEffortButton({ node, slug, toast }: { node: CanvasNode; slu
       // (an account change queued behind a turn: the next turn's), its pin's
       levels={MUSE_TIERS.includes(node.tier ?? '')
         ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null, node.pending_account?.account ?? node.account ?? null)
-        : tierEffortLevels(slug, node.tier, node.scope?.model_version ?? null)}
+        : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, node.native_tool_harness)}
+      own={ownEffort(slug, node.tier, node.native_tool_harness)}
       onSet={(lvl) => saveScope(slug, node.id, { effort: lvl })
         // Quick chat's effort follows the last level selected by hand
-        .then((r) => { rememberEffort(slug, lvl); toast([effortChangeToast(node.id, lvl, r)]) })
+        .then((r) => { rememberEffort(slug, lvl, node.tier); toast([effortChangeToast(node.id, lvl, r, ownEffort(slug, node.tier, node.native_tool_harness))]) })
         .catch((e: Error) => toast([`error: ${e.message}`]))} />
   )
 }
 
-export function EffortButton({ value, effective, currentEffort, pendingEffort, levels, onSet }:
+export function EffortButton({ value, effective, currentEffort, pendingEffort, levels, own = false, onSet }:
 { value: string; effective?: string; currentEffort?: string | null; pendingEffort?: string | null; levels?: string[]
+  /** only a level picked on the agent is used (`ownEffort`): without one nothing is sent */
+  own?: boolean
   onSet: (lvl: string) => Promise<unknown> | void }) {
   const orgDefault = useOrgDefaultEffort()
   const [open, setOpen] = useState(false)
@@ -5776,12 +5782,13 @@ export function EffortButton({ value, effective, currentEffort, pendingEffort, l
   // a pending CLEAR falls back to `effective`, which is still the old level for
   // one refresh — the org default is not known here. Transient and honest: it
   // is what the control showed before this change anyway.
-  const shown = (pending || queuedLevel || value || effective || orgDefault || '')
+  const shown = own ? (pending ?? (queuedLevel || value)) : (pending || queuedLevel || value || effective || orgDefault || '')
   const isDefault = !(pending ?? value)
   const buttonTitle = queuedChange
-    ? `Effort changes to ${queuedLevel} next turn (this turn: ${currentEffort})`
-    : `Thinking effort: ${shown || 'unset'}${isDefault && shown ? ' (default)' : ''}. ${EFFORT_CHANGE_HELP}`
+    ? `Effort changes to ${levelName(queuedLevel, own)} next turn (this turn: ${levelName(currentEffort!, own)})`
+    : `Thinking effort: ${levelName(shown, own) || (own ? NOTHING_SENT.toLowerCase() : 'unset')}${isDefault && shown ? ' (default)' : ''}. ${EFFORT_CHANGE_HELP}`
   const why = value ? 'set on this agent'
+    : own ? 'nothing is sent until you pick a level'
     : 'inherited — change it on this agent, or org-wide in ⚙ settings'
   const wrapRef = useRef<HTMLSpanElement | null>(null)
   useEffect(() => {
@@ -5806,11 +5813,11 @@ export function EffortButton({ value, effective, currentEffort, pendingEffort, l
           + (queuedChange ? ' queued-change' : '')}
         title={buttonTitle}
         onClick={() => setOpen((o) => !o)}>
-        <span className="cc-eff-label">{shown || 'effort'}</span>
+        <span className="cc-eff-label">{levelName(shown, own) || 'effort'}</span>
       </button>
       {open && (
         <span className="eff-pop">
-          <EffortSwitch value={pending ?? value} level={shown} levels={levels}
+          <EffortSwitch value={pending ?? value} level={shown} levels={levels} own={own}
             why={(pending ?? value) ? 'set here' : 'inherited'}
             onSet={(lvl) => {
               setPending(lvl)  // the pop-out stays open: a click or drag sets the level; outside click or Escape closes it
@@ -5828,17 +5835,17 @@ export function EffortButton({ value, effective, currentEffort, pendingEffort, l
   )
 }
 
-function EffortSwitch({ value, level, why, levels, onSet }:
-{ value: string; level: string; why: string; levels?: string[]; onSet: (lvl: string) => void }) {
+function EffortSwitch({ value, level, why, levels, own = false, onSet }:
+{ value: string; level: string; why: string; levels?: string[]; own?: boolean; onSet: (lvl: string) => void }) {
   // the track lights at the level that will actually be USED so it always says
   // what will happen; `pinned` is what a click can clear, which is only the
   // node's own setting — clicking an unpinned dot pins it rather than clearing
   // nothing. `why` is the caller's one description of where the level came
   // from, so the button and the popover can never word it differently.
   return (
-    <EffortBar value={value} level={level} levels={levels}
-      label={`Effort${level ? ` (${level}${value ? '' : ` — ${why}`})` : ''}`}
-      title={`Thinking effort: ${level || 'unset'}. ${EFFORT_CHANGE_HELP}`}
+    <EffortBar value={value} level={level} levels={levels} own={own}
+      label={`Effort${level ? ` (${levelName(level, own)}${value ? '' : ` — ${why}`})` : own ? ` (${NOTHING_SENT.toLowerCase()})` : ''}`}
+      title={`Thinking effort: ${levelName(level, own) || (own ? NOTHING_SENT.toLowerCase() : 'unset')}. ${EFFORT_CHANGE_HELP}`}
       onSet={onSet} />
   )
 }

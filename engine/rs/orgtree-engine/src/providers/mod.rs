@@ -1110,13 +1110,24 @@ pub fn effort_names_on(engine: &Engine, tier: &str, version: Option<&str>, accou
     }
 }
 
-/// `check_effort` for the seat's own login and exact model (see
+/// `check_effort` for the seat's own login, harness and exact model (see
 /// `effort_names_on`); while those are not known, any harness name is
 /// taken (the launch maps it to one the model lists).
 #[logged]
-pub fn check_effort_on(engine: &Engine, tier: &str, version: Option<&str>, account: Option<&crate::accounts::AccountInfo>, level: &str)
-    -> anyhow::Result<()> {
+pub fn check_effort_on(engine: &Engine, tier: &str, version: Option<&str>, account: Option<&crate::accounts::AccountInfo>,
+    harness: Option<&str>, level: &str) -> anyhow::Result<()> {
     if level.is_empty() {
+        return Ok(());
+    }
+    if catalog::is_langserver(tier) {
+        let names = own_server_efforts(harness);
+        if names.is_empty() {
+            crate::refuse!(BadRequest, "{tier} has no effort setting on {}: a model on your own server takes one only with OpenCode",
+                crate::harnesses::label(harness.unwrap_or("claude-code")));
+        }
+        if !names.contains(&level) {
+            crate::refuse!(BadRequest, "{tier} takes the effort levels {}; {level} is not one of them", names.join(", "));
+        }
         return Ok(());
     }
     match effort_names_on(engine, tier, version, account) {
@@ -1814,6 +1825,61 @@ pub fn model_effort_names(st: &State, tier: &str, model: &str) -> Option<Vec<Str
         Some(t) if t.provider == catalog::OPENAI => st.codex_efforts.get(model).cloned()
             .or_else(|| effort_names(st, tier).map(|n| n.into_iter().filter(|l| l != "persistent").collect())),
         _ => effort_names(st, tier),
+    }
+}
+
+/// Whether a seat's turns take only the level picked on the seat, never the organization's default: every model of
+/// the user's own servers, and an OpenRouter model that OpenCode runs (user 2026-12-27 mc50afa1b4a2a, extended to
+/// OpenRouter 2026-12-28). `harness`: what the seat runs on (`harnesses::next_of`).
+#[nolog]
+pub fn own_effort_only(tier: &str, harness: Option<&str>) -> bool {
+    catalog::is_langserver(tier) || (catalog::is_openrouter(tier) && harness == Some("opencode"))
+}
+
+/// The level a seat's turns use: `catalog::effective_effort`, except for a seat that takes only its own
+/// (`own_effort_only`), where empty means that no level is sent.
+#[nolog]
+pub fn seat_effort(tier: &str, harness: Option<&str>, scope: &Value, settings: &Value) -> String {
+    if !own_effort_only(tier, harness) {
+        return catalog::effective_effort(scope, settings);
+    }
+    scope["effort"].as_str().filter(|l| catalog::effort_rank(l).is_some()).unwrap_or("").to_string()
+}
+
+/// The levels a seat on a model of the user's own server can pick: OpenCode passes one on, Claude Code and Codex
+/// send none to such a server.
+#[nolog]
+pub fn own_server_efforts(harness: Option<&str>) -> &'static [&'static str] {
+    if harness == Some("opencode") { catalog::OWN_SERVER_EFFORTS } else { &[] }
+}
+
+/// `model_effort_names` for a seat on `harness`.
+#[nolog]
+pub fn seat_effort_names(st: &State, tier: &str, model: &str, harness: Option<&str>) -> Option<Vec<String>> {
+    if catalog::is_langserver(tier) {
+        return Some(own_server_efforts(harness).iter().map(|l| l.to_string()).collect());
+    }
+    model_effort_names(st, tier, model)
+}
+
+/// A level left over from another model is not sent to the user's own server: a move to one of its models clears it.
+/// The change as `clamp_explicit_effort_on` gives it, to "".
+#[nolog]
+pub fn clear_effort_for_own_server(from: &str, to: &str, scope: &mut Value) -> Option<(String, String)> {
+    if from == to || !catalog::is_langserver(to) {
+        return None;
+    }
+    let level = scope.as_object_mut()?.remove("effort")?;
+    level.as_str().filter(|l| !l.is_empty()).map(|l| (l.to_string(), String::new()))
+}
+
+/// What the user reads when `effort_adjusted` names a change.
+#[nolog]
+pub fn effort_adjusted_text(name: &str, from: &str, to: &str, model: &str) -> String {
+    if to.is_empty() {
+        format!("{name}'s thinking level ({from}) was cleared: a model on your own server is sent none unless you pick one")
+    } else {
+        format!("{name}'s explicit effort was adjusted from {from} to {to} ({model} does not offer {from})")
     }
 }
 

@@ -46,7 +46,7 @@ import { AttentionDeskWindows } from '../attention/deskwindows'
 import type { AttentionPanelProps } from '../attention/deskwindows'
 import { DeskHosts, revealExistingDesk, useDeskActionsNow } from './deskhosts'
 import { normalizeUserEnteredName } from './nameinput'
-import { formatOpWarnings, tierEffortLevels, useHireTierLimitWarnings } from './staffingoptions'
+import { formatOpWarnings, ownEffort, seatEffortLevels, useHireTierLimitWarnings } from './staffingoptions'
 import { newHirePlacement, useNewHirePosition } from '../hireposition'
 // canvas/OrgCanvas.tsx — the canvas core: the OrgCanvas component itself —
 // camera (pan/zoom/springs/follow), tree layout orchestration, wires and
@@ -482,6 +482,7 @@ export function agentTooltipInfo(n: CanvasNode | undefined,
         ? catalogTier.name.split(' · ').at(-1) : undefined) || 'llama.cpp'} ${catalogTier?.label || catalogName || ''}`.trim()
       : catalogName && provider === 'google' && /^(claude|gpt)-/.test(n.model_id || '')
         ? `${catalogName} (Antigravity)` : catalogName
+  // `defaultEffort` is empty for an agent that takes only its own level (`ownEffort`)
   const effort = effortLevels?.length === 0 ? undefined : draftTier ? '(not started)'
     : [n.effort_effective, n.scope?.effort, defaultEffort]
       .find(value => typeof value === 'string' && EFFORT_LEVELS.includes(value))
@@ -524,11 +525,12 @@ function AgentNavHost({ map, op, slug, toast, goTo, build, providers, accounts, 
     const n = map.get(id)
     return n ? build(n, () => goTo(id), setAsking, deskNow, target) : []
   }, (id: string): AgentTooltipInfo | null => agentTooltipInfo(
-    map.get(id), providers, accounts, defaultEffort,
+    map.get(id), providers, accounts,
+    ownEffort(slug, map.get(id)?.tier, map.get(id)?.native_tool_harness) ? '' : defaultEffort,
     MUSE_TIERS.includes(map.get(id)?.tier ?? '')
       ? museEffortLevels(map.get(id)?.tier ?? '', map.get(id)?.scope?.model_version ?? null,
         map.get(id)?.account ?? null)
-      : tierEffortLevels(slug, map.get(id)?.tier, map.get(id)?.scope?.model_version ?? null), tree, listenersLive(map)),
+      : seatEffortLevels(slug, map.get(id)?.tier, map.get(id)?.scope?.model_version ?? null, map.get(id)?.native_tool_harness), tree, listenersLive(map)),
   // a plain click on an agent link: its chat, when it has an audience with the user
   (id: string) => { const n = map.get(id); return !!n && agentLinkChat(slug, n) })
   // the CARD's confirm — same wording, same op, same undo toast — portaled
