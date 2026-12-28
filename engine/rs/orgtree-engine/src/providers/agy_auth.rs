@@ -235,6 +235,9 @@ pub struct AuthGate {
     // and when: reused for FILE_PASS_TTL while the stamp is unchanged. Only a
     // pass is cached, never a refusal; a latch or a new stamp ends it.
     file_pass: Mutex<Option<(Stamp, std::time::Instant)>>,
+    // The default sign-in's metadata as last read while the user was signed in
+    // to Windows, for the agents that go on after a sign-out.
+    last_read: Mutex<Option<Option<Stamp>>>,
     // Cached `agy --version` per binary path, modification time and size.
     version_cache: Mutex<HashMap<VersionKey, String>>,
     // Last PASSING silent preflight per login key, reused within PREFLIGHT_PASS_TTL
@@ -321,7 +324,11 @@ pub(super) fn catalog_test_metadata(engine: &Engine, stamp: Result<Option<Stamp>
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum Failure { SignedOut, Unavailable, Timeout, OutputLimit, NotIsolated, UnsupportedVersion }
+pub enum Failure { SignedOut, Unavailable, Timeout, OutputLimit, NotIsolated, UnsupportedVersion,
+    /// the user has not signed in to Windows since the engine started (`vault_gate`)
+    BeforeSignIn,
+    /// the same, while Windows cannot say whether the user is signed in
+    SignInUnknown }
 impl std::fmt::Display for Failure {
     #[nolog]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -333,6 +340,8 @@ impl std::fmt::Display for Failure {
             Self::NotIsolated => "this Antigravity account is signed in as the same Google account as the default Antigravity sign-in: \
                 Antigravity did not keep the two sign-ins apart, so Orgtree will not run it; sign this account in again in its own terminal",
             Self::UnsupportedVersion => "secondary Antigravity accounts require Antigravity CLI 1.5.30 or newer; update the Antigravity CLI or use an API key",
+            Self::BeforeSignIn => "Waiting for you to sign in to Windows: this agent uses the Google account saved there, and starts by itself once you have signed in",
+            Self::SignInUnknown => "Waiting for your Windows sign-in: Windows can't say whether you are signed in. If you are, open the Orgtree app and this agent starts by itself",
         })
     }
 }
@@ -341,6 +350,13 @@ impl Failure {
     #[nolog]
     pub fn transient(self) -> bool {
         matches!(self, Self::Unavailable | Self::Timeout)
+    }
+
+    /// The default sign-in cannot be read before the user signs in to Windows:
+    /// no refusal and no error, the agent's mail waits.
+    #[nolog]
+    pub fn waits_for_sign_in(self) -> bool {
+        matches!(self, Self::BeforeSignIn | Self::SignInUnknown)
     }
 
     #[nolog]
@@ -462,8 +478,29 @@ fn file_token_applies(login: &Login, home: Option<&Path>, windows: bool, rig: bo
     home.is_some_and(|h| file_token_path(h).is_file())
 }
 
+/// The default sign-in's credential metadata. Read from Windows only while the
+/// user is signed in (`vault_gate`): before the first sign-in it waits, and
+/// after a sign-out the last reading stands in.
 #[nolog]
 fn metadata(engine: &Engine) -> Result<Option<Stamp>, Failure> {
+    use crate::vault_gate::Vault;
+    let last = &engine.providers.agy_auth.last_read;
+    let state = crate::vault_gate::now(engine);
+    if state.engine_may_read() {
+        let read = read_metadata(engine);
+        if let Ok(stamp) = read { *last.lock().unwrap_or_else(|p| p.into_inner()) = Some(stamp); }
+        return read;
+    }
+    let kept = (*last.lock().unwrap_or_else(|p| p.into_inner())).filter(|_| state.agents_may_read());
+    match kept {
+        Some(stamp) => Ok(stamp),
+        None if state == Vault::Unknown => Err(Failure::SignInUnknown),
+        None => Err(Failure::BeforeSignIn),
+    }
+}
+
+#[nolog]
+fn read_metadata(engine: &Engine) -> Result<Option<Stamp>, Failure> {
     #[cfg(test)]
     if let Some(stamp) = *engine.providers.agy_auth.catalog_test_metadata.lock().unwrap() {
         return stamp;
@@ -1197,6 +1234,7 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
             }
             return Err(Failure::SignedOut);
         }
+        Err(e) if e.waits_for_sign_in() => return Err(e),
         Err(e) => return Err(check_failure("metadata_before_check", e)),
     };
     if let Some(kind) = holding(engine, login, stamp) {
@@ -1237,7 +1275,10 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
                     if cfg!(windows) && latched(engine, login, stamp) {
                         return Err(Failure::SignedOut);
                     }
-                    if *login != Login::Primary && default_identity(engine, exe)
+                    // before the Windows sign-in the default account cannot be asked who
+                    // it is; its reading then changes this pass's key, so the first
+                    // check after the sign-in compares the two
+                    if *login != Login::Primary && crate::vault_gate::now(engine).agents_may_read() && default_identity(engine, exe)
                         .await
                         .map_err(|e| check_failure("default_identity_check", e))?
                         .is_some_and(|d| same_account(&d, &me))
@@ -1762,6 +1803,40 @@ mod tests {
         assert!(matches!(refused, Err(Failure::SignedOut)));
         assert_eq!(calls.load(Ordering::SeqCst), 3, "refused stamp must stay blocked without spawning");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The default Google sign-in lives in Credential Manager: before the user
+    /// has signed in to Windows neither the engine nor `agy` may touch it.
+    #[tokio::test]
+    async fn agy_default_sign_in_waits_for_windows_and_goes_on_after_a_sign_out() {
+        use crate::vault_gate::Reading;
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-gate-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Engine::for_tests(dir.clone());
+        let exe = dir.join("fake-agy.exe");
+        catalog_test_metadata(&engine, Ok(Some(Stamp(7))));
+        let boot = Reading { isolated: true, signed_in: Some(false), signed_in_ms: 0, helper: false, seen: false };
+        let windows = |r: Reading| *engine.credential_bridge.vault.test.lock().unwrap() = Some(r);
+
+        windows(boot);
+        let held = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_, _| panic!("agy ran before the Windows sign-in")).await;
+        assert!(matches!(held, Err(Failure::BeforeSignIn)));
+        let blocked = blocked(&engine).expect("held");
+        assert!(blocked.waits_for_sign_in() && !blocked.transient(), "an admission hold, not an inconclusive check");
+        assert_ne!(engine.providers.state.load().agy_signed_out, Some(true), "never called signed out");
+        assert!(blocked.reading().get("reauth_required").is_none(), "nobody has to sign in to Google again");
+        windows(Reading { signed_in: None, ..boot });
+        assert!(matches!(metadata(&engine), Err(Failure::SignInUnknown)));
+
+        windows(Reading { signed_in: Some(true), helper: true, ..boot });
+        assert!(matches!(metadata(&engine), Ok(Some(Stamp(7)))));
+
+        // signed out again: the last reading stands in, Windows is not asked
+        catalog_test_metadata(&engine, Ok(Some(Stamp(8))));
+        windows(boot);
+        assert!(matches!(metadata(&engine), Ok(Some(Stamp(7)))));
+        assert!(blocked_for(&engine, &Login::Primary).is_none(), "agents go on after a sign-out");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

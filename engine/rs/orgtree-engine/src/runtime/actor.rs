@@ -1618,6 +1618,9 @@ struct Actor {
     state_hist: state_history::Tracker,
     init: Value,
     last_error: Option<String>,
+    /// The last start was held until the user signs in to Windows: what to
+    /// tell them. No error; the mail waits and the sign-in wakes the agent.
+    sign_in_wait: Option<String>,
     idle_since: Instant,
     keep_until: Option<Instant>,
     /// this actor's incarnation, the first half of `draft_epoch`
@@ -1828,6 +1831,7 @@ impl Actor {
             state_hist,
             init: Value::Null,
             last_error: None,
+            sign_in_wait: None,
             idle_since: Instant::now(),
             keep_until: None,
             text_frames: 0,
@@ -6385,6 +6389,7 @@ impl Actor {
         boxed(|| self.cancel_keepalive()).await;
         boxed(|| self.settle_pending_opencode_mail()).await?;
         let admitted_at = Utc::now();
+        self.sign_in_wait = None;
         let mut ctx = boxed(|| self.load_ctx()).await?;
         if ctx.state != "live" || ctx.halted || ctx.frozen || ctx.killswitch {
             return Ok(false);
@@ -6401,7 +6406,11 @@ impl Actor {
                 crate::providers::agy_auth::launch_preflight_for(&self.engine, &exe, &login).await.err()
             } else { blocked };
             if let Some(e) = failure {
-                self.last_error = Some(e.to_string());
+                if e.waits_for_sign_in() {
+                    self.sign_in_wait = Some(e.to_string());
+                } else {
+                    self.last_error = Some(e.to_string());
+                }
                 boxed(|| self.close_proc()).await;
                 return Ok(false);
             }
@@ -11027,6 +11036,7 @@ impl Actor {
             "bg_tasks": self.tasks.counts().1 + self.muse_bg.len(),
             "helper_count": self.live_helpers.count(),
             "last_error": self.last_error,
+            "sign_in_wait": self.sign_in_wait.as_ref().filter(|_| !crate::vault_gate::now(&self.engine).agents_may_read()),
             "activity": activity,
             // a message call to the user is being written (Claude Code only; `net::typing::ToUser`)
             "writing_to_user": self.to_user.active(Instant::now()),

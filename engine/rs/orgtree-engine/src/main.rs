@@ -33,6 +33,7 @@ mod core_startup;
 mod core_diagnostics;
 mod core_recovery;
 mod credential_context;
+mod vault_gate;
 mod credential_bridge;
 mod credential_deadlines;
 mod data_location;

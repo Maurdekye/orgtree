@@ -1,6 +1,9 @@
 //! Warn-only Windows boot context diagnostics. No secrets, writes, shell
 //! probes, admission gates or automatic restarts. Session changes cannot
 //! upgrade the token of an already running S4U process.
+//! An engine in Session 0 never asks Credential Manager: its warning does not
+//! depend on the answer, and asking before the user signed in to Windows cost
+//! the user their saved sign-ins (2026-12-28; see `vault_gate`).
 
 use std::sync::Arc;
 use arc_swap::ArcSwap;
@@ -132,7 +135,7 @@ fn warning(process: Option<u32>, own_user: Option<bool>, logon: Option<u32>, vau
 fn probe() -> Status {
     let (process_session, console_session, process_user_signed_in, console_user_signed_in) = sessions();
     let logon_type = logon_type();
-    let (vault, vault_error) = vault();
+    let (vault, vault_error) = vault_of(process_session, vault);
     Status { process_session, console_session, process_user_signed_in, console_user_signed_in, logon_type,
         vault, vault_error, warning: warning(process_session, process_user_signed_in, logon_type, vault) }
 }
@@ -196,6 +199,16 @@ fn logon_type() -> Option<u32> {
     }
 }
 
+/// The vault's reachability, asked only on a logon of the user's own session.
+#[cfg_attr(not(windows), allow(dead_code))]
+#[nolog]
+fn vault_of(process: Option<u32>, ask: impl FnOnce() -> (&'static str, Option<u32>)) -> (&'static str, Option<u32>) {
+    match process {
+        Some(session) if session != 0 => ask(),
+        _ => ("not_checked", None),
+    }
+}
+
 #[cfg(windows)]
 #[nolog] // Never inspect/log credential names, usernames or secret bytes.
 fn vault() -> (&'static str, Option<u32>) {
@@ -214,5 +227,22 @@ fn vault() -> (&'static str, Option<u32>) {
             if error == ERROR_NOT_FOUND { ("available", None) }
             else { ("unavailable", Some(error)) }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 2026-12-28: this one question, asked at boot, failed on each saved
+    /// entry, and the user's sign-ins were gone.
+    #[test]
+    fn an_engine_in_session_0_never_asks_the_vault() {
+        for process in [Some(0), None] {
+            let (vault, error) = vault_of(process, || panic!("asked Credential Manager from {process:?}"));
+            assert_eq!((vault, error), ("not_checked", None));
+            assert!(warning(process, None, Some(4), vault).is_some(), "the warning does not need the answer");
+        }
+        assert_eq!(vault_of(Some(1), || ("available", None)), ("available", None));
     }
 }

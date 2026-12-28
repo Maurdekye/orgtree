@@ -158,6 +158,7 @@ async fn watch(engine: Arc<Engine>) {
         let _ = &mut keep;
         let hosting = hosting && signed_in != Some(false);
         engine.credential_bridge.note_reading(signed_in, hosting);
+        crate::vault_gate::tick(&engine);
         let now = if hosting { SIGNED_IN } else { SESSION0 };
         let changed = placement.observe(hosting, std::time::Instant::now());
         if hosting {

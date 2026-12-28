@@ -51,7 +51,8 @@ pub fn cli(args: &[String]) -> ExitCode {
 #[nolog]
 async fn run(prompt: &str) -> Result<u8, ()> {
     if let Some(t) = target(prompt) {
-        let mut answer = lookup("git", &t.host, &t.path, &t.username).await;
+        // before the Windows sign-in nothing else may answer either
+        let Ok(mut answer) = lookup("git", &t.host, &t.path, &t.username).await else { return Ok(1) };
         let value = std::str::from_utf8(&answer).ok().and_then(|s| s.lines().filter_map(|l|l.split_once('=')).find(|(k,_)| *k == t.field).map(|(_,v)|v));
         let result = if let Some(value) = value.filter(|v| !v.is_empty() && safe_field(v)) {
             let mut stdout = tokio::io::stdout();

@@ -40,6 +40,9 @@ enum Fail {
     /// A sign-in helper with other administrator rights than the engine's
     /// (host registration only; decision 94, invariant 7).
     Rights,
+    /// Nobody has signed in to Windows since the engine started: neither the
+    /// bridge nor the command's own sign-in store may be asked (`vault_gate`).
+    BeforeSignIn,
 }
 impl From<()> for Fail {
     #[nolog]
@@ -54,6 +57,11 @@ pub struct LookupStatus {
     pub reason: Option<String>,
     pub at_ms: i64,
 }
+/// What an agent's `gh` or `git` says while nobody has signed in to Windows.
+const BEFORE_SIGN_IN: &str = "Orgtree credential bridge: the user has not signed in to Windows since it started, and reading their saved sign-ins now could delete them. Try again once the user has signed in [before-sign-in].";
+/// Set for a CLI started before the first Windows sign-in: its adapters then
+/// refuse, rather than use the saved sign-ins, when the engine does not answer.
+const HELD_AT_LAUNCH: &str = "ORGTREE_BEFORE_SIGN_IN";
 const REGISTER: &str = "/api/desktop/credential-bridge";
 const REQUEST: &str = "/api/agent-credential";
 
@@ -189,6 +197,8 @@ pub struct Bridge {
     answered_from_memory: AtomicBool,
     /// The session watch's last reading: 0 not read, 1 signed out, 2 signed in.
     signed_in: AtomicU8,
+    /// When the saved Windows sign-ins may be read (`vault_gate`).
+    pub(crate) vault: crate::vault_gate::Gate,
     /// When the session watch last saw a helper host (Unix ms; 0: not since
     /// the engine started), for `session_host::turn_waits_for_helper`.
     last_hosting_ms: AtomicI64,
@@ -218,6 +228,7 @@ impl Bridge {
             served: ServedCache::default(),
             answered_from_memory: AtomicBool::new(false),
             signed_in: AtomicU8::new(0),
+            vault: Default::default(),
             last_hosting_ms: AtomicI64::new(0),
             fallback_logged: AtomicBool::new(false),
             rights_refused: std::sync::Mutex::new(None),
@@ -229,6 +240,7 @@ impl Bridge {
     /// is signed in (None: unread) and whether a sign-in helper hosts.
     pub(crate) fn note_reading(&self, signed_in: Option<bool>, hosting: bool) {
         self.signed_in.store(match signed_in { None => 0, Some(false) => 1, Some(true) => 2 }, Ordering::Relaxed);
+        self.vault.note(signed_in, chrono::Utc::now().timestamp_millis());
         if hosting {
             self.last_hosting_ms.store(chrono::Utc::now().timestamp_millis(), Ordering::Relaxed);
             self.fallback_logged.store(false, Ordering::Relaxed);
@@ -447,7 +459,7 @@ impl Bridge {
                 created: AtomicU64::new(0),
             }),
         );
-        adapter_environment(&exe, dir, agent, engine.boot.port, secret)
+        adapter_environment(&exe, dir, agent, engine.boot.port, secret, !crate::vault_gate::now(engine).agents_may_read())
     }
 }
 
@@ -458,6 +470,7 @@ fn adapter_environment(
     agent: i64,
     port: u16,
     secret: String,
+    before_sign_in: bool,
 ) -> Vec<(String, String)> {
     let old_path = std::env::var_os("PATH").unwrap_or_default();
     let real_gh = std::env::split_paths(&old_path)
@@ -487,6 +500,20 @@ fn adapter_environment(
             ("GIT_TERMINAL_PROMPT".into(), "0".into()),
             ("GIT_ASKPASS".into(), dir.join("orgtree-git-askpass.exe").to_string_lossy().into_owned()),
         ]);
+    }
+    if before_sign_in {
+        env.push((HELD_AT_LAUNCH.into(), "1".into()));
+        // An empty helper drops the ones configured before it, the user's own
+        // included: they read Credential Manager by themselves. Git then asks
+        // the askpass adapter, which answers from the bridge after the sign-in.
+        if let Some(n) = n {
+            env.retain(|(k, _)| k != "GIT_CONFIG_COUNT");
+            env.extend([
+                ("GIT_CONFIG_COUNT".into(), (n + 2).to_string()),
+                (format!("GIT_CONFIG_KEY_{}", n + 1), "credential.helper".into()),
+                (format!("GIT_CONFIG_VALUE_{}", n + 1), String::new()),
+            ]);
+        }
     }
     if let Ok(original) = std::env::var("GIT_ASKPASS") {
         env.push(("ORGTREE_ORIGINAL_GIT_ASKPASS".into(), original));
@@ -606,6 +633,7 @@ pub async fn dispatch(State(engine): State<Arc<Engine>>, req: Request) -> Respon
             match fail {
                 Fail::Held => StatusCode::CONFLICT,
                 Fail::Rights => StatusCode::PRECONDITION_FAILED,
+                Fail::BeforeSignIn => StatusCode::LOCKED,
                 _ => StatusCode::SERVICE_UNAVAILABLE,
             },
             [("cache-control", "no-store")],
@@ -616,6 +644,7 @@ pub async fn dispatch(State(engine): State<Arc<Engine>>, req: Request) -> Respon
                 Fail::Lookup(reason) => describe(&reason),
                 Fail::Held => "Orgtree credential bridge: another signed-in broker holds the bridge [held].".to_string(),
                 Fail::Rights => "Orgtree credential bridge: this sign-in helper runs with other administrator rights than the engine; Orgtree starts one with the engine's [rights].".to_string(),
+                Fail::BeforeSignIn => BEFORE_SIGN_IN.to_string(),
             },
         )
             .into_response(),
@@ -884,7 +913,12 @@ async fn handle(engine: &Engine, req: Request) -> Result<Vec<u8>, Fail> {
     if !exists {
         return Err(Fail::Denied);
     }
+    if !crate::vault_gate::now(engine).agents_may_read() {
+        return Err(Fail::BeforeSignIn);
+    }
     let kind: &'static str = match value["kind"].as_str() {
+        // may a command use the user's own sign-in store? No credential is looked up
+        Some("gate") => return Ok(b"open".to_vec()),
         Some("git") => "git",
         Some("gh") => "gh",
         _ => return Err(Fail::Denied),
@@ -1256,6 +1290,7 @@ pub fn cli(kind: &str, args: &[String]) -> std::process::ExitCode {
     match rt.block_on(cli_async(kind, args)) {
         Ok(code) => std::process::ExitCode::from(code),
         Err(_) if kind == "git" => std::process::ExitCode::SUCCESS,
+        Err(Refused::Said) => std::process::ExitCode::FAILURE,
         Err(_) => {
             eprintln!("{UNAVAILABLE}");
             std::process::ExitCode::FAILURE
@@ -1263,7 +1298,7 @@ pub fn cli(kind: &str, args: &[String]) -> std::process::ExitCode {
     }
 }
 #[nolog]
-async fn cli_async(kind: &str, args: &[String]) -> Result<u8, ()> {
+async fn cli_async(kind: &str, args: &[String]) -> Result<u8, Refused> {
     let real = if kind == "gh" {
         let Some(real) = find_gh() else {
             eprintln!("GitHub CLI (gh.exe) is not on this process's PATH. Install it and reopen the agent process to refresh PATH.");
@@ -1275,7 +1310,7 @@ async fn cli_async(kind: &str, args: &[String]) -> Result<u8, ()> {
     };
     // Local diagnostics need neither a repository-origin probe nor credentials.
     if kind == "gh" && gh_local_diagnostic(args) {
-        return run_gh(gh_command(real.as_ref().ok_or(())?, args, "GH_TOKEN", &[], true)?).await;
+        return Ok(run_gh(gh_command(real.as_ref().ok_or(())?, args, "GH_TOKEN", &[], true)?).await?);
     }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut host = std::env::var("GH_HOST").unwrap_or_else(|_| "github.com".into());
@@ -1295,7 +1330,7 @@ async fn cli_async(kind: &str, args: &[String]) -> Result<u8, ()> {
         let fields: std::collections::HashMap<&str, &str> =
             raw.lines().filter_map(|l| l.split_once('=')).collect();
         if fields.get("protocol") != Some(&"https") {
-            return Err(());
+            return Err(Refused::Failed);
         }
         host = fields.get("host").ok_or(())?.to_string();
         path = fields.get("path").unwrap_or(&"").to_string();
@@ -1335,7 +1370,7 @@ async fn cli_async(kind: &str, args: &[String]) -> Result<u8, ()> {
         || !safe_field(&username)
     {
         if kind == "git" {
-            return Err(());
+            return Err(Refused::Failed);
         }
         bridge_target = false;
     }
@@ -1354,15 +1389,20 @@ async fn cli_async(kind: &str, args: &[String]) -> Result<u8, ()> {
         && [token_env, fallback_env]
             .iter()
             .any(|k| std::env::var(k).map(|v| !v.is_empty()).unwrap_or(false));
-    let answer = if explicit || !bridge_target {
+    let answer = if explicit {
+        vec![]
+    } else if !bridge_target {
+        // gh runs on its own sign-in, once that may be read at all
+        lookup("gate", "", "", "").await.map_err(refused)?;
         vec![]
     } else {
-        // Broker absence never disables the native credential path. An empty
+        // Once the user has signed in to Windows, broker absence never
+        // disables the native credential path. An empty
         // Git helper answer allows the configured chain to continue; gh runs
         // its real executable below without an injected token.
         // Every failure prints one secret-free line to stderr; the native
         // credential path still runs afterwards.
-        lookup(kind, &host, &path, &username).await
+        lookup(kind, &host, &path, &username).await.map_err(refused)?
     };
     if kind == "git" {
         tokio::io::stdout()
@@ -1372,7 +1412,7 @@ async fn cli_async(kind: &str, args: &[String]) -> Result<u8, ()> {
         return Ok(0);
     }
     let native = gh_command(&real.ok_or(())?, args, token_env, &answer, explicit)?;
-    run_gh(native).await
+    Ok(run_gh(native).await?)
 }
 
 #[nolog]
@@ -1386,31 +1426,64 @@ async fn run_gh(native: std::process::Command) -> Result<u8, ()> {
     Ok(status.code().unwrap_or(1).clamp(0, 255) as u8)
 }
 
+/// The command must not run on the user's own sign-in store: nobody has signed
+/// in to Windows yet. The reason has been printed.
+struct BeforeSignIn;
+
+/// `cli_async`'s end for it: the reason is already on stderr.
 #[nolog]
-async fn lookup(kind: &str, host: &str, path: &str, username: &str) -> Vec<u8> {
+fn refused(_: BeforeSignIn) -> Refused {
+    Refused::Said
+}
+
+/// Why an adapter ends without its command.
+enum Refused {
+    Failed,
+    Said,
+}
+impl From<()> for Refused {
+    #[nolog]
+    fn from(_: ()) -> Self {
+        Refused::Failed
+    }
+}
+
+/// A failure after which the command may still use its own sign-in.
+#[nolog]
+fn open(line: String) -> (bool, String) {
+    (false, line)
+}
+
+#[nolog]
+fn held_at_launch() -> bool {
+    std::env::var_os(HELD_AT_LAUNCH).is_some()
+}
+
+#[nolog]
+async fn lookup(kind: &str, host: &str, path: &str, username: &str) -> Result<Vec<u8>, BeforeSignIn> {
         const MISCONFIGURED: &str = "Orgtree credential bridge: this process's bridge settings are missing or invalid; a new turn or CLI process gets fresh ones [misconfigured].";
         let lookup = async {
-            let endpoint = std::env::var("ORGTREE_CREDENTIAL_URL").map_err(|_| MISCONFIGURED.to_string())?;
-            let url = reqwest::Url::parse(&endpoint).map_err(|_| MISCONFIGURED.to_string())?;
+            let endpoint = std::env::var("ORGTREE_CREDENTIAL_URL").map_err(|_| (held_at_launch(), MISCONFIGURED.to_string()))?;
+            let url = reqwest::Url::parse(&endpoint).map_err(|_| (held_at_launch(), MISCONFIGURED.to_string()))?;
             if url.scheme() != "http"
                 || url.host_str() != Some("127.0.0.1")
                 || url.path() != REQUEST
                 || !url.username().is_empty()
                 || url.query().is_some()
             {
-                return Err(MISCONFIGURED.to_string());
+                return Err((held_at_launch(), MISCONFIGURED.to_string()));
             }
             let agent = std::env::var("ORGTREE_CREDENTIAL_AGENT")
                 .ok()
                 .and_then(|a| a.parse::<i64>().ok())
-                .ok_or_else(|| MISCONFIGURED.to_string())?;
-            let token = std::env::var("ORGTREE_CREDENTIAL_AUTH").map_err(|_| MISCONFIGURED.to_string())?;
+                .ok_or_else(|| (held_at_launch(), MISCONFIGURED.to_string()))?;
+            let token = std::env::var("ORGTREE_CREDENTIAL_AUTH").map_err(|_| (held_at_launch(), MISCONFIGURED.to_string()))?;
             let client = reqwest::Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
                 .timeout(crate::credential_deadlines::REQUEST)
                 .build()
-                .map_err(|_| MISCONFIGURED.to_string())?;
+                .map_err(|_| (held_at_launch(), MISCONFIGURED.to_string()))?;
             let response = client
                 .post(url)
                 .header("x-orgtree-credential-token", token)
@@ -1418,7 +1491,8 @@ async fn lookup(kind: &str, host: &str, path: &str, username: &str) -> Vec<u8> {
                 .json(&json!({"agent":agent,"kind":kind,"host":host,"path":path,"username":username}))
                 .send()
                 .await
-                .map_err(|_| "Orgtree credential bridge: the Orgtree engine did not answer; retry in a moment [no-engine].".to_string())?;
+                .map_err(|_| (held_at_launch(), "Orgtree credential bridge: the Orgtree engine did not answer; retry in a moment [no-engine].".to_string()))?;
+            let held = response.status() == StatusCode::LOCKED;
             if !response.status().is_success() {
                 // The engine's 503 body is a fixed, secret-free sentence.
                 let body = response.bytes().await.unwrap_or_default();
@@ -1426,31 +1500,35 @@ async fn lookup(kind: &str, host: &str, path: &str, username: &str) -> Vec<u8> {
                     .chars()
                     .map(|c| if c.is_control() { ' ' } else { c })
                     .collect();
-                return Err(if line.trim().is_empty() {
+                return Err((held, if line.trim().is_empty() {
                     "Orgtree credential bridge: the request failed [failed].".to_string()
                 } else {
                     line.trim().to_string()
-                });
+                }));
             }
             let result = response
                 .bytes()
                 .await
-                .map_err(|_| "Orgtree credential bridge: the answer was cut off; retry [truncated].".to_string())?;
+                .map_err(|_| "Orgtree credential bridge: the answer was cut off; retry [truncated].".to_string()).map_err(open)?;
             if result.is_empty() || result.len() > MAX {
-                return Err("Orgtree credential bridge: the answer was empty; retry [empty].".to_string());
+                return Err(open("Orgtree credential bridge: the answer was empty; retry [empty].".to_string()));
             }
-            Ok::<Vec<u8>, String>(result.to_vec())
+            Ok::<Vec<u8>, (bool, String)>(result.to_vec())
         }
         .await;
         match lookup {
-            Ok(answer) => answer,
-            Err(line) => {
-                if kind == "gh" {
+            Ok(answer) => Ok(answer),
+            Err((true, line)) => {
+                eprintln!("{line}");
+                Err(BeforeSignIn)
+            }
+            Err((false, line)) => {
+                if kind == "gh" || kind == "gate" {
                     eprintln!("{line} Running gh with its own sign-in only.");
                 } else {
                     eprintln!("{line}");
                 }
-                vec![]
+                Ok(vec![])
             }
         }
 }
@@ -1586,6 +1664,56 @@ fn gh_bridge_host(mut host: String, args: &[String]) -> Option<String> {
         }
     }
     (valid_host(&host) && host.matches(':').count() <= 1).then_some(host)
+}
+
+#[cfg(all(test, windows))]
+mod before_sign_in_tests {
+    use super::*;
+
+    #[nolog]
+    fn env(before: bool) -> std::collections::HashMap<String, String> {
+        adapter_environment(std::path::Path::new("engine.exe"), std::env::temp_dir().join("credential-adapters"), 7, 1, "synthetic".into(), before)
+            .into_iter().collect()
+    }
+
+    /// The user's own git helper reads Credential Manager by itself.
+    #[test]
+    fn a_cli_started_before_the_sign_in_gets_git_without_the_users_helpers() {
+        let slot = git_config_slot(std::env::var("GIT_CONFIG_COUNT").ok().as_deref()).unwrap();
+        let held = env(true);
+        assert_eq!(held["GIT_CONFIG_COUNT"], (slot + 2).to_string());
+        assert_eq!(held[&format!("GIT_CONFIG_KEY_{}", slot + 1)], "credential.helper");
+        assert_eq!(held[&format!("GIT_CONFIG_VALUE_{}", slot + 1)], "");
+        assert!(held.contains_key(HELD_AT_LAUNCH));
+        let open = env(false);
+        assert_eq!(open["GIT_CONFIG_COUNT"], (slot + 1).to_string());
+        assert!(!open.values().any(|v| v == "credential.helper"), "after the sign-in the user's helpers stay as they are");
+        assert!(!open.contains_key(HELD_AT_LAUNCH));
+    }
+
+    /// Real git, a synthetic helper in a throwaway repository.
+    #[test]
+    fn real_git_then_never_starts_the_configured_helper() {
+        use std::process::{Command, Stdio};
+        let dir = std::env::temp_dir().join(format!("orgtree-git-held-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let git = |before: bool| {
+            let mut c = Command::new("git");
+            c.current_dir(&dir).stdin(Stdio::null()).env("GIT_CONFIG_NOSYSTEM", "1").env("GIT_CONFIG_GLOBAL", "NUL");
+            c.envs(env(before)).env("GIT_ASKPASS", "").env_remove("SSH_ASKPASS");
+            c
+        };
+        assert!(git(false).args(["init", "-q"]).status().unwrap().success());
+        assert!(git(false).args(["config", "credential.helper", "!echo called >&2; false"]).status().unwrap().success());
+        let fill = |before: bool| {
+            let mut child = git(before).args(["credential", "fill"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+            std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"protocol=https\nhost=example.invalid\n\n").unwrap();
+            String::from_utf8_lossy(&child.wait_with_output().unwrap().stderr).contains("called")
+        };
+        assert!(fill(false), "control: the helper runs once the user has signed in");
+        assert!(!fill(true), "before the sign-in it is never started");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
 
 #[cfg(all(test, windows))]

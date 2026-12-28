@@ -1399,6 +1399,8 @@ pub fn payload(engine: &Engine) -> Value {
         } else if !s.connected {
             Some(if signed_out == Some(true) {
                 format!("{label} is installed but not signed in")
+            } else if id == catalog::GOOGLE && !crate::vault_gate::now(engine).agents_may_read() {
+                "The Google account saved in Windows can be used once you have signed in to Windows".into()
             } else {
                 format!("{label} sign-in status is unavailable; refresh it in App settings")
             })
