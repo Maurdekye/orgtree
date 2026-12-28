@@ -675,6 +675,8 @@ export type AntigravityTransport = 'stream-json' | 'acp'
 
 export interface TreeNode {
   session_placement?: SessionPlacement | null
+  /** Why the agent's mail waits for the Windows sign-in (engine sentence); null when it does not. */
+  sign_in_wait?: string | null
   /** Per-agent Antigravity transport override (`extra.antigravity_transport`); null/absent inherits app setting. */
   antigravity_transport?: AntigravityTransport | null
   /** Active Antigravity transport of the live CLI process (`acp` or `stream-json`); null when stopped. */

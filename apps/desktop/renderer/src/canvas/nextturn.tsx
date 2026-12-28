@@ -19,6 +19,14 @@ export function SessionZeroBadge({ node }: { node: Pick<CanvasNode, 'session_pla
   return <span className="badge session-0" tabIndex={0} title={detail} aria-label={detail}>Session 0</span>
 }
 
+/** The agent's mail waits until the user signs in to Windows: the engine's own
+ *  sentence, not an error. Same row and form as the Session 0 badge. */
+export function SignInWaitBadge({ node }: { node: Pick<CanvasNode, 'sign_in_wait'> }) {
+  const why = node.sign_in_wait
+  if (!why) return null
+  return <span className="badge session-0 sign-in-wait" tabIndex={0} title={why} aria-label={why}>Waiting for sign-in</span>
+}
+
 /** Active Antigravity CLI transport (`ACP` / `stream-json`) and fallback reason on the desk. */
 export function AgyTransportBadge({ node }: {
   node: Pick<CanvasNode, 'agy_transport' | 'agy_transport_fallback_reason'>

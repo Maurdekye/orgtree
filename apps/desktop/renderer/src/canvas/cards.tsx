@@ -3,7 +3,7 @@ import { RetiredBadge } from './retiredbadge'
 import { FoldStack } from './foldbadge'
 import type { FoldInfo } from './subtreefold'
 import { grantLimits, hireGrantMax } from './creditgrant'
-import { QueuedAccountBadge, QueuedModelBadge, QueuedFastBadge, SessionZeroBadge } from './nextturn'
+import { QueuedAccountBadge, QueuedModelBadge, QueuedFastBadge, SessionZeroBadge, SignInWaitBadge } from './nextturn'
 import { DndBadge } from './dnd'
 import { hireTierDisabledReason, hireTierLimitWarning, hireTierOffer, modelTierOffer, seatCostLabel, signedOutHire } from './shared'
 import { useClassicMailbox, userMailboxTitle } from '../mailboxpref'
@@ -2278,6 +2278,7 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
             : tierEffortLevels(slug, node.tier, node.scope?.model_version ?? null)} />
           <DndBadge active={node.dnd} nextTurn={node.dnd_next_turn} />
           <SessionZeroBadge node={node} />
+          <SignInWaitBadge node={node} />
           {/* the subtree fold chevron, wearing the hidden count while
               folded — before the retired token, which stays last in both
               header rows (2026-10-21) */}
