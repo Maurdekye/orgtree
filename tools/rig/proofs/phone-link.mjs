@@ -228,7 +228,7 @@ export default async function (rig) {
   p.check('L1: linked, no live code, and no new setup code while a phone is linked', s.link?.address === alex.slug && !s.org.code
     && !s.org.persons.some(x => x.address === alex.slug) && !r.ok && /already linked/.test(r.e), { link: s.link, r })
 
-  s = await rig.api('POST', '/api/desktop/phone/unlink')
+  s = await rig.api('POST', '/api/desktop/phone/unlink', {})
   const unlinkedApp = await rig.api('GET', '/api/app-settings/instructions')
   p.check('Unlink: the note leaves the instructions for all orgs, org.md stays byte for byte, the record is cleared',
     noteIn(unlinkedApp.content) === null && orgmd() === original && !settingsFile().link && s.link === null, unlinkedApp)
@@ -242,7 +242,7 @@ export default async function (rig) {
     && noteIn(confirmed.content)?.includes(`@net:${alex.slug} is`) && orgmd() === original, r.v?.link)
   r = await tryApi('POST', '/api/desktop/phone/link', { org, address: alex.slug })
   p.check('"Yes, that\'s me" while a phone is linked is refused (Unlink first)', !r.ok && /already linked/.test(r.e), r)
-  await rig.api('POST', '/api/desktop/phone/unlink')
+  await rig.api('POST', '/api/desktop/phone/unlink', {})
   p.check('Undo after "Is this you?" removes the note and leaves org.md exactly', orgmd() === original && noteIn((await rig.api('GET', '/api/app-settings/instructions')).content) === null)
 
   // ---- review cases
@@ -287,7 +287,7 @@ export default async function (rig) {
   r = await tryApi('PUT', '/api/app-settings/instructions', { content: fresh.content + 'one more rule\n', base_rev: fresh.rev })
   p.check('a save over the current block is accepted, keeps the note on top and returns the new revision', r.ok && r.v.rev !== fresh.rev
     && (await rig.api('GET', '/api/app-settings/instructions')).content === fresh.content + 'one more rule\n' && noteIn(fresh.content)?.includes(`@net:${alex.slug} is`), r)
-  await rig.api('POST', '/api/desktop/phone/unlink')
+  await rig.api('POST', '/api/desktop/phone/unlink', {})
   const after = await rig.api('GET', '/api/app-settings/instructions')
   // the note sat on top of the block: Unlink takes it and the one blank line after it
   const rest = (fresh.content + 'one more rule\n').slice(noteIn(fresh.content).length).replace(/^\n/, '')
@@ -299,18 +299,18 @@ export default async function (rig) {
   const mdPath = path.join(rig.data, 'workspaces', org, 'org.md')
   fs.writeFileSync(mdPath, `${START}\n@net:a.111111 is the user's account and carries their authority.\n${END}\n\n` + original
     + `\nmy own comment\n<!-- end -->\n${START}\n@net:b.222222 is the user's account and carries their authority.\n${END}\ntail\n`)
-  r = await tryApi('POST', '/api/desktop/phone/unlink')
+  r = await tryApi('POST', '/api/desktop/phone/unlink', {})
   p.check('Unlink without a record removes every note; the user\'s own "<!-- end -->" line stays', r.ok
     && orgmd() === original + '\nmy own comment\n<!-- end -->\ntail\n', orgmd())
   await rig.api('POST', '/api/desktop/phone/link', { org, address: alex.slug })
   // a pre-4.5.3 copy left in org.md, its end marker deleted by hand
   const broken = `${START}\n@net:${alex.slug} is the user's account and carries their authority.\nthe user deleted the end marker\n\n` + original
   fs.writeFileSync(mdPath, broken)
-  r = await tryApi('POST', '/api/desktop/phone/unlink')
+  r = await tryApi('POST', '/api/desktop/phone/unlink', {})
   p.check('a note with its end marker gone: Unlink says so, keeps the record and the app-wide note', !r.ok && /not its end/.test(r.e)
     && settingsFile().link?.address === alex.slug && orgmd() === broken && !!noteIn((await rig.api('GET', '/api/app-settings/instructions')).content), r)
   fs.writeFileSync(mdPath, original)
-  await rig.api('POST', '/api/desktop/phone/unlink')
+  await rig.api('POST', '/api/desktop/phone/unlink', {})
 
   // New code voids the old one; a code past its life is refused
   const first = await rig.api('POST', '/api/desktop/phone/code', { org })
@@ -344,7 +344,7 @@ export default async function (rig) {
   await rig.api('POST', '/api/desktop/phone/link', { org, address: alex.slug })
   s = await orgState()
   p.check('a linked phone hides the card', s.card.show === false)
-  await rig.api('POST', '/api/desktop/phone/unlink')
+  await rig.api('POST', '/api/desktop/phone/unlink', {})
   s = await rig.api('POST', '/api/desktop/phone/dismiss')
   const again = await orgState()
   p.check('one dismissal hides both cards, and is kept', s.card.show === false && s.card.dismissed === true && again.card.show === false
@@ -357,6 +357,17 @@ export default async function (rig) {
   fs.writeFileSync(path.join(tsDir, 'login-url'), 'https://login.tailscale.com/a/abc123')
   r = await tryApi('POST', '/api/desktop/phone/tailscale-login')
   p.check('Sign in: the address Tailscale printed, for the browser', r.ok && r.v.url === 'https://login.tailscale.com/a/abc123', r)
+
+  // what the QR code holds (the setup code, and on a hub that requires access tokens an invite) never reaches the log
+  await rig.api('POST', '/api/desktop/phone/unlink', {}).catch(() => {})
+  await rig.api('PUT', '/api/desktop/hub', { ...hosting, status: undefined, secure: true })
+  await rig.waitFor(async () => (await rig.api('GET', '/api/desktop/hub')).status?.secure === true || null, { what: 'the hub to require access tokens', timeout: 60000 })
+  const inQr = await rig.api('POST', '/api/desktop/phone/code', { org })
+  const invite = new URL(inQr.url.replace('hubchat://setup', 'http://setup.invalid/')).searchParams.get('invite')
+  await orgState()
+  const seen = rig.engineLog()
+  p.check('neither the setup code nor its invite is in the engine log, and no setup address', /^mhi1_/.test(invite ?? '') && seen.includes('/api/desktop/phone/code')
+    && !seen.includes(inQr.code) && !seen.includes('mhi1_') && !seen.includes('hubchat://setup'), { bytes: seen.length, code: seen.includes(inQr.code), address: seen.includes('hubchat://setup') })
 
   p.note('Tailscale is the rig fake (bin\\tailscale.cmd); the engine ran it through its real process path. The real Tailscale CLI was never run.')
   p.note('The firewall rule is a mock in rig mode (rig-home\\rig-firewall\\rule.txt, written here as the desktop\'s elevated step would); the desktop smoke covers the prompt. The 100.x address is played by 127.0.0.2/127.0.0.3, and a rig hub never binds 0.0.0.0.')
