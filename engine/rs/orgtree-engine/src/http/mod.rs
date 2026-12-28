@@ -488,6 +488,12 @@ fn quiet_body(path: &str, headers: &axum::http::HeaderMap) -> bool {
         // before auth and on rejected/unrecognized descendants too.
         || path == "/api/local-mcp" || path.starts_with("/api/local-mcp/")
         || path == "/api/remote-access" || path.starts_with("/api/remote-access/")
+        // Mail hub invite codes and access tokens: typed, or a whole invite file as one string, in a request; shown once
+        // in an answer, also inside a setup or QR address.
+        || ["/api/net/hub-redeem", "/api/net/hub-token", "/api/net/probe", "/api/desktop/hub/invites", "/api/desktop/hub/tokens", "/api/desktop/phone"]
+            .iter().any(|p| path.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
+        || path.strip_prefix("/api/orgs/").and_then(|p| p.split_once('/'))
+            .map(|(_, rest)| rest == "net/accept-invite" || rest.starts_with("net/accept-invite/")).unwrap_or(false)
         // Template downloads contain copied private AGENTS.md text inside a
         // JSON string. Omit entire request/response bodies before auth and
         // extraction, including malformed requests and unknown child routes.
@@ -1006,6 +1012,24 @@ mod reply_selection_wire_tests {
         let headers=axum::http::HeaderMap::new();
         for path in ["/api/orgs/demo/reply-source","/api/orgs/demo/reply-source/unknown"] { assert!(quiet_body(path,&headers)); }
         assert!(!quiet_body("/api/orgs/demo/reply-source-extra",&headers));
+    }
+}
+
+#[cfg(test)]
+mod hub_credential_wire_tests {
+    use super::*;
+    /// A `.mailhub-invite` file joined from Orgtree was written to the log whole, code included (found 2026-12-28).
+    #[test]
+    fn hub_invites_and_tokens_are_quiet_before_auth_and_on_unknown_routes() {
+        let headers = axum::http::HeaderMap::new();
+        for path in ["/api/orgs/fixture/net/accept-invite", "/api/orgs/fixture/net/accept-invite/unknown-child", "/api/net/hub-redeem",
+            "/api/net/hub-token", "/api/net/probe", "/api/desktop/hub/invites", "/api/desktop/hub/invites/inv_1", "/api/desktop/hub/tokens",
+            "/api/desktop/phone", "/api/desktop/phone/code"] {
+            assert!(quiet_body(path, &headers), "{path}");
+        }
+        for path in ["/api/orgs/fixture/net", "/api/orgs/fixture/net/accept-invites", "/api/net/hub-retry", "/api/desktop/hub", "/api/desktop/hub/access"] {
+            assert!(!quiet_body(path, &headers), "{path}");
+        }
     }
 }
 

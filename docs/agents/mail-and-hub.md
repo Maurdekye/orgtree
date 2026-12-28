@@ -1557,6 +1557,10 @@ but give it a longer timeout, say an hour" (23:06Z mac1516a71553); "Yes, widen t
   `GET /api/desktop/hub` (`mailhub.rs` `own_addresses`: its settings and this computer's addresses, no request). `canvas/orghubs.ts` publishes the org's hubs to it: do not pass the
   tree or a context instead, that draws every open desk for each change. The dialog opens in the card's own window
   (`owner`). Tests `invitecard.test.tsx` IC1-IC10. Attachments of a docket item keep their chip.
+- **Hub credentials and the wire log:** the bodies of `net/accept-invite`, `/api/net/hub-redeem`, `/api/net/hub-token`,
+  `/api/net/probe`, `/api/desktop/hub/invites`, `/api/desktop/hub/tokens` and `/api/desktop/phone` are omitted
+  (`http/mod.rs` `quiet_body`). `#[nolog]` on a handler does not do that: until this fix the log held every joined invite
+  file whole. Add any new route that carries a code there.
 - **Agents invite people with invite files (USER 2026-12-28 `m48a9037b3d56`, `m918dcb0f85dc`):** `HUB_INVITES` in
   `src/runtime/identity.rs` follows the FEEDS note, full and trimmed, for exactly the agents with the org-mailbox text;
   the steps are on the `orgtree-org-mailbox` help page. An agent can create an invite only with the hub's own command
