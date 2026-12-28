@@ -1641,7 +1641,8 @@
     "what lands there",
     "extern audience",
     "policies that enable it",
-    "threads, direct contact with one agent: the canonical rule, the routing order, who may bind, what a bound agent can't do, active/inactive/active now, and the comparison of org-mailbox weak links, bound threads and weak thread links"
+    "threads, direct contact with one agent: the canonical rule, the routing order, who may bind, what a bound agent can't do, active/inactive/active now, and the comparison of org-mailbox weak links, bound threads and weak thread links",
+    "inviting someone to a mail hub: a .mailhub-invite file, who can create one, the steps, and who may get it"
    ],
    "sources": [
     "engine/rs/orgtree-engine/src/runtime/identity.rs ORG_INBOX",

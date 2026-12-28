@@ -32,6 +32,10 @@ Hosting belongs to the installation: one computer hosts at most one bundled hub.
 
 The limited-retention UI warns that old mail and attachments are deleted hourly, read or not. Keeping indefinitely means until the owners delete it; it is not a backup policy. A stored `org_retention_days` compatibility value is not an active idle-address expiry control: the current host launch does not pass it to the hub.
 
+## Invites from agents
+
+People get an invite as a `.mailhub-invite` file, never as a bare code. An agent can create one only on a hub it administers, with `orgtree-mailhub invite create` on that computer. For the hub Orgtree hosts here, agents have no tool: the user creates the invite with **Create invite…** above. The steps, options and who may get the file are on `orgtree-org-mailbox` (orgtree-working › mail).
+
 ## Delivery through several hubs
 
 There is no setting: from Orgtree 4.18.0 this computer's hub always takes part. Orgtree 4.15 to 4.17 had a switch, **Deliver through several hubs**; a saved off (`multihub` in `mailhub-hosting.json`) is ignored and leaves the file at the next save. A message can go through more than one hub, so it still arrives if one is down. Orgtree remembers, also after a restart, which hubs a contact's devices use (30 days). The other hubs must offer it too: always from Mail hub 2.13.0, and in 2.12 unless `HUB_MULTIHUB=0`. An older hub takes a message only on its own. **Privacy:** when two sides share a private and a public hub, new messages can go through both, and the public hub's operator can see them; to keep an organization's mail on your own hub, remove its connection to the public one.

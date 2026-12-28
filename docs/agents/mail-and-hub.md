@@ -1549,6 +1549,11 @@ but give it a longer timeout, say an hour" (23:06Z mac1516a71553); "Yes, widen t
 - Connect your phone (`src/phone.rs`) emits `hubchat://setup?v=2&...&invite=...` (single-use 10-min invite) when
   the bundled hub has `secure == true`, persists `pending_enrollment` in `phone.json`, records `link.token_id` on
   link, revokes abandoned tokens on replacement, and revokes `link.token_id` on Unlink by default (`revoke_token`).
+- **Agents invite people with invite files (USER 2026-12-28 `m48a9037b3d56`, `m918dcb0f85dc`):** `HUB_INVITES` in
+  `src/runtime/identity.rs` follows the FEEDS note, full and trimmed, for exactly the agents with the org-mailbox text;
+  the steps are on the `orgtree-org-mailbox` help page. An agent can create an invite only with the hub's own command
+  line (`orgtree-mailhub invite create`, 2.10.1+). `hubtool` only redeems them, and the hub Orgtree hosts creates them
+  only through the desktop (`POST /api/desktop/hub/invites`), so there the agent asks the user.
 - **One-step shareable `.mailhub-invite` files (Orgtree 4.13.0 / Mail hub 2.10.1; USER 2026-12-15 `med6f95034c17`,
   `mcf39bfc36d6f`, `m0bf72296423c`, `mfe3078c9babc`, `mee4bf758c437`, `md7d75b5017b3`):**
   - `src/net/invite_file.rs` parses canonical `.mailhub-invite` v1 JSON (`format: "orgtree-mailhub-invite"`,
