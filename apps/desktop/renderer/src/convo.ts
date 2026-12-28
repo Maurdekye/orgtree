@@ -326,6 +326,9 @@ interface Entry {
   committedRows: Map<string, ChatMessage>
   orderedStream?: boolean
   writingVersion?: number
+  /** Monotonic per-entry WS stream counter: breaks same-millisecond ties
+   *  between an in-flight GET /chat snapshot and a WS draft/thought transition. */
+  streamVersion?: number
   /** the timer that drops retiring writing rows that no saved chip ever claimed */
   retireTimer?: ReturnType<typeof setTimeout>
   pageInFlight?: boolean
@@ -589,7 +592,7 @@ function entry(k: string): Entry {
     e = { assistantRows: new Map(), assistantGaps: new Map(), assistantNative: new Set(), committedRows: new Map(), ownerKey: k, ownerVersion: 0, s: BLANK, subs: new Set(), beforeOlder: new Set(), historyFetches: new Map(), thinkT0: 0, clock: null, nudge: null,
           textSeen: 0, epochBoot: null,
           live: null, liveRaf: null, liveTimer: null,
-          staleDraft: false, staleThink: false, staleAt: 0, streamAt: 0,
+          staleDraft: false, staleThink: false, staleAt: 0, streamAt: 0, streamVersion: 0,
           poll: null, inflight: false, requests: 0, requestSerial: 0, inflightAt: 0, fetchedAt: 0,
           installed: 0, dirty: false, pageSerial: 0 }
     M.set(k, e)
@@ -1079,6 +1082,7 @@ export function refreshConvo(slug: string, nid: string,
   e.inflightAt = now
   const startedAt = now
   const writingVersion = e.writingVersion ?? 0
+  const streamVersion = e.streamVersion ?? 0
   const ownsRequest = (): boolean =>
     M.get(e.ownerKey) === e && e.ownerVersion === ownerVersion
   // Issuing another fetch cannot invalidate a usable response: a busy stream
@@ -1212,9 +1216,11 @@ export function refreshConvo(slug: string, nid: string,
       if (latest !== fetched) e.assistantRows.set(id, latest)
     }
     c = mergeCommitted(e, c, fetchedCommits)
-    // A fetch issued before a stream transition may still contain its retired
-    // draft/thought. The current accumulators cover the live tail in that case.
-    if (e.orderedStream && startedAt < e.streamAt) c = { ...c,
+    // A fetch issued before a stream transition (including within the same ms)
+    // may still contain its retired draft/thought. The current accumulators
+    // cover the live tail in that case.
+    const streamAdvanced = startedAt < e.streamAt || streamVersion !== (e.streamVersion ?? 0)
+    if (e.orderedStream && streamAdvanced) c = { ...c,
       transient: e.s.chat?.transient?.filter(r => r.kind === 'tool_writing') ?? [] }
     // Frame order also wins when fetch and stream share one millisecond. And once the websocket has delivered ANY writing list, it is
     // the authority for tool_writing: a snapshot requested after a frame but built before the engine knew of the call carries no such
@@ -1316,7 +1322,7 @@ export function refreshConvo(slug: string, nid: string,
     // leaves that draft up until the turn ends, because no server fact
     // distinguishes "this draft was superseded" from "this draft is still
     // being typed" without going back to the string matching P2 deleted.
-    const idle = !c.busy && startedAt >= e.streamAt
+    const idle = !c.busy && !streamAdvanced
     // THE EPOCH: the server says a turn's streamed text became durable since
     // this draft began, so the draft is superseded — whether or not the frame
     // that would have said so ever arrived. This is what makes the retirement
@@ -1362,7 +1368,7 @@ export function refreshConvo(slug: string, nid: string,
     // Opening a desk mid-stream starts with the server's snapshot. Seed the
     // accumulator before the next delta arrives, without replacing a newer
     // websocket revision or resurrecting scaffolding retired above.
-    if (c.busy && startedAt >= e.streamAt) {
+    if (c.busy && !streamAdvanced) {
       for (const row of c.transient ?? []) {
         if (['draft', 'delta'].includes(row.kind) && !e.s.draft && retire.draft === undefined) {
           retire.draftOrder = row.stream_order
@@ -1800,6 +1806,7 @@ export function ingestStream(slug: string, ev: StreamEvent): void {
     if (Array.isArray(ev.tool_writing)) e.writingVersion = (e.writingVersion ?? 0) + 1
     e.orderedStream = true
     e.streamAt = Date.now()
+    e.streamVersion = (e.streamVersion ?? 0) + 1
     // The same wire frame carries the saved replacements AND which partials
     // they consumed. Publish them together, never clear first and wait for HTTP.
     if (committed.length || Array.isArray(ev.tool_writing)
@@ -1885,6 +1892,7 @@ export function ingestStream(slug: string, ev: StreamEvent): void {
     const chat = boundTranscript(e, mergeCommitted(e, { ...current, assistant_identity: 1,
       assistant_scope: row.assistant_scope }))
     e.streamAt = Date.now()
+    e.streamVersion = (e.streamVersion ?? 0) + 1
     patch(k, { chat, draft: '', draftEventId: undefined, draftReplyQuote: undefined })
     if (row.assistant_state === 'complete') {
       e.thinkT0 = 0
@@ -1922,6 +1930,7 @@ export function ingestStream(slug: string, ev: StreamEvent): void {
     // which would start the clock as it stops)
     e.thinkT0 = Date.now()
     e.streamAt = e.thinkT0
+    e.streamVersion = (e.streamVersion ?? 0) + 1
     startClock(k, e)
     e.staleThink = false
     patch(k, { thinking: '', thinkingOrder: ev.stream_order, thinkSecs: 0, thinkingEventId: ev.event_id, thinkingReplyQuote: ev.reply_quote })
@@ -1929,6 +1938,7 @@ export function ingestStream(slug: string, ev: StreamEvent): void {
   }
   if (ev.kind === 'thinking') {
     e.streamAt = Date.now()
+    e.streamVersion = (e.streamVersion ?? 0) + 1
     if (!e.thinkT0) { e.thinkT0 = Date.now(); startClock(k, e); patch(k, { thinkSecs: 0 }) }
     // a fresh thought must not continue a superseded one
     const base = liveBase(e, 'thinking', e.staleThink)
@@ -1939,6 +1949,7 @@ export function ingestStream(slug: string, ev: StreamEvent): void {
   }
   if (ev.kind === 'delta') {
     e.streamAt = Date.now()
+    e.streamVersion = (e.streamVersion ?? 0) + 1
     const base = liveBase(e, 'draft', e.staleDraft)
     // a draft that is STARTING (nothing on screen, or what was there has been
     // superseded) records the epoch it began in — everything the server marks
@@ -2127,6 +2138,7 @@ export function resetConvos(): void {
     e.epochBoot = null
     e.staleAt = 0
     e.streamAt = 0
+    e.streamVersion = 0
     e.inflight = false
     e.inflightAt = 0
     e.fetchedAt = 0
