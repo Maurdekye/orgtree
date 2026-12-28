@@ -68,7 +68,8 @@ export default async function (rig) {
     p.check('and the organization has the hub', ((await rig.api('GET', `/api/orgs/${rig.org}`)).net?.hubs ?? []).some(h => h.address === url && h.connected))
     p.check('from a desk in its own window, the dialog opens in that window and nowhere else', v.popout?.there === true && v.popout?.here === false, v.popout)
     p.keep(rig, { agents: ['rhea'], grep: /invite|hub/i })
-    p.check('the invite code is not in the engine\'s log', !/mhi1_/.test(fs.readFileSync(path.join(p.dir, 'engine.log'), { encoding: 'utf8', flag: 'a+' })))
+    const log = rig.engineLog()
+    p.check('the engine log tells of the join and never holds the invite code', log.includes('accept-invite') && !log.includes('mhi1_'), { bytes: log.length })
     return p.summary()
   } finally { door.close(); world.stop() }
 }
