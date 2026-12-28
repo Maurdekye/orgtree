@@ -60,7 +60,7 @@ Code Mode `execute` is refused in default/acceptEdits because nested tools/fetch
 
 ## Models and effort
 
-The custom model comes from the selected OpenRouter/local route with explicit context/output limits and text/tool capabilities. Its actual server must support that protocol/model. At this base no custom-provider effort option is configured; a saved effort string is not evidence reasoning was applied. Exact server-native model/effort internals are unknown here.
+The custom model comes from the selected OpenRouter/local route with explicit context/output limits and text/tool capabilities. Its actual server must support that protocol/model. The thinking level picked on the agent goes into the model's request body, and without one nothing is sent; see [the Model tab](../../agent-settings/agent-model-tab/SKILL.md#models-on-your-own-server-and-openrouter-with-opencode). A sent level is not evidence reasoning was applied. Exact server-native model/effort internals are unknown here.
 
 ## Gotchas and workarounds
 

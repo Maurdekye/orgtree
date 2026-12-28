@@ -114,6 +114,21 @@ export default async function (rig) {
     r = await turn('mover', 'MOVED_ON')
     p.check('so does a move to another own-server model', r.sent && Object.keys(r.sent).length === 0, r)
 
+    // a level picked while the move waits for a running turn is meant for the new model
+    rig.scenario({ default: { turns: [{ match: ['SLOW_TURN'], steps: [{ sleep_ms: 9000 }, { text: 'OK.' }] }, { name: 'default', steps: [{ text: 'OK.' }] }] } })
+    for (const [name, pick] of [['later', 'none'], ['stale', null]]) {
+      await rig.op({ op: 'hire', name, parent: 'boss', tier: 'haiku', grant: 0, effort: 'high', charter: 'Answer.' })
+      await rig.waitFor(() => rig.turns(name).every(t => t.ended_at), { what: `${name} idle` })
+      await rig.userMail(name, 'SLOW_TURN')
+      await rig.waitFor(() => rig.turns(name).some(t => !t.ended_at), { what: `${name} busy`, every: 100 })
+      const queued = await rig.op({ op: 'switch_model', node: name, tier: thinker })
+      if (pick) await save(name, { effort: pick })
+      await rig.waitFor(() => rig.turns(name).every(t => t.ended_at), { what: `${name} idle again` })
+      r = await turn(name, `QUEUED_${name}`)
+      p.check(pick ? 'a level picked while the move is queued is kept' : 'without one, the queued move clears the old level',
+        queued.queued === true && (r.sent?.reasoning_effort ?? null) === pick, { queued, r })
+    }
+
     // the same server on another harness takes no level
     const [claude] = await add('Mine on Claude Code', 'claude-code', ['thinker'])
     await rig.op({ op: 'hire', name: 'plain', parent: 'boss', tier: claude, grant: 0, charter: 'Answer.' })

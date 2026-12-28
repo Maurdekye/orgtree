@@ -579,6 +579,14 @@ Original section: AGENTS.md — working on Orgtree. Source lines 1812–1816.
 
 <a id="e-b7f9dbece8eb87d6"></a>
 
+## Thinking level through OpenCode: only the agent's own (2026-12-28)
+
+An agent on an own-server model, and an OpenRouter agent on OpenCode, never takes the organization's default effort:
+resolve with `providers::seat_effort` (it needs the seat's harness, `harnesses::next_of`), never
+`catalog::effective_effort` directly. Empty means nothing is sent; `none` means Off. See
+[opencode-thinking.md](../rust-engine/opencode-thinking.md). [decided: user 2026-12-27 mc50afa1b4a2a, OpenRouter
+2026-12-28; verified: `providers/mod.rs`, `runtime/opencode.rs`]
+
 ## A known empty effort offer (Some([])) means the model accepts no effort
 
 Original section: AGENTS.md — working on Orgtree. Source lines 1842–1846.

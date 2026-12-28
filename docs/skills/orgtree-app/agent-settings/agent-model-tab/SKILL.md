@@ -109,6 +109,22 @@ The full form is a structural save and can replace processes, so it does not pro
 The desk effort control shows the inherited effective org level when no local
 override is set, and the queued target when a next-turn change is pending.
 Models with no offered effort levels omit the control; projects have none.
+
+### Models on your own server, and OpenRouter, with OpenCode
+
+These agents take only the level picked on the agent. The organization's default never applies to them, and until a level is picked the control says **Nothing sent**: the request then carries no thinking setting at all, and the server or model decides.
+
+| Agent | Levels | What is sent |
+|---|---|---|
+| Model on your own server, harness OpenCode | off, low, medium, high, max | `reasoning_effort` with that name. **Off** sends `none`; vLLM, llama.cpp and custom servers also get `chat_template_kwargs` with `enable_thinking: false` and `thinking: false`. |
+| Model on your own server, harness Claude Code or Codex | none, the control is hidden | nothing |
+| OpenRouter model, harness OpenCode | low to max | `reasoning: {"effort": …}`; nothing for a model OpenRouter lists without reasoning |
+
+- **Pressing the chosen level again** goes back to **Nothing sent**. Off is a choice of its own, not the same as Nothing sent.
+- **The server refuses the level:** the turn ends with "The server refused the thinking level …" in the agent's chat. Choose another level or Nothing sent; the next message works again.
+- **The server ignores the level:** Orgtree can't detect that for low to max. With Off, the agent's chat says once that the model still thinks. Some models can't turn thinking off, and some servers expect another field.
+- **Changing to another model on your own server** clears the level, because it was picked for the earlier model. The update that brought this setting cleared levels such agents still carried once.
+- **OpenRouter:** a level picked before this update was not sent by OpenCode and now is, which can change what the agent costs.
 Read a queued level as a future request, not evidence that the current model
 call already changed. Verified at `2ec8c0e`: `canvas/effort.tsx`,
 `canvas/effortlevels.ts`, `canvas/desk.tsx`.

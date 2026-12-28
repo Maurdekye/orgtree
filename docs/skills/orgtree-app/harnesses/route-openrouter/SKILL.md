@@ -48,7 +48,7 @@ Use each driver's actual mail path: Claude tool-boundary hook, Codex native exac
 
 ## Models and effort
 
-Selected favorites become hireable models; retained known records can keep existing seats identifiable after deselection. Catalog context, tool/image/reasoning flags and prices can be unknown. A model name or saved effort does not establish that the gateway honored it. Codex uses Responses; it is not configured for Chat Completions. OpenCode at this base does not negotiate custom-provider effort. Claude/native effort settings only establish what that harness was asked to send, not backend support.
+Selected favorites become hireable models; retained known records can keep existing seats identifiable after deselection. Catalog context, tool/image/reasoning flags and prices can be unknown. A model name or saved effort does not establish that the gateway honored it. Codex uses Responses; it is not configured for Chat Completions. OpenCode sends the level picked on the agent as `reasoning.effort`, never the organization's default; Claude Code and Codex agents still follow that default. Claude/native effort settings only establish what that harness was asked to send, not backend support.
 
 Exact provider model behavior and reasoning implementation remain unknown until evidenced for that route/model; use the current catalog and actual returned errors rather than promising a family-wide compatibility rule.
 

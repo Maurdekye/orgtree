@@ -50,7 +50,7 @@ Mail uses Claude's tool-boundary hook, Codex exact-turn steer or OpenCode 2.0.28
 
 ## Models and effort
 
-Models are discovered/configured per server. The context window comes from server/model metadata and fallback configuration; it must not be inferred from transcript size. Codex's generated local catalog can supply model context/reasoning support. OpenCode custom effort is not configured at this base; all exact backend reasoning behavior remains unknown without route-specific evidence.
+Models are discovered/configured per server. The context window comes from server/model metadata and fallback configuration; it must not be inferred from transcript size. Codex's generated local catalog can supply model context/reasoning support. With OpenCode an agent can pick a thinking level (off, low, medium, high, max); with Claude Code and Codex none is sent. What is sent, and what a refusing or ignoring server looks like, is in [the Model tab](../../agent-settings/agent-model-tab/SKILL.md#models-on-your-own-server-and-openrouter-with-opencode). Whether a server and model honor a level remains theirs to decide.
 
 The saved preset help records llama-server b11540 as a tested Codex Responses baseline, not proof every older/newer build is compatible. It warns that a vLLM model name containing `/` is unsuitable for its Claude route, and some vLLM reasoning models reject reasoning items Codex sends back. Treat these as recorded compatibility observations and inspect the actual error/model offer.
 
