@@ -7553,7 +7553,8 @@ svg.MuiSvgIcon-root {
 .inv-line.open > svg { color: var(--warn, #e5c07b); }
 .inv-line .mono-sm { overflow-wrap: anywhere; }
 .inv-line .oi-dot { align-self: flex-start; margin-top: .5em; }
-.filecard .fc-note.inv-late, .inv-late { color: var(--bad); }
+.filecard .fc-note.inv-late { color: var(--warn, #e5c07b); }
+.inv-line.bad { color: var(--bad); }
 .fdl {
   display: inline-flex; align-items: center; color: var(--dim);
   margin-left: auto; padding: 0 2px;

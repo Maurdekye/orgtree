@@ -129,7 +129,7 @@ export function InviteCard({ href, name, note, fallback }: { href: string; name:
           {view.more > 0 && <span className="fc-note">{view.more} more address{view.more > 1 ? 'es' : ''}</span>}
           {view.expiry && <span className={'fc-note' + (view.expiry.expired ? ' inv-late' : '')}>{view.expiry.expired ? '' : 'Expires '}{view.expiry.text}</span>}
           {view.status && <span className="inv-line"><span className={'oi-dot' + view.status.dot} /><span>{view.status.text}</span></span>}
-          {view.error && <span className="inv-line inv-late" role="status"><bdi>{view.error}</bdi></span>}
+          {view.error && <span className="inv-line bad" role="status"><bdi>{view.error}</bdi></span>}
         </> : <>
           <span className="fc-name">{name}</span>
           <span className="fc-note" role="status">{read.st === 'loading' ? 'Loading…' : "Couldn't load this invite. Click to try again"}</span>
