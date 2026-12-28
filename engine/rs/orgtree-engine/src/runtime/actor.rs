@@ -536,13 +536,12 @@ struct Turn {
     draft: String,
     draft_key: Option<String>,
     stream_message: String,
-    acp_complete: bool,
     acp_text: Option<String>,
-    /// Buffered live Antigravity ACP assistant text block:
+    /// The open text block of an ACP turn (Antigravity or OpenCode), live only:
     /// `(raw_message_id, row_key, body, char_count)`. Committed once per block
     /// boundary rather than on every streamed `agent_message_chunk`.
-    agy_acp_text: Option<(Option<String>, String, String, usize)>,
-    agy_acp_text_seq: u64,
+    acp_open_text: Option<(Option<String>, String, String, usize)>,
+    acp_text_seq: u64,
     /// Finished blocks whose transcript row is not saved yet, oldest first.
     acp_unsaved: Vec<AcpBlock>,
     acp_thought: Option<(Option<String>, String, String)>,
@@ -752,9 +751,9 @@ impl Turn {
     }
 
     #[nolog]
-    pub(super) fn agy_acp_text_should_flush(&self, raw_id: Option<&str>) -> bool {
+    pub(super) fn acp_text_ends(&self, raw_id: Option<&str>) -> bool {
         let raw = raw_id.filter(|s| !s.is_empty());
-        self.agy_acp_text
+        self.acp_open_text
             .as_ref()
             .is_some_and(|(prev_raw, _, _, _)| {
                 raw.is_some() && prev_raw.is_some() && raw != prev_raw.as_deref()
@@ -762,16 +761,16 @@ impl Turn {
     }
 
     #[nolog]
-    pub(super) fn agy_acp_text_body(&self) -> Option<&str> {
-        self.agy_acp_text.as_ref().map(|(_, _, body, _)| body.as_str())
+    pub(super) fn acp_text_body(&self) -> Option<&str> {
+        self.acp_open_text.as_ref().map(|(_, _, body, _)| body.as_str())
     }
 
-    /// Buffer one streamed Antigravity ACP `agent_message_chunk` into live draft
+    /// Buffer one streamed ACP `agent_message_chunk` into live draft
     /// state without writing to `ot.convo`. Callers flush first when
-    /// `agy_acp_text_should_flush` is true so `draft_clear: true` lands before a
+    /// `acp_text_ends` is true so `draft_clear: true` lands before a
     /// new block opens.
     #[nolog]
-    pub(super) fn observe_agy_acp_text(&mut self, update: &Value) -> Option<String> {
+    pub(super) fn observe_acp_text(&mut self, update: &Value) -> Option<String> {
         const MAX_CHARS: usize = 64_000;
         let text = update["content"]["text"].as_str().filter(|s| !s.is_empty())?;
         self.activity = true;
@@ -780,16 +779,17 @@ impl Turn {
             .as_str()
             .filter(|s| !s.is_empty())
             .map(str::to_string);
-        if self.agy_acp_text.is_none() {
-            self.agy_acp_text_seq = self.agy_acp_text_seq.saturating_add(1);
-            let row_key = format!("agy-acp-{}-text-{}", self.id, self.agy_acp_text_seq);
+        if self.acp_open_text.is_none() {
+            self.acp_text_seq = self.acp_text_seq.saturating_add(1);
+            let harness = if self.acp { "acp" } else { "agy-acp" };
+            let row_key = format!("{harness}-{}-text-{}", self.id, self.acp_text_seq);
             self.acp_text = None;
             self.draft.clear();
             self.draft_order = None;
-            self.draft_key = Some(super::incomplete_response::key("agy-acp", &row_key));
-            self.agy_acp_text = Some((raw_id.clone(), row_key, String::new(), 0));
+            self.draft_key = Some(super::incomplete_response::key(harness, &row_key));
+            self.acp_open_text = Some((raw_id.clone(), row_key, String::new(), 0));
         }
-        if let Some((prev_raw, _, body, chars)) = self.agy_acp_text.as_mut() {
+        if let Some((prev_raw, _, body, chars)) = self.acp_open_text.as_mut() {
             if prev_raw.is_none() && raw_id.is_some() {
                 *prev_raw = raw_id;
             }
@@ -817,9 +817,9 @@ impl Turn {
     /// Close the open thought and the open text block: from here on each is a row of its own,
     /// which a failed save cannot lose or join with the next block. False when nothing was open.
     #[nolog]
-    pub(super) fn close_agy_acp_blocks(&mut self) -> bool {
+    pub(super) fn close_acp_blocks(&mut self) -> bool {
         let thought = self.take_acp_thought();
-        let text = self.take_agy_acp_text();
+        let text = self.take_acp_text();
         let closed = thought.is_some() || text.is_some();
         if let Some((id, body)) = thought {
             self.queue_acp_thought(id, body);
@@ -863,8 +863,8 @@ impl Turn {
     }
 
     #[nolog]
-    pub(super) fn take_agy_acp_text(&mut self) -> Option<(String, String)> {
-        let (_, row_key, body, _) = self.agy_acp_text.take()?;
+    pub(super) fn take_acp_text(&mut self) -> Option<(String, String)> {
+        let (_, row_key, body, _) = self.acp_open_text.take()?;
         self.draft.clear();
         self.draft_order = None;
         self.draft_key = None;
@@ -899,10 +899,9 @@ impl Turn {
             draft: String::new(),
             draft_key: None,
             stream_message: String::new(),
-            acp_complete: false,
             acp_text: None,
-            agy_acp_text: None,
-            agy_acp_text_seq: 0,
+            acp_open_text: None,
+            acp_text_seq: 0,
             acp_unsaved: Vec::new(),
             acp_thought: None,
             thinking: String::new(),
@@ -980,7 +979,7 @@ impl Turn {
         self.agy_final_text_after_tools = false;
         self.agy_open_responses.clear();
         self.agy_text.clear();
-        self.agy_acp_text = None;
+        self.acp_open_text = None;
         self.draft.clear();
         self.draft_order = None;
         self.draft_key = None;
@@ -5070,28 +5069,6 @@ impl Actor {
         self.proc_effort=Some(ctx.effort.clone());self.provider=ctx.provider.clone();self.publish();Ok(())
     }
 
-    #[nolog]
-    async fn commit_acp_thought(&mut self, id: String, body: String) -> Result<()> {
-        let existing=self.turn.as_ref().and_then(|t|t.rows.get(&id).cloned());
-        let mut row=existing.as_ref().map(|(_,r)|r.clone()).unwrap_or_else(|| json!({"role":"assistant","text":"","tools":[],"ts":now_iso(),"assistant_id":id}));
-        row["thinking"]=json!(body);
-        let client=self.engine.db.get().await?;
-        let seq=if let Some((seq,_))=existing {self.convo.update(&client,seq,row.clone()).await?;seq}
-            else {self.convo.append(&client,row.clone()).await?};
-        drop(client);
-        if let Some(turn)=self.turn.as_mut() {turn.rows.insert(id.clone(),(seq,row));turn.codex_row=Some(id);}
-        self.stream("thought",json!({"thinking_clear":true}));
-        Ok(())
-    }
-
-    #[nolog]
-    async fn finish_acp_thinking(&mut self) -> Result<()> {
-        // `retain_incomplete` saves an Antigravity turn's open thought with its text
-        if self.turn.as_ref().is_some_and(|t|t.agy_acp) {return Ok(())}
-        let Some((id,body))=self.turn.as_mut().and_then(Turn::take_acp_thought) else {return Ok(())};
-        self.commit_acp_thought(id,body).await
-    }
-
     async fn on_acp(&mut self, event: Value) -> Result<()> {
         let Some(turn)=self.turn.as_mut() else {return Ok(())};
         if event["turn"].as_str()!=turn.codex_turn.as_deref() {return Ok(())}
@@ -5100,52 +5077,27 @@ impl Actor {
             let mut usage=super::acp::usage(result);
             for key in ["context_used","context_window"] { usage[key]=turn.usage[key].clone(); }
             turn.usage=usage;
-            turn.acp_complete=result["stopReason"]=="end_turn";
             let error=match result["stopReason"].as_str() {
                 Some("end_turn")=>None,
                 Some("cancelled") if turn.interrupted=>None,
                 Some(reason)=>Some(format!("OpenCode ACP turn stopped: {reason}")),
                 None=>Some("OpenCode ACP prompt returned no stop reason".into()),
             };
+            // text still open at any other end is unfinished: `retain_acp` saves it as partial
+            if result["stopReason"]=="end_turn" {self.finish_acp_blocks().await;}
             return self.end_turn(error,json!({"acp":true})).await;
         }
         if let Some(error)=event["error"].as_str() { return self.end_turn(Some(error.to_string()),json!({"acp":true})).await; }
         let update=&event["update"];
         match update["sessionUpdate"].as_str().unwrap_or("") {
-            "agent_thought_chunk" => {
-                let (flushed,frames)=turn.observe_acp_thought(update);
-                if let Some((id,body))=flushed {self.commit_acp_thought(id,body).await?;}
-                if !frames.is_empty() {
-                    self.set_activity("thinking",None);
-                    for (kind,extra) in frames {self.stream(kind,extra);}
-                }
-            },
-            "agent_message_chunk" => {
-                let Some(text)=update["content"]["text"].as_str() else {return Ok(())};
-                self.finish_acp_thinking().await?;
-                let Some(turn)=self.turn.as_mut() else {return Ok(())};
-                turn.activity=true;
-                let id=update["messageId"].as_str().map(str::to_string).unwrap_or_else(|| format!("acp-{}-text",turn.id));
-                turn.acp_text=Some(id.clone());
-                let existing=turn.rows.get(&id).cloned();
-                let mut row=existing.as_ref().map(|(_,r)|r.clone()).unwrap_or_else(|| json!({"role":"assistant","text":"","tools":[],"ts":now_iso(),"assistant_id":id}));
-                let current=row["text"].as_str().unwrap_or("");
-                row["text"]=json!(convo::clip(&format!("{current}{text}"),64000).0);
-                let client=self.engine.db.get().await?;
-                let seq=if let Some((seq,_))=existing {self.convo.update(&client,seq,row.clone()).await?;seq}
-                    else {self.convo.append(&client,row.clone()).await?};
-                drop(client);
-                if let Some(turn)=self.turn.as_mut() {turn.rows.insert(id.clone(),(seq,row));turn.codex_row=Some(id);}
-                self.text_landed().await;
-                self.set_activity("writing",None);
-                self.stream("delta",json!({"text":text}));
-            },
+            "agent_thought_chunk" => self.on_acp_thought(update).await,
+            "agent_message_chunk" => self.on_acp_text(update).await,
             "tool_call" | "tool_call_update" => {
                 let Some(id)=update["toolCallId"].as_str() else {return Ok(())};
-                self.finish_acp_thinking().await?;
+                // only a new tool ends the text before it: one still running can report in mid-sentence
+                if !turn.acp_items.contains_key(id) {self.finish_acp_blocks().await;}
                 let Some(turn)=self.turn.as_mut() else {return Ok(())};
                 turn.activity=true;
-                if update["sessionUpdate"]=="tool_call" {turn.acp_text=None;}
                 if turn.acp_items.len()>=512 && !turn.acp_items.contains_key(id) {return Err(anyhow!("ACP turn tool count exceeds limit"));}
                 let item=turn.acp_items.entry(id.into()).or_insert_with(|| json!({}));
                 if let Some(fields)=update.as_object() { for (k,v) in fields {item[k]=v.clone();} }
@@ -5185,7 +5137,7 @@ impl Actor {
                 // cost.amount=0 for custom providers is not a price receipt.
             },
             "plan" => {
-                self.finish_acp_thinking().await?;
+                self.finish_acp_blocks().await;
                 let plan:Vec<Value>=update["entries"].as_array().into_iter().flatten().map(|e|json!({"step":e["content"],"status":e["status"]})).collect();
                 self.on_codex_plan(&json!({"plan":plan})).await?;
             },
@@ -5520,6 +5472,8 @@ impl Actor {
         if session!=&proc.session_id {return Ok(empty())}
         match input {
             Request::Ack{session,id}=>{
+                // what the agent said before this mail goes above it
+                self.finish_acp_blocks().await;
                 let client=self.engine.db.get().await?;
                 let receipts=mail::acknowledge(&client,self.id,&session,&id).await?;
                 self.opencode_receipts(&receipts);
@@ -9817,21 +9771,13 @@ impl Actor {
     #[nolog]
     async fn retain_incomplete(&mut self) -> Result<()> {
         let Some(t)=self.turn.as_ref() else {return Ok(())};
-        if t.agy_acp {return self.retain_agy_acp().await;}
+        if t.agy_acp || t.acp {return self.retain_acp().await;}
         let key=t.draft_key.clone().unwrap_or_else(||super::incomplete_response::key("turn",&t.id.to_string()));
         let partial=t.incomplete_response(&now_iso());
-        let acp=if t.acp && !t.acp_complete {t.acp_text.as_ref().and_then(|id|t.rows.get(id)).filter(|(_,r)|r["text"].as_str().is_some_and(|s|!s.trim().is_empty())).cloned().into_iter().collect::<Vec<_>>()} else {Vec::new()};
-        let interrupted=t.interrupted||t.killed;
-        if partial.is_none() && acp.is_empty() {return Ok(())}
+        let Some(row)=partial else {return Ok(())};
         let client=self.engine.db.get().await?;
-        if let Some(row)=partial {
-            if self.convo.incomplete(&client,&key).await?.is_none() {
-                self.convo.append(&client,row).await.map_err(|_|anyhow!("unfinished response save failed"))?;
-            }
-        }
-        for (seq,mut row) in acp {
-            row["assistant_state"]=json!("partial");row["interrupted"]=json!(interrupted);
-            self.convo.update(&client,seq,row).await.map_err(|_|anyhow!("unfinished ACP response save failed"))?;
+        if self.convo.incomplete(&client,&key).await?.is_none() {
+            self.convo.append(&client,row).await.map_err(|_|anyhow!("unfinished response save failed"))?;
         }
         drop(client);
         if let Some(t)=self.turn.as_mut() {t.draft.clear();t.draft_order=None;}
@@ -9880,7 +9826,6 @@ impl Actor {
             self.publish();
         }
         self.finish_queued_interrupt();
-        if self.finish_acp_thinking().await.is_err() {tracing::warn!(agent=self.id,"unfinished ACP thought could not be saved at turn end");}
         if self.retain_incomplete().await.is_err() {tracing::warn!(agent=self.id,"unfinished response could not be saved at turn end");}
         let Some(turn) = self.take_turn() else { return Ok(()) };
         if let Err(e) = self.count_turn_rows(&turn).await {
@@ -12810,17 +12755,17 @@ mod acp_thinking_tests {
                 "messageId": "step-1",
                 "content": { "type": "text", "text": chunk }
             });
-            assert!(!t1.agy_acp_text_should_flush(upd["messageId"].as_str()));
-            assert_eq!(t1.observe_agy_acp_text(&upd).as_deref(), Some(chunk));
+            assert!(!t1.acp_text_ends(upd["messageId"].as_str()));
+            assert_eq!(t1.observe_acp_text(&upd).as_deref(), Some(chunk));
         }
         assert_eq!(t1.draft, "\n\nFirst answer.");
-        assert_eq!(t1.agy_acp_text_body(), Some("\n\nFirst answer."));
+        assert_eq!(t1.acp_text_body(), Some("\n\nFirst answer."));
         assert!(t1.rows.is_empty(), "streamed chunks must not write durable rows mid-block");
         assert!(t1.agy_final_text_after_tools);
 
         // Changing messageId signals a flush before the new block opens.
-        assert!(t1.agy_acp_text_should_flush(Some("step-2")));
-        let (id1, body1) = t1.take_agy_acp_text().expect("first block");
+        assert!(t1.acp_text_ends(Some("step-2")));
+        let (id1, body1) = t1.take_acp_text().expect("first block");
         assert_eq!(id1, "agy-acp-41-text-1");
         assert_eq!(body1, "\n\nFirst answer.");
         assert!(t1.draft.is_empty());
@@ -12833,8 +12778,8 @@ mod acp_thinking_tests {
             "messageId": "step-2",
             "content": { "type": "text", "text": "\n\nFirst answer." }
         });
-        assert_eq!(t1.observe_agy_acp_text(&upd2).as_deref(), Some("\n\nFirst answer."));
-        let (id2, body2) = t1.take_agy_acp_text().expect("second block");
+        assert_eq!(t1.observe_acp_text(&upd2).as_deref(), Some("\n\nFirst answer."));
+        let (id2, body2) = t1.take_acp_text().expect("second block");
         assert_eq!(id2, "agy-acp-41-text-2");
         assert_eq!(body2, "\n\nFirst answer.");
         assert_ne!(id1, id2);
@@ -12846,10 +12791,10 @@ mod acp_thinking_tests {
             "content": { "type": "text", "text": " \n\n\t " }
         });
         t1.agy_final_text_after_tools = false;
-        assert_eq!(t1.observe_agy_acp_text(&ws).as_deref(), Some(" \n\n\t "));
+        assert_eq!(t1.observe_acp_text(&ws).as_deref(), Some(" \n\n\t "));
         assert!(!t1.agy_final_text_after_tools);
         assert!(t1.incomplete_response("2026-12-28T18:00:00Z").is_none());
-        let (_, ws_body) = t1.take_agy_acp_text().expect("whitespace block");
+        let (_, ws_body) = t1.take_acp_text().expect("whitespace block");
         assert!(ws_body.trim().is_empty());
 
         // Interrupted partial text produces one partial row via incomplete_response.
@@ -12858,7 +12803,7 @@ mod acp_thinking_tests {
             "messageId": "step-4",
             "content": { "type": "text", "text": "Halfway answer" }
         });
-        t1.observe_agy_acp_text(&cut);
+        t1.observe_acp_text(&cut);
         t1.interrupted = true;
         let partial = t1.incomplete_response("2026-12-28T18:00:01Z").expect("partial row");
         assert_eq!(partial["text"], "Halfway answer");
@@ -12873,8 +12818,8 @@ mod acp_thinking_tests {
             "messageId": "step-1",
             "content": { "type": "text", "text": "\n\nFirst answer." }
         });
-        t2.observe_agy_acp_text(&upd_t2);
-        let (id_t2, body_t2) = t2.take_agy_acp_text().expect("turn 2 block");
+        t2.observe_acp_text(&upd_t2);
+        let (id_t2, body_t2) = t2.take_acp_text().expect("turn 2 block");
         assert_eq!(id_t2, "agy-acp-42-text-1");
         assert_eq!(body_t2, "\n\nFirst answer.");
         assert_ne!(id1, id_t2);
@@ -12883,20 +12828,20 @@ mod acp_thinking_tests {
     #[test]
     fn a_closed_block_stays_queued_until_saved_and_never_joins_the_next_one() {
         let say = |t: &mut Turn, id: &str, text: &str| {
-            t.observe_agy_acp_text(&json!({ "messageId": id, "content": { "type": "text", "text": text } }));
+            t.observe_acp_text(&json!({ "messageId": id, "content": { "type": "text", "text": text } }));
         };
         let mut t = Turn::new(44, false);
         t.agy_acp = true;
         say(&mut t, "step-1", "Before the mail.");
-        assert!(t.close_agy_acp_blocks());
-        assert!(!t.close_agy_acp_blocks(), "nothing is open any more");
+        assert!(t.close_acp_blocks());
+        assert!(!t.close_acp_blocks(), "nothing is open any more");
         // not saved yet; mail arrives, then the next block opens
         t.agy_on_input_delivered(Utc::now());
         t.codex_row = None;
         say(&mut t, "step-1", "After the mail.");
-        assert_eq!(t.agy_acp_text_body(), Some("After the mail."));
+        assert_eq!(t.acp_text_body(), Some("After the mail."));
         t.observe_acp_thought(&json!({ "messageId": "step-2", "content": { "text": "Hm." } }));
-        assert!(t.close_agy_acp_blocks());
+        assert!(t.close_acp_blocks());
         let texts: Vec<_> = t.acp_unsaved.iter().map(|b| b.row["text"].as_str().unwrap().to_string()).collect();
         assert_eq!(texts, ["Before the mail.", "", "After the mail."]);
         assert!(t.acp_unsaved.iter().all(|b| b.row.get("assistant_state").is_none()), "a finished block is not partial");
@@ -12914,10 +12859,15 @@ mod acp_thinking_tests {
         // a second thought under the same CLI id gets a row of its own
         t.queue_acp_thought("step-2".into(), "Again.".into());
         assert_ne!(t.acp_unsaved[0].id, "step-2");
+        // an OpenCode turn names its rows apart
+        let mut o = Turn::new(45, false);
+        o.acp = true;
+        o.observe_acp_text(&json!({ "content": { "type": "text", "text": "No message id." } }));
+        assert_eq!(o.take_acp_text().unwrap().0, "acp-45-text-1");
         // whitespace alone closes without a row
         t.acp_unsaved.clear();
         say(&mut t, "step-5", " \n ");
-        assert!(t.close_agy_acp_blocks());
+        assert!(t.close_acp_blocks());
         assert!(t.acp_unsaved.is_empty());
     }
 
@@ -12927,14 +12877,14 @@ mod acp_thinking_tests {
         t.agy_acp = true;
         let chunk = "🦀".repeat(20_000);
         for _ in 0..4 {
-            t.observe_agy_acp_text(&json!({
+            t.observe_acp_text(&json!({
                 "sessionUpdate": "agent_message_chunk",
                 "messageId": "step-big",
                 "content": { "type": "text", "text": chunk }
             }));
         }
         assert_eq!(t.draft.chars().count(), 64_000);
-        let (_, body) = t.take_agy_acp_text().expect("capped body");
+        let (_, body) = t.take_acp_text().expect("capped body");
         assert_eq!(body.chars().count(), 64_000);
     }
 }

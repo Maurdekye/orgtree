@@ -24,7 +24,7 @@ export async function setup() {
 }
 
 /** Track desktop `convo.ts` live-draft vs committed-row state over real WS frames. */
-function makeStreamTracker() {
+export function makeStreamTracker() {
   const byNode = new Map()
   const stateOf = node => {
     let s = byNode.get(node)
@@ -82,7 +82,7 @@ function makeStreamTracker() {
 }
 
 /** Loopback WS proxy injecting the rig desktop token (same pattern as hire-retire-cost.mjs). */
-async function openOrgWs(rig, agents, onFrame) {
+export async function openOrgWs(rig, agents, onFrame) {
   const proxy = http.createServer()
   const connections = new Set()
   proxy.on('upgrade', (req, socket, head) => {

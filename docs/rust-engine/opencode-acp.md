@@ -70,6 +70,13 @@ provider zero cost has no verified price provenance and is unknown. The provider
 key's own usage remains authoritative. Effort must use a negotiated supported
 option, not an invented variant.
 
+Answer text works as on Antigravity ACP (`on_acp_text` in `runtime/actor/agy_acp.rs`):
+`agent_message_chunk` is live only, and the block is saved as one row under an ID of its
+own when it ends: at a new thought, a new tool call, a plan, mail or the turn's end. An
+update of a tool that is already running does not end it. Text still open at any end but
+`end_turn` is saved as `partial`. A refused save keeps the block for the next try
+(`proofs/opencode-no-double-text.mjs`).
+
 ## Evidence and limits
 
 Real OpenCode 2.0.28 ACP probes used local Qwen 3.8 and OpenRouter gpt-4.1-mini:

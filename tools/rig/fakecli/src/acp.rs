@@ -178,6 +178,14 @@ pub fn run()->i32 {
                     if let Some(chunks) = fixture["stream"].as_array() {
                         for chunk in chunks.iter().take(512) {
                             if p.cancelled.load(Ordering::SeqCst) { break; }
+                            // a tool's start and end are two entries, so text can run in between
+                            if chunk["kind"] == "tool" {
+                                let done = chunk["done"] == true;
+                                p.update(&sid,json!({"sessionUpdate":if done {"tool_call_update"} else {"tool_call"},
+                                    "toolCallId":chunk["id"],"title":"synthetic tool","kind":"execute","status":if done {"completed"} else {"in_progress"}}));
+                                std::thread::sleep(Duration::from_millis(chunk["delayMs"].as_u64().unwrap_or(0).min(1000)));
+                                continue;
+                            }
                             let thought = chunk["kind"] == "thinking";
                             p.update(&sid,json!({"sessionUpdate":if thought {"agent_thought_chunk"} else {"agent_message_chunk"},
                                 "messageId":if thought {"thought"} else {"answer"},"content":{"type":"text","text":chunk["text"]}}));

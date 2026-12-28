@@ -20,6 +20,20 @@ export async function setup() {
   }
 }
 
+/** The next saves of an assistant text with SAVEFAIL<n> are refused n times, counted per agent. */
+export function refuseSaves(rig, ids) {
+  for (const id of ids) rig.exec(`CREATE SEQUENCE ot.rig_refused_${id}`)
+  rig.exec(`CREATE FUNCTION ot.rig_refuse() RETURNS trigger LANGUAGE plpgsql AS $f$
+    DECLARE n int := substring(NEW.body->>'text' from 'SAVEFAIL([0-9])')::int;
+    BEGIN
+      IF n IS NOT NULL AND NEW.body->>'role' = 'assistant' AND nextval('ot.rig_refused_' || NEW.agent_id) <= n THEN
+        RAISE EXCEPTION 'rig: this save is refused';
+      END IF;
+      RETURN NEW;
+    END $f$`)
+  rig.exec('CREATE TRIGGER rig_refuse BEFORE INSERT ON ot.convo FOR EACH ROW EXECUTE FUNCTION ot.rig_refuse()')
+}
+
 const answer = n => ({ turns: [{ name: 'end', match: 'GO', once: true, steps: [
   { text: `Final answer SAVEFAIL${n}.`, message_id: 'step-1', chunk: 8, delay_ms: 20 },
 ] }] })
@@ -55,16 +69,7 @@ export default async function (rig) {
   for (const name of AGENTS) await rig.op({ op: 'hire', name, parent: 'boss', tier: 'flash', title: `ACP refused save ${name}` })
   const ids = Object.fromEntries(AGENTS.map(a => [a, Number(rig.agentRow(a).id)]))
 
-  for (const id of Object.values(ids)) rig.exec(`CREATE SEQUENCE ot.rig_refused_${id}`)
-  rig.exec(`CREATE FUNCTION ot.rig_refuse() RETURNS trigger LANGUAGE plpgsql AS $f$
-    DECLARE n int := substring(NEW.body->>'text' from 'SAVEFAIL([0-9])')::int;
-    BEGIN
-      IF n IS NOT NULL AND NEW.body->>'role' = 'assistant' AND nextval('ot.rig_refused_' || NEW.agent_id) <= n THEN
-        RAISE EXCEPTION 'rig: this save is refused';
-      END IF;
-      RETURN NEW;
-    END $f$`)
-  rig.exec('CREATE TRIGGER rig_refuse BEFORE INSERT ON ot.convo FOR EACH ROW EXECUTE FUNCTION ot.rig_refuse()')
+  refuseSaves(rig, Object.values(ids))
 
   const rows = name => rig.sql(`SELECT seq, body FROM ot.convo WHERE agent_id = ${ids[name]} ORDER BY seq`)
   const said = (name, text) => rows(name).filter(r => r.body?.role === 'assistant' && (r.body?.text ?? '').includes(text))
