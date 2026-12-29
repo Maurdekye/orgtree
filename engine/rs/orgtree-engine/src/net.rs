@@ -224,6 +224,8 @@ pub struct Net {
     pub(crate) local_cancels: papaya::HashSet<(i64, String, String)>,
     /// running long polls: hub address → (its registered members, stop token)
     pollers: papaya::HashMap<String, (String, CancellationToken)>,
+    /// (org id, hub id) → the hub's id and short names as last known, also while it is down (`feeds::keep_hub_name`)
+    pub(crate) hub_names: papaya::HashMap<(i64, String), crate::domain::hub_names::HubName>,
     /// the participants of the last pass
     pub(crate) parts: ArcSwap<Vec<Part>>,
     /// Typing heartbeats for Hubchat (`typing`): memory only.
@@ -452,8 +454,10 @@ async fn participants(engine: &Engine) -> Result<Vec<Part>> {
     let locked = lockdown::locked_orgs(&**engine.db.get().await?).await?;
     let mut out = Vec::new();
     for r in rows {
-        if !crate::domain::orginbox::enabled(&r.get::<_,Value>(4)) { continue; }
         let org_id: i64 = r.get(0);
+        // also with a closed org mailbox: its stored feeds are still named (`hub_feeds::named_among`)
+        feeds::load_hub_names(engine, org_id, &r.get::<_, Value>(3));
+        if !crate::domain::orginbox::enabled(&r.get::<_,Value>(4)) { continue; }
         let slug: String = r.get(1);
         let name: String = r.get(2);
         let mut net: Value = r.get(3);
@@ -2417,6 +2421,13 @@ pub fn peer_language(engine: &Engine, slug: &str) -> Option<String> {
     language_in(lists.iter().map(|r| r.as_slice()), slug)
 }
 
+/// Test seam: the list of people of the synthetic hub at `addr`.
+#[cfg(test)]
+#[nolog]
+pub(crate) fn set_test_roster(engine: &Engine, addr: &str, people: &[&str]) {
+    engine.net.rosters.pin().insert(addr.to_string(), Arc::new(people.iter().map(|s| json!({ "slug": s })).collect()));
+}
+
 /// Is `peer` on a roster this org can reach? The cache answers first; a
 /// miss asks each of the org's hubs once.
 #[logged]
@@ -2663,7 +2674,11 @@ pub async fn block(engine: &Engine, client: &tokio_postgres::Client, org: &Value
             let polled = polled_address(live, &id, &addr).to_string();
             let roster: Vec<Value> = rosters
                 .get(&polled)
-                .map(|r| r.iter().filter(|x| x["slug"].as_str() != Some(own.as_str())).cloned().collect())
+                .map(|r| r.iter().filter(|x| x["slug"].as_str() != Some(own.as_str())).cloned().map(|mut x| {
+                    // another org on this computer: its mail comes from `@org:<slug>`, and the desktop looks up here which hubs it is on
+                    if let Some(p) = parts.iter().find(|p| x["slug"] == json!(p.net_slug)) { x["local_org"] = json!(p.slug); }
+                    x
+                }).collect())
                 .unwrap_or_default();
             let mine = Some(i) == first_enabled;
             let tmeta = engine.net.tokens.meta_for(engine, &polled, id == LOCAL_HUB_ID);
@@ -2700,9 +2715,11 @@ pub async fn block(engine: &Engine, client: &tokio_postgres::Client, org: &Value
                     v["max_feed_history"] = json!(cap);
                 }
             }
-            // the hub's own id from its /healthz (K18 mentions, K19 links), once read on this connection
-            if let Some(hub_id) = engine.net.presence.hub_id_read(org_id, &id) {
-                v["hub_id"] = json!(hub_id);
+            // the hub's own id and short names from its /healthz (K18 mentions, K19 links), as last known
+            if let Some(n) = feeds::hub_name(engine, org_id, &id) {
+                v["hub_id"] = json!(n.hub_id);
+                if let Some(s) = n.slug { v["hub_slug"] = json!(s); }
+                if !n.former.is_empty() { v["hub_former_slugs"] = json!(n.former); }
             }
             // whom the org blocks there and who blocks it there (Mail hub 2.6.0)
             if let Some((b, by)) = engine.net.blocks.pin().get(&(polled.clone(), own.clone())) {

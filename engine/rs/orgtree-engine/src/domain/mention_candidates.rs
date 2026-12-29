@@ -131,7 +131,7 @@ pub struct FeedToken<'a> {
 }
 
 /// The `@feed:` token that starts at byte `at` of `body` (which must be its `@`), by the shared fixture's grammar:
-/// an optional hub part of 8 to 32 lowercase hex digits and `/`, then a slug by the thread rule
+/// an optional hub part (`hub_names::HubPart`) and `/`, then a slug by the thread rule
 /// (`[a-z0-9]+(-[a-z0-9]+)*`, 1 to 64 characters), ending at a boundary: no letter, digit, `_`, `/` or `-` right
 /// after it, and no `@` unless another token starts there. Where it may start is the caller's rule (`scan`).
 #[nolog]
@@ -144,10 +144,12 @@ pub fn feed_token(body: &str, at: usize) -> Option<FeedToken<'_>> {
         e
     };
     let first = at + 6;
-    let first_end = run(first);
+    // a hub part may hold one `_`, between the hub's short name and digits of its id
+    let mut first_end = run(first);
+    if b.get(first_end) == Some(&b'_') { first_end = run(first_end + 1); }
     let (hub, slug_start) = if b.get(first_end) == Some(&b'/') {
         let hub = &body[first..first_end];
-        if !(8..=32).contains(&hub.len()) || !hub.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)) { return None; }
+        super::hub_names::HubPart::parse(hub)?;
         (Some(hub), first_end + 1)
     } else {
         (None, first)
@@ -397,7 +399,7 @@ mod tests {
     fn feed_token_follows_the_shared_fixture_parse_rows() {
         let fixture: serde_json::Value = serde_json::from_str(FEED_FIXTURE).unwrap();
         let rows = fixture["parse"].as_object().unwrap();
-        assert_eq!(rows.len(), 37, "the pinned fixture");
+        assert_eq!(rows.len(), 63, "the pinned fixture");
         for (text, want) in rows {
             let got = feed_token(text, 0).filter(|t| t.end == text.len())
                 .map(|t| match t.hub { Some(h) => json!({"kind": "feed", "hub": h, "id": t.slug}), None => json!({"kind": "feed", "id": t.slug}) });
@@ -412,7 +414,7 @@ mod tests {
     fn scan_finds_the_feed_mentions_of_the_shared_fixture_prose_rows() {
         let fixture: serde_json::Value = serde_json::from_str(FEED_FIXTURE).unwrap();
         let rows = fixture["prose"].as_object().unwrap();
-        assert_eq!(rows.len(), 30, "the pinned fixture");
+        assert_eq!(rows.len(), 38, "the pinned fixture");
         for (text, want) in rows {
             let mut want: Vec<String> = want.as_array().unwrap().iter().filter(|t| t[0] == "feed").map(|t| t[1].as_str().unwrap().to_string()).collect();
             want.sort();

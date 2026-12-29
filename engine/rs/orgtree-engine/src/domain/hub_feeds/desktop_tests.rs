@@ -71,7 +71,7 @@ async fn the_desktop_sees_each_used_feed_with_its_subscribers_and_sort_inputs() 
     c.execute("UPDATE ot.hub_feed_agent_subs SET references_only = true WHERE feed_id = $1 AND agent_id = $2 AND ended_at IS NULL", &[&build, &a2]).await.unwrap();
     c.execute("UPDATE ot.hub_feeds SET org_references_only = true WHERE id = $1", &[&quiet]).await.unwrap();
 
-    let rows = desktop_rows(&c, org, &[hub.to_string()]).await.unwrap();
+    let rows = desktop_rows(&c, org, &[HubName::id_only(hub)]).await.unwrap();
     let rows = rows.as_array().expect("an array");
     let slugs: Vec<&str> = rows.iter().map(|r| r["slug"].as_str().unwrap()).collect();
     assert_eq!(slugs, vec!["build", "quiet", "fresh"], "newest activity first");
@@ -104,8 +104,14 @@ async fn the_desktop_sees_each_used_feed_with_its_subscribers_and_sort_inputs() 
 
     // K18: the mention's hub part is sized against the org's connected hubs, not against the hubs of its feed rows
     let twin = "96f6f426-9999-4a5d-9e8f-0123456789ab";
-    let rows = desktop_rows(&c, org, &[hub.to_string(), twin.to_string()]).await.unwrap();
+    let rows = desktop_rows(&c, org, &[HubName::id_only(hub), HubName::id_only(twin)]).await.unwrap();
     assert_eq!(rows[0]["ref"], "@feed:96f6f4261c2b/build", "another connected hub shares the first 8 digits");
+    // a hub with a short name: that name, with digits only when another of the org's hubs has it too
+    let named = |id: &str, slug: &str| HubName { hub_id: id.into(), slug: Some(slug.into()), former: vec![] };
+    let rows = desktop_rows(&c, org, &[named(hub, "star-hub"), named(twin, "office")]).await.unwrap();
+    assert_eq!(rows[0]["ref"], "@feed:star-hub/build");
+    let rows = desktop_rows(&c, org, &[named(hub, "star-hub"), named(twin, "star-hub")]).await.unwrap();
+    assert_eq!(rows[0]["ref"], "@feed:star-hub_96f6f4261c/build");
     // the order comes from the stored, indexed last_at (lead review m384fcf8fc57f: no sort of every row by an
     // unindexed expression on each push)
     let last: Vec<String> = c

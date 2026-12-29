@@ -632,6 +632,28 @@ fn outside_party(language: Option<&str>) -> String {
     }
 }
 
+/// Where `mail_block` finds a mail's feed mention note among the relationships: no sender has such a name.
+#[nolog]
+fn note_key(uid: &str) -> String {
+    format!("feed-mention-note {uid}")
+}
+
+/// Adds to `rels` what `mail_block` says below outside mail with a feed mention that may name another hub
+/// (`domain::hub_names::note`). Mail without one costs nothing.
+#[logged]
+pub async fn add_feed_notes(engine: &Engine, mails: &[Mail], rels: &mut HashMap<String, String>) -> Result<()> {
+    let uids: Vec<String> = mails
+        .iter()
+        .filter(|m| (m.sender.starts_with("@net:") || m.sender.starts_with("@org:")) && m.body.contains("@feed:"))
+        .map(|m| m.uid.clone())
+        .collect();
+    if !uids.is_empty() {
+        let notes = crate::domain::hub_names::mail_notes(engine, &**engine.db.get().await?, &uids).await?;
+        rels.extend(notes.into_iter().map(|(uid, n)| (note_key(&uid), n)));
+    }
+    Ok(())
+}
+
 #[nolog]
 fn relationship(m: &Mail, rels: &HashMap<String, String>) -> String {
     match m.sender.as_str() {
@@ -834,6 +856,9 @@ pub fn mail_block(mail: &[&Mail], rels: &HashMap<String, String>, turn_start: bo
         }
         b.push('\n');
         b.push_str(text_of(m).trim_end());
+        if let Some(n) = rels.get(&note_key(&m.uid)) {
+            b.push_str(&format!("\n{n}"));
+        }
         for a in m.attachments.as_array().map(Vec::as_slice).unwrap_or(&[]) {
             let sound = super::attached_sound::line(a, &mut sounds);
             let path = a.get("path").and_then(Value::as_str).unwrap_or("");

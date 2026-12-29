@@ -262,6 +262,10 @@ pub fn mail_entry(m: &Value) -> Value {
             o.insert("thread_peer".into(), json!(peer));
         }
     }
+    // the hub row that carried outside mail: a feed mention with a hub's short name is read by it (`hub_names`)
+    if let Some(h) = m.get("net_hub").filter(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
+        o.insert("net_hub".into(), h.clone());
+    }
     // which computer the user's mail came through (`caller`); a row without one reads as before
     if let Some(via) = m.get("via").filter(|v| !v.is_null()) {
         o.insert("via".into(), via.clone());

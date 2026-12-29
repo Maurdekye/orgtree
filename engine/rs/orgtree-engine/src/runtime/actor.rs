@@ -6834,7 +6834,11 @@ impl Actor {
     /// How each sender stands to this agent, for the `[MAIL]` headers.
     async fn rels_of(&self, mails: &[Mail]) -> std::collections::HashMap<String, String> {
         let senders: Vec<String> = mails.iter().map(|m| m.sender.clone()).collect();
-        crate::runtime::envelope::relationships(&self.engine, self.id, &senders).await.unwrap_or_default()
+        let mut rels = crate::runtime::envelope::relationships(&self.engine, self.id, &senders).await.unwrap_or_default();
+        if let Err(e) = crate::runtime::envelope::add_feed_notes(&self.engine, mails, &mut rels).await {
+            tracing::warn!(agent = self.id, error = %format!("{e:#}"), "feed mentions in outside mail could not be checked");
+        }
+        rels
     }
 
     /// Give a failed turn's mail back (`requeue`) or settle it as delivered.

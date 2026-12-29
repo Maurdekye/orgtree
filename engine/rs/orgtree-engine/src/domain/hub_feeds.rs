@@ -14,6 +14,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use serde_json::json;
 
+use crate::domain::hub_names::{self, HubName, HubPart, MentionError, Writer};
 use crate::domain::orginbox;
 use crate::engine::Engine;
 
@@ -35,23 +36,17 @@ pub fn valid_slug(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.split('-').all(|g| !g.is_empty() && g.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()))
 }
 
-/// Whether `s` is a K18 hub part: 8 to 32 lowercase hex digits.
-#[nolog]
-fn valid_hub_part(s: &str) -> bool {
-    (8..=32).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
 /// A feed mention or `to` read as a whole string (K18, the shared `feed-mention-fixture.json` `parse`):
-/// `@feed:<hub part>/<slug>` with a hub part of 8 to 32 lowercase hex digits, or `@feed:<slug>`. Returns the hub
-/// part (None: the bare form) and the slug. Grammar only: nothing is looked up.
+/// `@feed:<hub part>/<slug>` (`hub_names::HubPart`: the hub's short name, that name with digits of its id, or the
+/// digits alone), or `@feed:<slug>`. Returns the hub part (None: the bare form) and the slug. Grammar only: nothing is looked up.
 #[nolog]
 pub fn parse_ref(s: &str) -> Result<(Option<String>, String)> {
     let Some(rest) = s.strip_prefix("@feed:") else {
         crate::refuse!(BadRequest, "a feed is named @feed:<hub>/<name> or @feed:<name>, not {}", crate::util::gist(s, 80));
     };
     let (hub, slug) = match rest.split_once('/') {
-        Some((hub, slug)) if valid_hub_part(hub) => (Some(hub.to_string()), slug),
-        Some(_) => crate::refuse!(BadRequest, "the hub part of a feed mention is 8 to 32 lowercase hex digits of the hub's id: {}", crate::util::gist(s, 80)),
+        Some((hub, slug)) if HubPart::parse(hub).is_some() => (Some(hub.to_string()), slug),
+        Some(_) => crate::refuse!(BadRequest, "the hub part of a feed mention is the hub's short name, as in @feed:star-hub/shop-app, or at least 8 digits of its id, as in @feed:96f6f426/shop-app: {}", crate::util::gist(s, 80)),
         None => (None, rest),
     };
     if !valid_slug(slug) {
@@ -66,68 +61,48 @@ pub fn hub_key(hub_id: &str) -> String {
     hub_id.chars().filter(|c| *c != '-').flat_map(char::to_lowercase).collect()
 }
 
-/// The hub part a writer puts in a mention of a feed on `hub` (K18): the first 8 hex digits of its id, 4 more at
-/// a time while another of the writer's hubs (`hubs`, the ids it is connected to) shares them, up to all 32.
-/// The same hub under two saved URLs is one hub.
+/// Which of the reader's hubs a mention names (K18, the fixture's `resolve`), as an index: `hub_names::resolve` for a
+/// written hub part. The bare form takes `via` (the hub that carried the message) when there is one, else the one hub
+/// where `has_slug` is true.
 #[nolog]
-pub fn hub_part(hubs: &[&str], hub: &str) -> String {
-    let me = hub_key(hub);
-    let others: Vec<String> = hubs.iter().map(|h| hub_key(h)).filter(|k| *k != me).collect();
-    let mut len = 8;
-    while len < me.len() && others.iter().any(|o| o.get(..len) == me.get(..len)) {
-        len += 4;
+pub fn resolve_mention(hubs: &[HubName], part: Option<&str>, writer: Writer<'_>, via: Option<usize>, has_slug: &dyn Fn(usize) -> bool) -> Result<usize, MentionError> {
+    if let Some(part) = part {
+        return HubPart::parse(part).map_or(Err(MentionError::NoHub), |p| hub_names::resolve(hubs, p, writer));
     }
-    me.get(..len.min(me.len())).unwrap_or(&me).to_string()
-}
-
-/// Why a mention names none of the reader's hubs (the fixture's `_reasons`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MentionError {
-    /// "not on a hub you're connected to"
-    NoHub,
-    /// "matches more than one of your hubs"
-    Ambiguous,
-    /// "no feed with that name on your hubs"
-    Missing,
-}
-
-impl MentionError {
-    #[nolog]
-    pub fn reason(self) -> &'static str {
-        match self {
-            MentionError::NoHub => "not on a hub you're connected to",
-            MentionError::Ambiguous => "matches more than one of your hubs",
-            MentionError::Missing => "no feed with that name on your hubs",
+    if let Some(v) = via {
+        return Ok(v);
+    }
+    let mut found: Vec<usize> = Vec::new();
+    for i in (0..hubs.len()).filter(|i| has_slug(*i)) {
+        if !found.iter().any(|&n| hub_key(&hubs[n].hub_id) == hub_key(&hubs[i].hub_id)) {
+            found.push(i);
         }
+    }
+    match found[..] {
+        [] => Err(MentionError::Missing),
+        [i] => Ok(i),
+        _ => Err(MentionError::Ambiguous),
     }
 }
 
-/// Which of the reader's hubs (`hubs`, their ids) a mention names (K18, the fixture's `resolve`). A hub part is
-/// matched as a prefix of the hyphen-free ids; never a guess. The bare form takes `via` (the hub that carried the
-/// message) when there is one, else the one hub where `has_slug` is true. Returns the matching id as given.
+/// Those of the stored feeds `all` that a mention's parts name, with no hub asked. The hubs' names are the last known
+/// ones, so it works while a hub is down or the org mailbox is closed. A short name that another of the org's hubs has
+/// too is refused with the exact mentions, never a guess.
 #[nolog]
-pub fn resolve_mention<'a>(hubs: &[&'a str], hub: Option<&str>, via: Option<&'a str>, has_slug: &dyn Fn(&str) -> bool) -> Result<&'a str, MentionError> {
-    // one hub under two saved URLs is one hub: count distinct ids, answer the first spelling
-    let distinct = |pick: &dyn Fn(&str) -> bool| -> Result<&'a str, usize> {
-        let mut found: Vec<(String, &'a str)> = Vec::new();
-        for h in hubs {
-            let k = hub_key(h);
-            if pick(h) && !found.iter().any(|(f, _)| *f == k) {
-                found.push((k, *h));
-            }
-        }
-        match found.as_slice() {
-            [(_, one)] => Ok(*one),
-            many => Err(many.len()),
-        }
+pub(crate) fn named_among(e: &Engine, org: i64, part: Option<&str>, slug: &str, all: Vec<FeedRef>) -> Result<Vec<FeedRef>> {
+    let mine: Vec<HubName> = crate::net::feeds::org_hubs(e, org);
+    let found: Vec<FeedRef> = match part.map(HubPart::parse) {
+        None => all.into_iter().filter(|f| f.slug == slug).collect(),
+        Some(None) => Vec::new(),
+        Some(Some(p)) => all.into_iter().filter(|f| f.slug == slug && crate::net::feeds::known_hub(e, org, &f.hub_id).fits(p)).collect(),
     };
-    match hub {
-        Some(part) => distinct(&|h| hub_key(h).starts_with(part)).map_err(|n| if n == 0 { MentionError::NoHub } else { MentionError::Ambiguous }),
-        None => match via {
-            Some(v) => Ok(v),
-            None => distinct(has_slug).map_err(|n| if n == 0 { MentionError::Missing } else { MentionError::Ambiguous }),
-        },
+    if let (Some(first), Some(part), Some(p @ HubPart::Name(_))) = (found.first(), part, part.and_then(HubPart::parse)) {
+        if mine.iter().any(|h| h.fits(p) && hub_key(&h.hub_id) != hub_key(&first.hub_id)) {
+            let each: std::collections::BTreeSet<String> = found.iter().map(|f| hub_names::mention(&mine, &f.hub_id, &f.slug)).collect();
+            crate::refuse!(BadRequest, "@feed:{part}/{slug} matches more than one of your hubs: write {}", each.into_iter().collect::<Vec<_>>().join(" or "));
+        }
     }
+    Ok(found)
 }
 
 /// The feed rights (design 6.3): the same as for outside mail, never a second copy of that logic (lead,
@@ -336,11 +311,7 @@ pub async fn reach(e: &Arc<Engine>, org: i64, agent_id: i64, raw: Option<&str>, 
         return Ok(None);
     }
     if let Some((hub, slug)) = raw.and_then(|r| parse_ref(r).ok()) {
-        let own: Vec<FeedRef> = super::hub_feed_threads::feeds_of(&**e.db.get().await?, org, agent_id)
-            .await?
-            .into_iter()
-            .filter(|f| f.slug == slug && hub.as_deref().map_or(true, |h| hub_key(&f.hub_id).starts_with(h)))
-            .collect();
+        let own = named_among(e, org, hub.as_deref(), &slug, super::hub_feed_threads::feeds_of(&**e.db.get().await?, org, agent_id).await?)?;
         match own.len() {
             0 => {}
             1 => {
@@ -446,11 +417,23 @@ pub enum Unread {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HubSupport {
     pub hub: String,
+    /// as last known, also while the hub is down
     pub hub_id: Option<String>,
+    /// its short name and earlier ones, as last known (`hub_names`)
+    pub short_name: Option<String>,
+    pub former: Vec<String>,
     /// None: the hub's features were not read yet
     pub feeds: Option<bool>,
     pub max_feed_history: Option<u32>,
     pub why: Option<String>,
+}
+
+impl HubSupport {
+    /// The hub as mentions name it; None when its id was never read.
+    #[nolog]
+    pub fn name(&self) -> Option<HubName> {
+        self.hub_id.clone().map(|hub_id| HubName { hub_id, slug: self.short_name.clone(), former: self.former.clone() })
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -689,9 +672,7 @@ pub struct ViewPage {
 /// The mention and `to` form of a feed (K18), with the hub part sized against the org's connected hubs.
 #[logged]
 pub async fn ref_text(e: &Arc<Engine>, org: i64, f: &FeedRef) -> String {
-    let hubs = crate::net::feeds::org_hub_ids(e, org);
-    let ids: Vec<&str> = hubs.iter().map(String::as_str).collect();
-    format!("@feed:{}/{}", hub_part(&ids, &f.hub_id), f.slug)
+    hub_names::mention(&crate::net::feeds::org_hubs(e, org), &f.hub_id, &f.slug)
 }
 
 /// What resolving a slug found on one hub (`locate` without a hub part).
@@ -711,12 +692,12 @@ pub(crate) fn choose(sup: &[HubSupport], label: &dyn Fn(&str) -> String, part: O
     if sup.is_empty() {
         crate::refuse!(Unprocessable, "no mail hub is connected for this organization (its org mailbox is closed, or no hub is enabled)");
     }
-    let all: Vec<&str> = sup.iter().filter_map(|s| s.hub_id.as_deref()).collect();
-    let refer = |h: &HubSupport| format!("@feed:{}/{slug}", hub_part(&all, h.hub_id.as_deref().unwrap_or_default()));
+    let all: Vec<HubName> = sup.iter().filter_map(HubSupport::name).collect();
+    let refer = |h: &HubSupport| hub_names::mention(&all, h.hub_id.as_deref().unwrap_or_default(), slug);
     let feed_of = |h: &HubSupport| FeedRef { hub: h.hub.clone(), hub_id: h.hub_id.clone().unwrap_or_default(), slug: slug.to_string() };
     let labels = |hs: &[&HubSupport]| hs.iter().map(|h| label(&h.hub)).collect::<Vec<_>>().join(", ");
     let picked = distinct(sup, &|h: &HubSupport| match part {
-        Some(p) => h.hub_id.as_deref().is_some_and(|id| hub_key(id).starts_with(p)),
+        Some(p) => HubPart::parse(p).is_some_and(|p| h.name().is_some_and(|n| n.fits(p))),
         None => usable(h),
     });
     if let Some(part) = part {
@@ -724,7 +705,7 @@ pub(crate) fn choose(sup: &[HubSupport], label: &dyn Fn(&str) -> String, part: O
             [] => crate::refuse!(NotFound, "@feed:{part}/{slug} is not on a hub you're connected to"),
             [h] if usable(h) => Ok(feed_of(h)),
             [h] => crate::refuse!(Unprocessable, "@feed:{part}/{slug} cannot be used: {}", unable(h, label)),
-            many => crate::refuse!(Unprocessable, "@feed:{part}/{slug} matches more than one of your hubs ({}); write more of the hub's id", labels(many)),
+            many => crate::refuse!(Unprocessable, "@feed:{part}/{slug} matches more than one of your hubs ({}): write {}", labels(many), many.iter().map(|h| refer(h)).collect::<Vec<_>>().join(" or ")),
         };
     }
     if picked.is_empty() {
@@ -1503,8 +1484,7 @@ pub struct SearchPage {
 #[logged]
 pub async fn search(e: &Arc<Engine>, org: i64, q: &str, cursor: Option<String>) -> Result<SearchPage> {
     let (rows, next, _) = list_page(e, org, Some(q).filter(|q| !q.is_empty()), false, None, cursor.as_deref()).await?;
-    let ids = crate::net::feeds::org_hub_ids(e, org);
-    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let hubs = crate::net::feeds::org_hubs(e, org);
     let c = e.db.get().await?;
     let mut items = Vec::with_capacity(rows.len());
     for (f, wf) in rows {
@@ -1513,7 +1493,7 @@ pub async fn search(e: &Arc<Engine>, org: i64, q: &str, cursor: Option<String>) 
             .await?
             .and_then(|r| r.get::<_, Option<serde_json::Value>>(0))
             .and_then(|v| serde_json::from_value::<PictureMeta>(v).ok());
-        let ref_text = format!("@feed:{}/{}", hub_part(&ids, &f.hub_id), f.slug);
+        let ref_text = hub_names::mention(&hubs, &f.hub_id, &f.slug);
         items.push(SearchItem { feed: f, ref_text, name: wf.name, picture });
     }
     Ok(SearchPage { items, next })
@@ -1539,7 +1519,8 @@ pub struct LookupItem {
     pub picture: Option<PictureMeta>,
 }
 
-/// The mentions' states for chips (at most 50, K18 forms and bare `@feed:<slug>`); in the asked order. Creates,
+/// The mentions' states for chips (at most 50, K18 forms and bare `@feed:<slug>`); in the asked order, each read as the
+/// org's own text: the desktop judges the writer of someone else's before it asks. Creates,
 /// subscribes and marks nothing.
 #[logged]
 pub async fn lookup(e: &Arc<Engine>, org: i64, refs: &[String]) -> Result<Vec<LookupItem>> {
@@ -1547,27 +1528,29 @@ pub async fn lookup(e: &Arc<Engine>, org: i64, refs: &[String]) -> Result<Vec<Lo
         crate::refuse!(BadRequest, "at most 50 mentions are looked up at once");
     }
     let sup = crate::net::feeds::supports(e, org).await;
-    let ids: Vec<String> = sup.iter().filter_map(|s| s.hub_id.clone()).collect();
     let mut out = Vec::with_capacity(refs.len());
     for r in refs {
-        out.push(look(e, org, &sup, &ids, r).await?);
+        out.push(look(e, org, &sup, r).await?);
     }
     Ok(out)
 }
 
 /// One mention's state for its chip. Creates, subscribes and marks nothing.
 #[logged]
-async fn look(e: &Arc<Engine>, org: i64, sup: &[HubSupport], ids: &[String], r: &str) -> Result<LookupItem> {
+async fn look(e: &Arc<Engine>, org: i64, sup: &[HubSupport], r: &str) -> Result<LookupItem> {
     let unavailable = |slug: &str, why: &str| LookupItem { ref_text: r.to_string(), outcome: Outcome::Unavailable(why.to_string()), feed: None, slug: slug.to_string(), name: None, picture: None };
     let (part, slug) = match parse_ref(r) {
         Ok(p) => p,
         Err(err) => return Ok(unavailable("", &err.to_string())),
     };
-    let id_refs: Vec<&str> = ids.iter().map(String::as_str).collect();
+    let names: Vec<HubName> = sup.iter().map(|s| s.name().unwrap_or_default()).collect();
     // the hub row the mention names
     let hub_row: Option<String> = match &part {
-        Some(p) => match resolve_mention(&id_refs, Some(p), None, &|_| false) {
-            Ok(id) => sup.iter().find(|s| s.hub_id.as_deref() == Some(id) && usable(s)).or_else(|| sup.iter().find(|s| s.hub_id.as_deref() == Some(id))).map(|s| s.hub.clone()),
+        Some(p) => match resolve_mention(&names, Some(p), Writer::Me, None, &|_| false) {
+            Ok(i) => {
+                let key = hub_key(&names[i].hub_id);
+                sup.iter().find(|s| usable(s) && s.hub_id.as_deref().map(hub_key).as_ref() == Some(&key)).or(sup.get(i)).map(|s| s.hub.clone())
+            }
             Err(m) => return Ok(unavailable(&slug, m.reason())),
         },
         None => {
@@ -1646,7 +1629,7 @@ async fn look(e: &Arc<Engine>, org: i64, sup: &[HubSupport], ids: &[String], r: 
 /// `desktop_rows` on a connection of its own (the user tools' `list` without `q`, K31).
 #[logged]
 pub async fn desktop_rows_of(e: &Arc<Engine>, org: i64) -> Result<serde_json::Value> {
-    let hubs = crate::net::feeds::org_hub_ids(e, org);
+    let hubs = crate::net::feeds::org_hubs(e, org);
     let c = e.db.get().await?;
     desktop_rows(&**c, org, &hubs).await
 }
@@ -2998,13 +2981,13 @@ pub(crate) async fn end_subs<C: tokio_postgres::GenericClient + Sync>(
 /// The org's feed rows for the pushed record (`org_inbox.feeds`, interface 5.1): every feed the org uses, newest
 /// activity first, at most 500.
 #[logged]
-pub async fn desktop_rows<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, hubs: &[String]) -> Result<serde_json::Value> {
+pub async fn desktop_rows<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, hubs: &[HubName]) -> Result<serde_json::Value> {
     desktop_rows_upto(c, org, hubs, 500).await
 }
 
 /// `desktop_rows` with another bound (the Feeds tab's own read: 2000).
 #[logged]
-pub async fn desktop_rows_upto<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, hubs: &[String], limit: i64) -> Result<serde_json::Value> {
+pub async fn desktop_rows_upto<C: tokio_postgres::GenericClient + Sync>(c: &C, org: i64, hubs: &[HubName], limit: i64) -> Result<serde_json::Value> {
     let rows = c
         .query(
             "SELECT f.hub, f.hub_id, f.slug, f.name, f.picture_meta, f.newest_at, f.inspected_at, f.first_used_at,
@@ -3024,8 +3007,7 @@ pub async fn desktop_rows_upto<C: tokio_postgres::GenericClient + Sync>(c: &C, o
             &[&org, &limit],
         )
         .await?;
-    // the mention's hub part is sized against the org's hubs (K18), given by the caller (`net::feeds::org_hub_ids`)
-    let ids: Vec<&str> = hubs.iter().map(String::as_str).collect();
+    // the mention's hub part is sized against the org's hubs (K18), given by the caller (`net::feeds::org_hubs`)
     let out: Vec<serde_json::Value> = rows
         .iter()
         .map(|r| {
@@ -3038,7 +3020,7 @@ pub async fn desktop_rows_upto<C: tokio_postgres::GenericClient + Sync>(c: &C, o
                 "hub": r.get::<_, String>(0),
                 "hub_id": hub_id,
                 "slug": slug,
-                "ref": match &hub_id { Some(h) => format!("@feed:{}/{slug}", hub_part(&ids, h)), None => format!("@feed:{slug}") },
+                "ref": match &hub_id { Some(h) => hub_names::mention(hubs, h, &slug), None => format!("@feed:{slug}") },
                 "name": r.get::<_, Option<String>>(3),
                 "picture": r.get::<_, Option<serde_json::Value>>(4),
                 "subscribed": list.len(),

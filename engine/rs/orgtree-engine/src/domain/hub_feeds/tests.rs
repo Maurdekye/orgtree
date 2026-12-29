@@ -12,10 +12,32 @@ fn fixture() -> Value {
     serde_json::from_str(include_str!("../../../testdata/feed-mention-fixture.json")).expect("the fixture is JSON")
 }
 
-/// The fixture names hubs by letter (`_hubs`); a name that is not a letter is an id as written.
+/// The fixture names hubs by letter (`_hubs`, with their short names in `_names`); a name that is not a letter is an
+/// id as written.
 #[nolog]
-fn hub_of(f: &Value, name: &str) -> String {
-    f["_hubs"][name].as_str().map(str::to_string).unwrap_or_else(|| name.to_string())
+fn hub_of(f: &Value, name: &str) -> HubName {
+    let n = &f["_names"][name];
+    HubName {
+        hub_id: f["_hubs"][name].as_str().unwrap_or(name).to_string(),
+        slug: n["slug"].as_str().map(str::to_string),
+        former: n["former"].as_array().into_iter().flatten().map(|s| s.as_str().unwrap().to_string()).collect(),
+    }
+}
+
+#[nolog]
+fn hubs_of(f: &Value, names: &Value) -> Vec<HubName> {
+    names.as_array().unwrap().iter().map(|h| hub_of(f, h.as_str().unwrap())).collect()
+}
+
+#[test]
+#[nolog]
+fn short_names_are_valid_as_the_fixture_says() {
+    let f = fixture();
+    let cases = f["hub_slug"].as_object().expect("hub_slug cases");
+    assert!(cases.len() >= 20, "only {} short names were read", cases.len());
+    for (name, ok) in cases {
+        assert_eq!(hub_names::valid_hub_slug(name), ok.as_bool().unwrap(), "{name:?}");
+    }
 }
 
 #[test]
@@ -34,7 +56,7 @@ fn slugs_follow_the_thread_rule() {
 fn whole_mentions_parse_as_the_fixture_says() {
     let f = fixture();
     let cases = f["parse"].as_object().expect("parse cases");
-    assert!(cases.len() >= 30, "only {} parse cases were read", cases.len());
+    assert!(cases.len() >= 60, "only {} parse cases were read", cases.len());
     for (text, want) in cases {
         let got = parse_ref(text).ok();
         match want {
@@ -53,19 +75,18 @@ fn whole_mentions_parse_as_the_fixture_says() {
 fn a_writer_names_the_hub_as_the_fixture_says() {
     let f = fixture();
     let cases = f["write"].as_array().expect("write cases");
-    assert!(cases.len() >= 10, "only {} write cases were read", cases.len());
+    assert!(cases.len() >= 24, "only {} write cases were read", cases.len());
     for case in cases {
-        let hubs: Vec<String> = case["hubs"].as_array().unwrap().iter().map(|h| hub_of(&f, h.as_str().unwrap())).collect();
-        let hubs: Vec<&str> = hubs.iter().map(String::as_str).collect();
+        let hubs = hubs_of(&f, &case["hubs"]);
         let hub = hub_of(&f, case["hub"].as_str().unwrap());
         let slug = case["slug"].as_str().unwrap();
-        let mention = format!("@feed:{}/{slug}", hub_part(&hubs, &hub));
+        let mention = hub_names::mention(&hubs, &hub.hub_id, slug);
         assert_eq!(mention, case["mention"].as_str().unwrap(), "{case}");
         // and it reads back to the same hub
         let (part, read_slug) = parse_ref(&mention).expect("a written mention parses");
         assert_eq!(read_slug, slug);
-        let back = resolve_mention(&hubs, part.as_deref(), None, &|_| false).expect("a written mention resolves");
-        assert_eq!(hub_key(back), hub_key(&hub), "{case}");
+        let back = resolve_mention(&hubs, part.as_deref(), Writer::Me, None, &|_| false).expect("a written mention resolves");
+        assert_eq!(hub_key(&hubs[back].hub_id), hub_key(&hub.hub_id), "{case}");
     }
 }
 
@@ -74,26 +95,30 @@ fn a_writer_names_the_hub_as_the_fixture_says() {
 fn a_reader_finds_the_hub_as_the_fixture_says() {
     let f = fixture();
     let cases = f["resolve"].as_array().expect("resolve cases");
-    assert!(cases.len() >= 12, "only {} resolve cases were read", cases.len());
+    assert!(cases.len() >= 40, "only {} resolve cases were read", cases.len());
     for case in cases {
-        let hubs: Vec<String> = case["hubs"].as_array().unwrap().iter().map(|h| hub_of(&f, h.as_str().unwrap())).collect();
-        let hubs: Vec<&str> = hubs.iter().map(String::as_str).collect();
-        let via = case["via"].as_str().map(|v| hub_of(&f, v));
-        let via = via.as_deref().map(|v| *hubs.iter().find(|h| **h == v).expect("via is one of the hubs"));
+        let hubs = hubs_of(&f, &case["hubs"]);
+        let names: Vec<&str> = case["hubs"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
+        let at = |name: &str| names.iter().position(|n| *n == name).expect("one of the hubs");
+        let via = case["via"].as_str().map(at);
+        let mut on: Vec<usize> = case["writer"].as_array().into_iter().flatten().map(|w| at(w.as_str().unwrap())).collect();
+        on.extend(via);
+        let writer = if case["writer"].is_null() { Writer::Me } else { Writer::Other(&on) };
         let feeds: BTreeMap<String, Vec<String>> = case["feeds"]
             .as_object()
-            .map(|m| m.iter().map(|(k, v)| (hub_of(&f, k), v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect())).collect())
+            .map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_array().unwrap().iter().map(|s| s.as_str().unwrap().to_string()).collect())).collect())
             .unwrap_or_default();
         let (part, slug) = parse_ref(case["mention"].as_str().unwrap()).expect("the mention parses");
-        let has = |hub: &str| feeds.get(hub).is_some_and(|s| s.contains(&slug));
-        let got = resolve_mention(&hubs, part.as_deref(), via, &has);
+        let has = |hub: usize| feeds.get(names[hub]).is_some_and(|s| s.contains(&slug));
+        let got = resolve_mention(&hubs, part.as_deref(), writer, via, &has);
         match (&case["result"]["hub"], &case["result"]["error"]) {
-            (Value::String(h), _) => assert_eq!(got.map(hub_key), Ok(hub_key(&hub_of(&f, h))), "{case}"),
+            (Value::String(h), _) => assert_eq!(got.map(|i| names[i]), Ok(h.as_str()), "{case}"),
             (_, Value::String(e)) => {
                 let want = match e.as_str() {
                     "no_hub" => MentionError::NoHub,
                     "ambiguous" => MentionError::Ambiguous,
                     "missing" => MentionError::Missing,
+                    "unproven" => MentionError::Unproven,
                     other => panic!("unknown error {other} in the fixture"),
                 };
                 assert_eq!(got, Err(want), "{case}");

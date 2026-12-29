@@ -1026,7 +1026,7 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
     let client = engine.db.get().await?;
     let me = me(&client, caller).await?;
     if let Some(name) = args.get("project").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
-        return super::project_inbox::read(&client, &me, name, action, args).await;
+        return super::project_inbox::read(engine, &client, &me, name, action, args).await;
     }
     if args.get("folder").is_some() || args.get("status").is_some() {
         crate::refuse!(BadRequest,"folder and status require project=<name>");
@@ -1260,6 +1260,7 @@ pub async fn inbox(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Resul
             item["will_redeliver_reason"]=json!("Explicit content read: removed from automatic delivery, including the end-of-turn DND batch.");
         }
     }
+    crate::domain::hub_names::add_mail_notes(engine, &**client, &mut items).await?;
     if action == "chunk" {
         if items.is_empty() { crate::refuse!(NotFound,"message not found in your mailbox"); }
         return inbox_read_done(&items[0], &items, me.id, false);

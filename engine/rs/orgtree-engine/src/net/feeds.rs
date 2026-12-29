@@ -9,7 +9,8 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
 use super::HTTP;
-use crate::domain::hub_feeds::HubSupport;
+use crate::domain::hub_feeds::{hub_key, HubSupport};
+use crate::domain::hub_names::HubName;
 use crate::engine::Engine;
 
 /// A decimal string (or a JSON number) as an unsigned count, sequence or revision.
@@ -685,15 +686,107 @@ pub(crate) fn mark_read_body(s: Sel<'_>, feed: &str, op: &str, ids: &[String], t
 
 // ------------------------------------------------------------ calls
 
-/// The own ids of the org's enabled hubs, as far as their `/healthz` was read: what a K18 mention's hub part is
-/// sized against. Read from memory alone.
+/// The org's hubs as feed mentions name them (K18), by hub row: its enabled hubs whose id is known, or, while it takes
+/// no part (its org mailbox is closed), every hub it was on. A hub that is down keeps its last known names: a mention
+/// must not change with a connection, nor pass over a second hub with the same name. Read from memory alone.
 #[nolog]
-pub(crate) fn org_hub_ids(engine: &Engine, org_id: i64) -> Vec<String> {
+pub(crate) fn org_hub_rows(engine: &Engine, org_id: i64) -> Vec<(String, HubName)> {
     let parts = engine.net.parts.load_full();
-    let Some(p) = parts.iter().find(|p| p.org_id == org_id) else {
-        return Vec::new();
+    match parts.iter().find(|p| p.org_id == org_id) {
+        Some(p) => p.hubs.iter().filter_map(|(id, _)| hub_name(engine, org_id, id).map(|n| (id.clone(), n))).collect(),
+        None => engine.net.hub_names.pin().iter().filter(|((o, _), _)| *o == org_id).map(|((_, id), n)| (id.clone(), n.clone())).collect(),
+    }
+}
+
+/// `org_hub_rows` without the rows.
+#[nolog]
+pub(crate) fn org_hubs(engine: &Engine, org_id: i64) -> Vec<HubName> {
+    org_hub_rows(engine, org_id).into_iter().map(|(_, n)| n).collect()
+}
+
+/// The org's hub row `hub` as mentions name it, as last known; None: its id was never read.
+#[nolog]
+pub(crate) fn hub_name(engine: &Engine, org_id: i64, hub: &str) -> Option<HubName> {
+    let kept = engine.net.hub_names.pin().get(&(org_id, hub.to_string())).cloned();
+    match engine.net.presence.hub_id_read(org_id, hub) {
+        Some(id) if kept.as_ref().is_none_or(|k| k.hub_id != id) => Some(HubName::id_only(&id)),
+        _ => kept,
+    }
+}
+
+/// The hub with this id as last known on any of the org's hub rows, else its id alone.
+#[nolog]
+pub(crate) fn known_hub(engine: &Engine, org_id: i64, hub_id: &str) -> HubName {
+    let key = hub_key(hub_id);
+    let names = engine.net.hub_names.pin();
+    let found = names.iter().find(|((o, _), n)| *o == org_id && hub_key(&n.hub_id) == key).map(|(_, n)| n.clone());
+    found.unwrap_or_else(|| HubName::id_only(hub_id))
+}
+
+/// Keep what a hub's `/healthz` says of its names (`net.hub_names`, and `ot.orgs.net -> 'hub_names'` for the time after
+/// a restart while the hub is down). True when it changed.
+#[logged]
+pub(crate) async fn keep_hub_name(engine: &Engine, org_id: i64, hub: &str, health: &Value) -> bool {
+    let key = (org_id, hub.to_string());
+    let before = engine.net.hub_names.pin().get(&key).cloned();
+    let Some(now) = HubName::of_health(health, before.as_ref()) else { return false };
+    if before.as_ref() == Some(&now) {
+        return false;
+    }
+    engine.net.hub_names.pin().insert(key, now.clone());
+    let saved = async {
+        engine.db.get().await?.execute(
+            "UPDATE ot.orgs SET net = jsonb_set(
+                CASE WHEN jsonb_typeof(net->'hub_names') = 'object' THEN net ELSE coalesce(net, '{}'::jsonb) || '{\"hub_names\":{}}' END,
+                ARRAY['hub_names', $2], $3, true)
+              WHERE id = $1",
+            &[&org_id, &hub, &now.to_json()],
+        ).await?;
+        anyhow::Ok(())
     };
-    p.hubs.iter().filter_map(|(id, _)| engine.net.presence.hub_id_read(org_id, id)).collect()
+    if let Err(e) = saved.await {
+        tracing::warn!(org = org_id, hub, error = %format!("{e:#}"), "a mail hub's short name could not be saved; it is read again at the next connection");
+    }
+    true
+}
+
+/// The names kept before a restart, for hub rows nothing was read of yet; a row the org no longer has is left out.
+#[nolog]
+pub(crate) fn load_hub_names(engine: &Engine, org_id: i64, net: &Value) {
+    let rows = |id: &str| net["hubs"].as_array().is_some_and(|a| a.iter().any(|h| h["id"] == id));
+    let names = engine.net.hub_names.pin();
+    for (id, v) in net["hub_names"].as_object().into_iter().flatten().filter(|(id, _)| rows(id)) {
+        let key = (org_id, id.clone());
+        if !names.contains_key(&key) {
+            if let Some(n) = HubName::of_health(v, None) {
+                names.insert(key, n);
+            }
+        }
+    }
+    let gone: Vec<(i64, String)> = names.iter().filter(|((o, id), _)| *o == org_id && !rows(id)).map(|(k, _)| k.clone()).collect();
+    for k in gone {
+        names.remove(&k);
+    }
+}
+
+/// The hubs, by `hub_key`, where the org knows an outside writer to be: a contact (`@net:<address>`, or the address
+/// alone as a post names it) by its hubs' lists of people, another org on this computer (`@org:<slug>`) by the hubs
+/// that org is on.
+#[nolog]
+pub(crate) fn writer_hubs(engine: &Engine, org_id: i64, from: &str) -> Vec<String> {
+    let parts = engine.net.parts.load_full();
+    if let Some(slug) = from.strip_prefix("@org:") {
+        let Some(p) = parts.iter().find(|p| p.slug == slug) else { return Vec::new() };
+        return org_hubs(engine, p.org_id).iter().map(|h| hub_key(&h.hub_id)).collect();
+    }
+    let peer = from.strip_prefix("@net:").unwrap_or(from);
+    let Some(p) = parts.iter().find(|p| p.org_id == org_id) else { return Vec::new() };
+    p.hubs
+        .iter()
+        .filter(|(id, addr)| super::payload::routes::reaches(engine, p, id, addr, peer))
+        .filter_map(|(id, _)| hub_name(engine, org_id, id))
+        .map(|h| hub_key(&h.hub_id))
+        .collect()
 }
 
 /// A hub's name in a refusal: the name it gave, else its address.
@@ -733,9 +826,12 @@ pub(crate) async fn supports(engine: &Engine, org_id: i64) -> Vec<HubSupport> {
         } else {
             None
         };
+        let name = hub_name(engine, org_id, hid);
         out.push(HubSupport {
             hub: hid.clone(),
-            hub_id: engine.net.presence.hub_id_read(org_id, hid),
+            hub_id: name.as_ref().map(|n| n.hub_id.clone()),
+            short_name: name.as_ref().and_then(|n| n.slug.clone()),
+            former: name.map(|n| n.former).unwrap_or_default(),
             feeds: f.as_ref().map(|f| f.feeds),
             max_feed_history: f.as_ref().and_then(|f| f.max_feed_history),
             why,

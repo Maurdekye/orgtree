@@ -302,6 +302,10 @@ pub fn entry(r: &Value) -> Value {
     if let Some(t) = r.get("hub_thread").filter(|v| v.is_string()) {
         o.insert("thread".into(), t.clone());
     }
+    // the hub row that carried it: a feed mention with a hub's short name is read by it (`hub_names`)
+    if let Some(h) = r.get("hub").filter(|v| v.as_str().is_some_and(|s| !s.is_empty())) {
+        o.insert("net_hub".into(), h.clone());
+    }
     // who got a copy: only a received row has one, and only when the engine recorded it
     if r["dir"] == "in" {
         if let Some(names) = r.get("delivered_to").filter(|v| v.as_array().is_some_and(|a| !a.is_empty())) {

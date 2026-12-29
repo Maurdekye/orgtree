@@ -654,7 +654,8 @@ pub async fn take_once(engine: &Arc<Engine>, org_id: i64, project: i64, owner: i
     let raw:Vec<Value>=rows.iter().map(|r|r.get(0)).collect();
     let mail:Vec<_>=raw.iter().map(crate::runtime::actor::mail_of).collect();
     let senders=mail.iter().map(|m|m.sender.clone()).collect::<Vec<_>>();
-    let rels=crate::runtime::envelope::relationships(engine,owner,&senders).await.unwrap_or_default();
+    let mut rels=crate::runtime::envelope::relationships(engine,owner,&senders).await.unwrap_or_default();
+    crate::runtime::envelope::add_feed_notes(engine,&mail,&mut rels).await?;
     let messages=mail.iter().zip(&raw).map(|(m,r)|json!({"id":m.uid,"message_id":m.uid,"from":m.sender,
         "kind":crate::domain::mail::shown_kind(&m.kind),"body":m.body,"at":iso(m.at),
         "content":crate::runtime::envelope::mail_block(&[m],&rels,false),

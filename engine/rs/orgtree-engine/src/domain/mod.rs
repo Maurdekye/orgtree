@@ -34,6 +34,7 @@ pub mod orginbox;
 pub mod hub_threads;
 pub mod hub_thread_events;
 pub mod hub_thread_ops;
+pub mod hub_names;
 pub mod hub_feeds;
 pub mod hub_feed_threads;
 pub mod hub_feed_intake;

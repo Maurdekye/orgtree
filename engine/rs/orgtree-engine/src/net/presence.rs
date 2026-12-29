@@ -585,6 +585,14 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
                 if let Some(health) = &health {
                     super::payload::live::observe(engine, org_id, hub_id, addr, health, token).await;
                 }
+                // its short name, for feed mentions: the feeds' rows and the hub rows carry it
+                let renamed = match &health {
+                    Some(health) => super::feeds::keep_hub_name(engine, org_id, hub_id, health).await,
+                    None => false,
+                };
+                if renamed {
+                    crate::changes::notify_id(engine, org_id, vec![crate::changes::Change::Net, crate::changes::Change::OrgInbox]);
+                }
                 // the feed's hub rows carry them (`net::block`): the desktop reads again when they are first known or have
                 // changed, and hears nothing of a refresh that says the same
                 if news {

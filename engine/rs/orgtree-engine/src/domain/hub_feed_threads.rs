@@ -64,13 +64,12 @@ pub async fn own<C: GenericClient + Sync>(e: &Engine, c: &C, org: i64, agent: i6
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let hubs = crate::net::feeds::org_hub_ids(e, org);
-    let ids: Vec<&str> = hubs.iter().map(String::as_str).collect();
+    let hubs = crate::net::feeds::org_hubs(e, org);
     Ok(rows
         .iter()
         .map(|r| {
             let choices = r.get::<_, Option<bool>>(2).map(|wake| Choices { wake, wake_on_reference: r.get(3), references_only: r.get(4) });
-            (address(&ids, &r.get::<_, String>(0), &r.get::<_, String>(1)), choices)
+            (address(&hubs, &r.get::<_, String>(0), &r.get::<_, String>(1)), choices)
         })
         .collect())
 }
@@ -97,11 +96,11 @@ pub fn own_line(own: &[(String, Option<Choices>)]) -> Option<String> {
 
 /// The feed's address; without a hub id (never read) the slug alone.
 #[nolog]
-fn address(hubs: &[&str], hub_id: &str, slug: &str) -> String {
+fn address(hubs: &[super::hub_names::HubName], hub_id: &str, slug: &str) -> String {
     if hub_id.is_empty() {
         format!("@feed:{slug}")
     } else {
-        format!("@feed:{}/{slug}", hub_feeds::hub_part(hubs, hub_id))
+        super::hub_names::mention(hubs, hub_id, slug)
     }
 }
 
@@ -122,15 +121,14 @@ pub async fn rows<C: GenericClient + Sync>(e: &Engine, c: &C, org: i64, agents: 
     if rows.is_empty() {
         return Ok(Vec::new());
     }
-    let hubs = crate::net::feeds::org_hub_ids(e, org);
-    let ids: Vec<&str> = hubs.iter().map(String::as_str).collect();
+    let hubs = crate::net::feeds::org_hubs(e, org);
     Ok(rows
         .iter()
         .map(|r| {
             let (hub, hub_id, slug): (String, Option<String>, String) = (r.get(0), r.get(1), r.get(2));
             let wake: Option<bool> = r.get(7);
             json!({
-                "feed": address(&ids, hub_id.as_deref().unwrap_or(""), &slug),
+                "feed": address(&hubs, hub_id.as_deref().unwrap_or(""), &slug),
                 "connected": crate::net::feeds::is_connected(e, org, &hub),
                 "hub": hub,
                 "hub_id": hub_id,
@@ -201,12 +199,6 @@ pub fn asked(a: &Args) -> bool {
     a.feed.as_deref().is_some_and(|f| !f.trim().is_empty())
 }
 
-/// Whether `raw` (its hub part and slug) names this feed.
-#[nolog]
-fn names(hub: Option<&str>, slug: &str, f_hub_id: &str, f_slug: &str) -> bool {
-    f_slug == slug && hub.map_or(true, |h| hub_feeds::hub_key(f_hub_id).starts_with(h))
-}
-
 /// `orgtree_thread` with a `feed`: create, close (revoke is the same), list.
 #[logged]
 pub async fn run(e: &Arc<Engine>, org: i64, actor: &Actor, a: &Args) -> Result<Value> {
@@ -227,7 +219,10 @@ pub async fn run(e: &Arc<Engine>, org: i64, actor: &Actor, a: &Args) -> Result<V
         "list" => {
             let (hub, slug) = hub_feeds::parse_ref(raw)?;
             let mut out = listed(e, org, actor).await?;
-            out.retain(|r| names(hub.as_deref(), &slug, r["hub_id"].as_str().unwrap_or(""), r["slug"].as_str().unwrap_or("")));
+            let word = |r: &Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+            let all = out.iter().map(|r| FeedRef { hub: word(r, "hub"), hub_id: word(r, "hub_id"), slug: word(r, "slug") }).collect();
+            let named = hub_feeds::named_among(e, org, hub.as_deref(), &slug, all)?;
+            out.retain(|r| named.iter().any(|f| r["hub"] == json!(f.hub) && r["slug"] == json!(f.slug)));
             Ok(json!({ "feed_threads": out }))
         }
         _ => refuse!(BadRequest, "with feed, action is create, close or list, not {action:?}"),
@@ -339,7 +334,7 @@ async fn close(e: &Arc<Engine>, org: i64, actor: &Actor, a: &Args, raw: &str) ->
         may_close(c, org, actor, &node).await?;
         feeds_of(c, org, node.id).await?
     };
-    let own: Vec<FeedRef> = own.into_iter().filter(|f| names(hub.as_deref(), &slug, &f.hub_id, &f.slug)).collect();
+    let own = hub_feeds::named_among(e, org, hub.as_deref(), &slug, own)?;
     // one feed can have two rows: its hub was removed from the org's hubs and added again, which makes a new hub row
     if own.iter().any(|f| hub_feeds::hub_key(&f.hub_id) != hub_feeds::hub_key(&own[0].hub_id)) {
         refuse!(BadRequest, "{} has a feed thread with more than one feed called {slug}: name the hub too, @feed:<hub>/{slug}", node.name);

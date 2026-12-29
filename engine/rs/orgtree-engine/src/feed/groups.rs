@@ -336,7 +336,7 @@ pub async fn group(engine: &Engine, client: &Client, org: &Value, name: &str) ->
             let threads = crate::domain::hub_thread_ops::feed_with(client, org_id, false, &crate::net::thread_view_context(engine, org_id)).await?;
             // hub feeds (Orgtree 4.14.0; design 6.4, interface 5.1): the feeds the org uses and who may subscribe; the
             // `feeds` array tells the desktop this engine knows feeds
-            let feeds = crate::domain::hub_feeds::desktop_rows(client, org_id, &crate::net::feeds::org_hub_ids(engine, org_id)).await?;
+            let feeds = crate::domain::hub_feeds::desktop_rows(client, org_id, &crate::net::feeds::org_hubs(engine, org_id)).await?;
             let may_subscribe = crate::domain::hub_feeds::may_subscribe_with(engine, client, org_id).await?;
             // feed threads (docs/rust-engine/feed-threads.md section 7); the array tells the desktop this engine knows them
             let feed_threads = crate::domain::hub_feed_threads::rows(engine, client, org_id, None).await?;
