@@ -41,6 +41,13 @@ const LINES: [string, KnownEvent, string][] = [
   ['settings only', ev('access.scope_changed', { by: '@user', changed: ['effort', 'fast_mode'],
     values: [{ key: 'effort', from: 'high', to: 'max' }, { key: 'fast_mode', from: 'off', to: 'on' }] }, USER),
     'Thinking effort: high → max · Fast mode: off → on'],
+  // the levels read as the level control names them, `none` as its Off (coordinator-opus 2026-12-29)
+  ['thinking turned off', ev('access.scope_changed', { by: '@user', changed: ['effort'],
+    values: [{ key: 'effort', from: 'high', to: 'none' }] }, USER), 'Thinking effort: high → off'],
+  ['thinking turned on again', ev('access.scope_changed', { by: '@user', changed: ['effort'],
+    values: [{ key: 'effort', from: 'none', to: 'xhigh' }] }, USER), 'Thinking effort: off → xhigh'],
+  ['the lowest level', ev('access.scope_changed', { by: '@user', changed: ['effort'],
+    values: [{ key: 'effort', from: null, to: 'minimal' }] }, USER), 'Thinking effort: default → minimal'],
   ['the other settings', ev('access.scope_changed', { by: 'boss', changed: ['model_version', 'account_fallback', 'harness', 'session', 'peer_mail', 'auto_cheap_compact'],
     values: [{ key: 'model_version', from: null, to: 'claude-opus-5-5' }, { key: 'account_fallback', from: 'off', to: 'on' },
       { key: 'harness', from: null, to: 'codex-cli' }, { key: 'session', from: null, to: 'session0' },
