@@ -16,6 +16,7 @@ import { mailRowThread } from '../canvas/hubthreads'
 import { MailThreadChip } from '../canvas/threadchip'
 import { RefMdBody } from '../canvas/refmd'
 import { MailReplyPreview } from '../canvas/mailreply'
+import { worldOfMail } from '../canvas/reflinks'
 import type { RefWorld, ResolvedRef } from '../canvas/reflinks'
 import { md } from '../canvas/shared'
 import { fileBase, fileUrl } from '../api'
@@ -156,7 +157,7 @@ export function SegmentList({ segments, profile, slug, nid, world, onOpen, actor
  *  identical except unavailable metadata), so the one thing a pending row
  *  adds joins the strip where metadata already lives instead of reserving a
  *  side column that made every pending card narrower than its settled twin. */
-export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
+export function MailMessage({ row, profile, slug, nid, world: orgWorld, onOpen, actor,
   replyAvailable, onLocateReply, meta, annotation, foldKey, own, envelope, reactions }: Omit<SegmentProps, 'segments' | 'tokens' | 'reactionsByMailId'> & { meta?: ReactNode; foldKey?: string | readonly string[]
   /** read-only emoji reactions on this mail (desk view, 4.10.0) */
   reactions?: readonly MailReaction[]
@@ -173,6 +174,8 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
     /** the hub thread outside mail lies in (the engine's mail row; absent: the main conversation), and for a passive
      *  copy, which is not from the contact, the thread's contact */
     thread?: unknown; thread_peer?: unknown;
+    /** the hub row that brought outside mail */
+    net_hub?: string | null;
   } }) {
   // Unenveloped mail shares the visual card without inventing a typed event
   // or an actor kind. Sender names remain the recorded envelope metadata.
@@ -186,6 +189,8 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
     : eventSurface(row, profile)
   const base = fileBase(slug, nid)
   const keys = foldKey ?? mailFoldKeys(row)
+  // a feed mention in it is read as its writer's text (reflinks `worldOfMail`)
+  const world = worldOfMail(orgWorld, row)
   const card = (value: unknown, preview: boolean, part?: "header" | "body") =>
     isReactionWake ? (part === 'header' ? <>
       <span className="event-family" aria-label="Reaction" title="Reaction">{'·'}</span>
@@ -213,7 +218,7 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
   const inThread = annotation ? null : mailRowThread(row)
   // a feed delivery draws as its card when its text parses completely; otherwise as its text (feeddigest.ts)
   const feedDigest = row.kind === 'feed' && decoded.kind !== 'known' ? parseFeedDigest(row.body) : null
-  const feedBody = feedDigest ? <ReceivedMailBody foldKey={keys}><FeedDigestBody d={feedDigest} world={world} onOpen={onOpen} actor={actor} base={base} /></ReceivedMailBody> : null
+  const feedBody = feedDigest ? <ReceivedMailBody foldKey={keys}><FeedDigestBody d={feedDigest} world={orgWorld} onOpen={onOpen} actor={actor} base={base} /></ReceivedMailBody> : null
   return <section
         {...surface} className={'turn-mail ' + surface.className + (isReactionWake ? ' turn-mail-reaction' : '') + (isNotice ? ' passive event-notice' : '') + (row.urgent ? ' urgent-mail' : '')} data-mail-id={annotation ? undefined : row.id ?? undefined}
         data-reply-mail={annotation ? undefined : row.id ?? undefined} data-reply-event={!annotation && row.id ? `mail:${row.id}` : undefined}
@@ -226,7 +231,7 @@ export function MailMessage({ row, profile, slug, nid, world, onOpen, actor,
         // not offer the view of the transcript being looked at either
         data-mail-place={!annotation && row.id && nid ? `transcript:${nid}` : undefined}>
         <header className="turn-mail-head event-head">{feedDigest ? null : card(row, false, "header")}{row.urgent && <span className="urgentkind" title={row.urgent_reason ? `urgent — ${row.urgent_reason}` : 'urgent'}>urgent</span>}<time>{fmtFull(row.at)}</time><MessageTokens own={own} envelope={envelope} />
-          {feedDigest && <><FeedDigestHead d={feedDigest} world={world} onOpen={onOpen} /><span className="event-row-kind">{row.kind}</span></>}
+          {feedDigest && <><FeedDigestHead d={feedDigest} world={orgWorld} onOpen={onOpen} /><span className="event-row-kind">{row.kind}</span></>}
           {!feedDigest && decoded.kind !== 'known' && !ordinaryLegacy && !isReactionWake && <>
             {/* label-subordinate-messages-and-link-their-sender: an untyped
                 row (most agent-to-agent mail — plain body, no schema'd `ev`)

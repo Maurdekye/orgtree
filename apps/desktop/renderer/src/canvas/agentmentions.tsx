@@ -19,7 +19,7 @@ import type { MentionRow } from '../api'
 import { NetMark, NetName, isCurrentOrgAddress, ensureNetPicture, netRosterEntries, hubAddressTitle, netChipClass, netChipLabel, netMention, orgNetAddress, splitScheme, useNetMentionState } from './netmentions'
 import { hubThreadsOf, subscribeHubThreads, threadAddress, threadBinders, threadKey, threadPeer, threadRef, touchHubThreads, validThreadName } from './hubthreads'
 import { ThreadPictureMark } from './threadpictures'
-import { hubFeedsOf, matchFeedHashQuery, subscribeHubFeeds, touchHubFeeds } from './feedrefs'
+import { feedHubWord, hubFeedsOf, matchFeedHashQuery, subscribeHubFeeds, touchHubFeeds } from './feedrefs'
 import { useFeedSearch } from './feedsearch'
 import { FeedHex, feedInitials } from './feedmarks'
 
@@ -113,10 +113,9 @@ function netCandidates(mentioned: ReadonlyMap<string, number>, mail: ReadonlyMap
  *  A feed's entry is named by its display name, else `#slug`; it is matched by that and by its mention. */
 function feedCandidates(org: string, found: readonly { hub: string; slug: string; ref: string; name?: string | null }[], hash = false): MentionCandidate[] {
   const known = hubFeedsOf(org)
-  const hubName = (id: string) => { const h = known?.hubs.find(x => x.id === id); return (h?.name || '').trim() || h?.address || id }
   const entry = (f: { hub: string; slug: string; ref: string; name?: string | null }, at: number): MentionCandidate => ({
     id: f.ref, kind: 'feed', tier: 'feed', at, title: (f.name ?? '').trim() || `#${f.slug}`,
-    feed: { slug: f.slug, hub: hubName(f.hub), initials: feedInitials(f.name, f.slug) },
+    feed: { slug: f.slug, hub: feedHubWord(known?.hubs, f), initials: feedInitials(f.name, f.slug) },
     ...(hash ? { rank: at ? HASH_OWN_FEED_RANK : HASH_FOUND_FEED_RANK } : {}),
   })
   const time = (s?: string | null) => (s ? Date.parse(s) || 0 : 0)

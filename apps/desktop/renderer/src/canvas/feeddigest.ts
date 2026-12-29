@@ -142,7 +142,7 @@ function parseDigest(feed: string, slug: string, name: string | null, rest: stri
   return { form: 'digest', feed, slug, name, total, posts, notShown }
 }
 
-const READ_POST_KEYS = new Set(['id', 'seq', 'from', 'at', 'by', 'reply_to', 'body', 'body_bytes', 'whole', 'files', 'reactions', 'read', 'reference', 'cut'])
+const READ_POST_KEYS = new Set(['id', 'seq', 'from', 'at', 'by', 'reply_to', 'body', 'body_bytes', 'whole', 'files', 'reactions', 'read', 'reference', 'cut', 'mention_note'])
 const str = (v: unknown): v is string => typeof v === 'string'
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
 
@@ -156,6 +156,8 @@ function readPost(v: unknown): FeedDigestPost | null {
   if (o.reply_to !== undefined && !str(o.reply_to)) return null
   if ((o.body_bytes === undefined) !== (o.whole === undefined) || (o.body_bytes !== undefined && !num(o.body_bytes)) || (o.whole !== undefined && !str(o.whole))) return null
   if (o.cut !== undefined && !str(o.cut)) return null
+  // the engine's sentence about a mention that may mean another hub: not drawn, the greyed mention says why itself
+  if (o.mention_note !== undefined && !str(o.mention_note)) return null
   let reasons: string[] = []
   if (o.reference !== undefined) {
     const r = str(o.reference) ? reasonsOf(o.reference) : null
