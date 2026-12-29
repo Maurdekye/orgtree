@@ -241,6 +241,10 @@ m6ac4fe1109a2).
   (`setAttentionLayout`), brings that window forward (`revealSurface`; the click may have been in the popped-out
   queue) and leaves the camera alone. Every agent link ends in `centerOn`, so mail, docket, presentation and prose
   links all follow. "Show on canvas" (`onCanvas`) is still the canvas.
+- **`src/slowmotion.ts`: no graphics card, no smooth endless animation** (GitHub #15). The window state carries
+  `softwareDrawing` (`main/software-drawing.ts`); while it is true, one timer per window holds every endless CSS
+  animation and moves them together every 125 ms, and `convo.ts` draws a stream's text at the same pace. A new
+  spinner needs no entry. A new `requestAnimationFrame` loop that runs without end does: ask `drawnBySoftware()`.
 - **`src/mainwindow.ts`** holds the one fact: `getWindowControlsState()` at mount, then the `window-state` events the
   main process sends at show, hide, minimize and restore. Unknown is "shown" (no bridge, a test, an older shell), so
   nothing changes there. `document.hidden` is not used: with running panels the main process switches background
