@@ -173,6 +173,10 @@ A desktop may let other computers open some of its organizations through a secon
 The registries kept in files (`client_tokens`, `live_feed/tokens`, `remote/store`, `remote_access/registry`) write a temporary file and move it over the old one with `client_tokens::replace`. On Windows a scanner or the indexer can hold the file for a moment and the move is refused, so `replace` asks again by itself: five more times, after 15, 30, 45, 60 and 75 ms, and then the save is given up. Each of these saves runs under its registry's lock, and `client_tokens::Registry::authenticate` takes that lock for every request with a client token. So nothing asks again around a call of `replace`. 4.5.12 did that in `Registry::persist` and 4.6.0 put the loop inside `replace`; merged, a save that stayed refused asked 36 times and held the lock for 1.6 s. `a_refused_save_gives_up_after_one_round_and_frees_the_lock` holds it to one round.
 [decided: coordinator 2026-11-13; verified: `client_tokens.rs`, `client_tokens/tests.rs`; 2026-11-13]
 
+## Backups (2026-12-29)
+
+- **`backup/` and the helper `engine/rs/orgtree-backup` save the data folder while it is in use.** Database files are always read in full, files are asked for their own size and date, and only the run's last snapshot makes a backup. Rules and why: [backups](../rust-engine/backups.md). [verified: `backup/*.rs`, `orgtree-backup/tests/helper.rs`; 2026-12-29]
+
 ## Moved from AGENTS.md (2026-11-25)
 
 These entries were moved verbatim from the root AGENTS.md to keep it under its size cap; AGENTS.md keeps a summary and a pointer here.
