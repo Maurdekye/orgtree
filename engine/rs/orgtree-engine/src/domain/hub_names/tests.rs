@@ -106,6 +106,83 @@ async fn a_short_name_outlives_its_connection() {
     assert_eq!(hub_feeds::ref_text(&next, w.org, &f).await, "@feed:c4d1e2f3/build");
 }
 
+/// The feed rows the desktop already has follow the org's hubs: a mention gets shorter when the other hub with the
+/// name goes and longer when one comes, with nobody asking for the rows again. A list that stays the same tells nobody,
+/// so the lookup such a reload may cause can't start the next one.
+#[tokio::test]
+#[ignore = "needs the isolated orginbox_queue_fixture database"]
+#[nolog]
+async fn a_mention_on_the_desktop_follows_the_orgs_hubs() {
+    /// The mention in the record the engine pushes, once it is `want` (or as it stays).
+    async fn shown(org: &crate::orgs::OrgHandle, want: &str) -> String {
+        fn find(v: &serde_json::Value) -> Option<String> {
+            match v {
+                serde_json::Value::Object(m) => match m.get("ref").and_then(serde_json::Value::as_str).filter(|r| r.starts_with("@feed:")) {
+                    Some(r) => Some(r.to_string()),
+                    None => m.values().find_map(find),
+                },
+                serde_json::Value::Array(a) => a.iter().find_map(find),
+                _ => None,
+            }
+        }
+        let mut now = String::new();
+        for _ in 0..60 {
+            now = find(&org.feed.snapshot().await.unwrap()["records"]).unwrap_or_default();
+            if now == want {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        now
+    }
+    const LONG: &str = "@feed:star-hub_c4d1e2/build";
+    const SHORT: &str = "@feed:star-hub/build";
+    let w = rights_tests::world(json!({})).await;
+    let (h1, h2) = (json!({ "id": "h1", "address": "test://star" }), json!({ "id": "h2", "address": "test://twin" }));
+    let names = json!({ "h1": hub(STAR, "star-hub").to_json(), "h2": hub(OFFICE, "star-hub").to_json() });
+    let net = |hubs: serde_json::Value| json!({ "hubs": hubs, "hub_names": names.clone() });
+    let save = |net: serde_json::Value| {
+        let (c, org) = (&w.c, w.org);
+        async move { c.execute("UPDATE ot.orgs SET net = $2 WHERE id = $1", &[&org, &net]).await.unwrap() }
+    };
+    let parts = |hubs: &[(&str, &str)]| vec![fake_hub::part(w.org, "feeds-r", hubs)];
+    let (both, one) = ([("h1", "test://star"), ("h2", "test://twin")], [("h1", "test://star")]);
+    w.c.execute("INSERT INTO ot.hub_feeds(org_id,hub,hub_id,slug,first_used_at) VALUES($1,'h1',$2,'build',now())", &[&w.org, &STAR]).await.unwrap();
+    save(net(json!([h1, h2]))).await;
+    let uuid: String = w.c.query_one("SELECT uuid::text FROM ot.orgs WHERE id = $1", &[&w.org]).await.unwrap().get(0);
+    crate::net::publish_parts(&w.e, parts(&both));
+    wire::supports_all(&w.e, w.org).await;
+    let org = crate::orgs::open(&w.e, w.org, uuid, "feeds-r".into(), "r".into());
+    assert_eq!(shown(&org, LONG).await, LONG);
+
+    // the control: the same change made without a word stays unseen
+    w.e.net.parts.store(Arc::new(parts(&one)));
+    w.e.net.hub_names.pin().remove(&(w.org, "h2".to_string()));
+    assert_eq!(shown(&org, SHORT).await, LONG, "nobody told the desktop");
+    w.e.net.parts.store(Arc::new(parts(&both)));
+    w.e.net.hub_names.pin().insert((w.org, "h2".into()), hub(OFFICE, "star-hub"));
+
+    // a removed hub: a lookup sees it first, then the pass
+    save(net(json!([h1]))).await;
+    wire::supports_all(&w.e, w.org).await;
+    assert_eq!(crate::net::publish_parts(&w.e, parts(&one)), [w.org]);
+    assert_eq!(shown(&org, SHORT).await, SHORT, "the other star-hub was removed");
+    // a hub that is turned off, so in no pass's list: its name alone tells
+    save(net(json!([h1, { "id": "h2", "address": "test://twin", "enabled": false }]))).await;
+    wire::supports_all(&w.e, w.org).await;
+    assert_eq!(shown(&org, LONG).await, LONG, "a second star-hub was added");
+    save(net(json!([h1]))).await;
+    wire::supports_all(&w.e, w.org).await;
+    assert_eq!(shown(&org, SHORT).await, SHORT, "and removed");
+    // nothing new: nobody is told
+    assert!(!wire::load_hub_names(&w.e, w.org, &net(json!([h1]))));
+    assert!(crate::net::publish_parts(&w.e, parts(&one)).is_empty());
+    // also with a hub that was never known, which every pass finds unknown again
+    let unknown = json!({ "hubs": [h1, { "id": "h3", "address": "test://new" }], "hub_names": names });
+    assert!(wire::load_hub_names(&w.e, w.org, &unknown));
+    assert!(!wire::load_hub_names(&w.e, w.org, &unknown));
+}
+
 /// Outside mail that names a hub its writer isn't on says so to the agent, in a delivery and in an inbox read.
 #[tokio::test]
 #[ignore = "needs the isolated orginbox_queue_fixture database"]
