@@ -3,6 +3,7 @@
 //!
 //! Windows' background mode (PROCESS_MODE_BACKGROUND_BEGIN) is not used: it
 //! also limits the process to 32 MB of memory, which stalls a large backup.
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering::Relaxed};
 use std::time::Duration;
 
@@ -29,23 +30,63 @@ pub fn begin() {
     });
 }
 
-/// Called after each block read: on a busy computer the pause is longer than the work.
+/// what a thread still owes, paid in pauses the system can keep: a pause after
+/// each small file would be a hundred times longer than the work (measured)
+const PAUSE: Duration = Duration::from_millis(60);
+thread_local!(static OWED: Cell<Duration> = const { Cell::new(Duration::ZERO) });
+
+/// Called after each block read: on a busy computer it rests longer than it works.
 pub fn breathe(spent: Duration) {
     if !ON.load(Relaxed) {
         return;
     }
-    let times = match BUSY.load(Relaxed) {
-        0..=69 => return,
-        70..=84 => 1,
-        _ => 4,
-    };
-    std::thread::sleep((spent * times).clamp(Duration::from_millis(5), Duration::from_millis(400)));
+    let pause = OWED.with(|o| {
+        let owed = o.get() + rest(spent, BUSY.load(Relaxed));
+        let pause = owed >= PAUSE;
+        o.set(if pause { Duration::ZERO } else { owed });
+        pause.then_some(owed)
+    });
+    if let Some(p) = pause {
+        std::thread::sleep(p.min(Duration::from_secs(1)));
+    }
+}
+
+fn rest(spent: Duration, busy: u8) -> Duration {
+    match busy {
+        0..=69 => Duration::ZERO,
+        70..=84 => spent,
+        _ => spent * 3,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_rests_only_while_the_computer_is_busy() {
+        let ms = Duration::from_millis;
+        assert_eq!([0, 69, 70, 84, 85, 100].map(|b| rest(ms(10), b)), [ms(0), ms(0), ms(10), ms(10), ms(30), ms(30)]);
+    }
+
+    #[test]
+    fn many_small_reads_make_few_pauses() {
+        ON.store(true, Relaxed);
+        BUSY.store(100, Relaxed);
+        let start = std::time::Instant::now();
+        for _ in 0..1000 {
+            breathe(Duration::from_micros(50)); // 50 ms of work
+        }
+        ON.store(false, Relaxed);
+        let took = start.elapsed();
+        assert!(took >= Duration::from_millis(100) && took < Duration::from_millis(1500), "{took:?}");
+    }
 }
 
 #[cfg(windows)]
 mod os {
     use windows_sys::Win32::Foundation::FILETIME;
-    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask, GetSystemTimes, SetPriorityClass, SetProcessAffinityMask, IDLE_PRIORITY_CLASS};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessAffinityMask, GetSystemTimes, SetPriorityClass, SetProcessAffinityMask, BELOW_NORMAL_PRIORITY_CLASS};
 
     #[link(name = "ntdll")]
     extern "system" {
@@ -57,7 +98,9 @@ mod os {
         // SAFETY: plain calls on this process's own pseudo handle
         unsafe {
             let me = GetCurrentProcess();
-            SetPriorityClass(me, IDLE_PRIORITY_CLASS);
+            // not the lowest: beside a build that keeps all processors busy that one got nothing done
+            // (measured: 9 s of processor time in 19 minutes). Programs in use have normal priority.
+            SetPriorityClass(me, BELOW_NORMAL_PRIORITY_CLASS);
             let very_low: u32 = 0;
             NtSetInformationProcess(me, PROCESS_IO_PRIORITY, (&raw const very_low).cast(), 4);
             let (mut mine, mut all) = (0usize, 0usize);
@@ -98,7 +141,7 @@ mod os {
     pub fn lower() {
         // SAFETY: plain calls on this process
         unsafe {
-            libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+            libc::setpriority(libc::PRIO_PROCESS, 0, 10);
             #[cfg(target_os = "linux")]
             {
                 // ioprio_set(IOPRIO_WHO_PROCESS, all threads started later inherit it, IOPRIO_CLASS_IDLE)
