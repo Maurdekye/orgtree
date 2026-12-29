@@ -374,6 +374,7 @@ impl RealFar {
         e.cfg.standalone = true;
         e.cfg.desktop_token = BOOTSTRAP.into();
         e.cfg.data_root_id = "real-far-root".into();
+        e.boot.id = "real-far-boot".into();
         e.clients = Some(Arc::new(crate::client_tokens::Registry::open(&root.0).unwrap()));
         let (app, inbox) = crate::appfeed::AppFeed::new();
         e.app = app;
@@ -459,6 +460,7 @@ impl Near {
         let e = Arc::get_mut(&mut engine).unwrap();
         e.cfg.desktop_token = DESKTOP_TOKEN.into();
         e.cfg.data_root_id = "near-root".into();
+        e.boot.id = "near-boot".into();
         let (app, inbox) = crate::appfeed::AppFeed::new();
         e.app = app;
         change(e);
