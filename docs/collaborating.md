@@ -214,7 +214,7 @@ What the file says counts, not its name: an invite that gives full access is ref
 
 1. The two computers need a way to reach each other. Choose it in App settings > **Remote access**, under **Where it listens**. There are three places, each with its own switch:
    - **Tailscale** (on at first). Install and sign in to Tailscale on both computers, in the same tailnet. What travels is encrypted.
-   - **This private network.** The same home network, or a VPN you trust. It is plain http, which is not encrypted: anyone on that network can read what travels, the token included.
+   - **This private network.** The same home network, or a VPN you trust. It is plain http, which is not encrypted: anyone on that network can read what travels, the token included. Open an invite with such an address only on that same network: elsewhere another computer can have the same address and pose as this one.
    - **This computer only.** For an SSH tunnel or a local https proxy, which carry the connection to this computer and encrypt it on the way. See [Without Tailscale](#without-tailscale) below.
 
    It never listens on a public address by itself.

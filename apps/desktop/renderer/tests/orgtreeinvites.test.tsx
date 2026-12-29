@@ -70,7 +70,7 @@ test('the words of the two kinds, and which files are these', () => {
   assert.equal(accessOf({}), 'full', 'an older engine\'s connection has all of it')
   assert.match(doneSentence({ remote: { id: 'r', name: 'PC1', access: 'full' }, happened: 'nothing', organizations: [] }), /already have full access/)
   const states: [Partial<InviteLook>, RegExp][] = [[{ standing: 'own', own_state: 'used' }, /^Used$/], [{ expired: true }, /^Run out/], [{}, /^Not connected$/],
-    [{ standing: 'connected', remote: { id: 'r', name: 'PC1', access: 'org', state: 'connected' } }, /^Connected to PC1$/],
+    [{ standing: 'connected', remote: { id: 'r', name: 'PC1', access: 'org', state: 'connected' } }, /^Says it's from PC1, which you're connected to$/],
     [{ access: 'full', standing: 'connected', remote: { id: 'r', name: 'PC1', access: 'org', state: 'connected' } }, /with org access/]]
   for (const [extra, wanted] of states) assert.match(inviteStatus(look(extra)).text, wanted)
 })
@@ -107,7 +107,8 @@ test('full access looks like a warning, on the card and in the window; an existi
   const shown = el.querySelector<HTMLButtonElement>('button.orgtree-invitecard.full')!
   assert.match(shown.textContent!, /Full accessAll its organizations, its app settings and provider sign-ins/)
   await click(shown)
-  assert.match(dialog()!.textContent!, /raises that connection to full access/)
+  assert.match(dialog()!.textContent!, /The file says it comes from PC1, which you're connected to\. If PC1 confirms that, this raises that connection from org access to full access\. If it doesn't, nothing is sent or changed\./)
+  assert.doesNotMatch(el.textContent! + dialog()!.textContent!, /already connected/, 'whose file it is, is not known before that computer confirmed it')
   assert.match(dialog()!.textContent!, /change its provider sign-ins/)
   await click(button(dialog()!, 'Upgrade to full access')!)
   assert.match(dialog()!.textContent!, /now has full access to PC1/)

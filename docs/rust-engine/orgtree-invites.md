@@ -42,7 +42,12 @@ computers from the moment somebody is invited to it.
   them. An older engine never reads the second file, so after going back a computer has less than before, never more. A
   second file that cannot be read gives nobody anything.
   A computer with full access only has no organization of its own. Its record names one that cannot exist (the nil UUID,
-  `NO_ORG` in `registry.rs`), because every engine refuses the whole first file for a record without an organization.
+  `NO_ORG` in `registry.rs`), because every engine refuses the whole first file for a record without an organization. While full access is off, such a
+  computer reads its own record, `/api/host` and `/api/desktop/alive` and nothing else (`member::without_org`). An older
+  engine has no such rule: there it opens no organization, but it reads the app-wide lists every computer that was let in
+  reads (`member::READ`), as long as some organization is shared.
+- **Going back and forward again:** an older engine's **Stop all remote access** doesn't know the second file. Who stops
+  remote access there and then updates again has full access on as before, and should check the switch.
 - **The switch `on`** goes on with the first full invite and off with **Stop all remote access**. While it is on the door
   listens, also when no organization is shared. Off: connections end, open full invites are taken back, the list stays.
 - **The door still refuses by default.** `FULL` lists the app-wide routes such a computer has. `NEVER` lists what it never
@@ -71,9 +76,12 @@ m99f91223be8e, m3da58a03d879, from GitHub #13]
 engine. They are the only requests that need none (`Scope::Stranger`). A request with an `Origin` is refused: a page never
 makes them.
 
-1. **hello** `{"id", "nonce"}`: the answer's `proof` is HMAC-SHA256 with the hash of the code as key, over the id and the
+1. **hello** `{"id", "nonce", "address"?, "clients"?}`: the answer's `proof` is HMAC-SHA256 with the hash of the code as key, over the id and the
    asker's random number. Only the maker of the invite and the holder of its file can compute it. It also carries
-   `state` (`open`, `used`, `revoked`, `expired`, `unshared`), `access` and the names of the organizations.
+   `state` (`open`, `used`, `revoked`, `expired`, `unshared`), `access` and the names of the organizations. `knows` has a
+   proof for each id in `clients` that this engine let in: HMAC-SHA256 with the hash of that client's token as key, over
+   the invite, the random number, the client and `address`. It is given only while the invite is open and only when
+   `address` is one the owner put in this invite.
 2. **redeem** `{"id", "code", "name"}`: sent only to an address whose proof was right. Private addresses exist in many
    networks, and a code must not go to whichever machine happens to have one. The invite is marked used in the write
    before the computer is made, and works again if making it fails.
@@ -92,11 +100,20 @@ record, and one that adds nothing is not used up. A `full` one makes a full clie
   one's state, a connection to the same install, the date. It asks nobody. The card in a chat and the window use only this.
 - `accept` runs when **Connect** was pressed, never before. It asks the addresses in the order https, Tailscale, private
   network, by the address rule of every connection (plain http only to this computer, a private network or Tailscale).
+- **A connection's own token goes only to its own address, or to an address that proved it knows the token**
+  (`Remotes::identify`). An install id and a process id are claims: they stand in every invite, and anybody can write them
+  into a file and answer with them. The proof is `knows`. It names the address, so a server in between that passes the
+  questions on to the real computer gets no proof for its own address. When the claim is not proved, the connection's own
+  address is asked for the invite; when that doesn't know it either, the file is refused (`invite_unproven`): no token and
+  no code was sent, the connection is as before. A computer that moved keeps its connection through the proof, and the
+  connection goes to the new address when nothing answers at the old one. The window says what the file claims, never that
+  you are already connected. [found in review, 2026-12-29]
 - An existing connection to that install is kept: same id, name, windows and aliases. A new token replaces the old one only
   after it proved itself; then the old one is revoked. If it cannot be saved it is revoked and the old one stays. An
   `org` invite never lowers full access.
 
-"The same install" is `installId` (`install_id.rs`) and the process that answers, never the data folder's path.
+"The same install" is `installId` (`install_id.rs`) or the process that answers, once it was proved as above; never the
+data folder's path.
 
 ## Making one
 

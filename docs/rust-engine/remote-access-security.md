@@ -155,6 +155,11 @@ Design: [orgtree-invites.md](orgtree-invites.md).
 - **Two requests need no token** (`/api/orgtree-invite/hello`, `/redeem`; `Scope::Stranger`). They are POSTs, refuse an
   `Origin`, take at most 4 KB, and count an invite that was never made, or a wrong code, like a wrong token. `hello` tells
   whoever knows an invite's id the names of its organizations and proves the maker; it never reveals the code.
+- **A connection's own token goes only to its own address, or to one that proved it knows the token** (`knows`; the
+  maker signs only for addresses its owner put in the invite). What is left is plain `http`: the proof names an address, and
+  on another network somebody else can hold that address. Whoever opens a genuine invite there, with a private `http`
+  address in it, may reach that computer; it can pass the questions on to the real one and get a valid proof, and with it
+  the code and the token. On networks that aren't yours, `https` or a Tailscale address is the safe one.
 - **The code is a bearer secret** for up to 7 days instead of 15 minutes, in a file that travels through chats and mail.
   What answers that: one use, one computer, taking it back, hashes only on disk, bodies out of the log, and the code goes
   only to the address that proved it made the invite. On plain http somebody listening on the network can still read it.

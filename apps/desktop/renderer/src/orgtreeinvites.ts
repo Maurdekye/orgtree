@@ -22,6 +22,7 @@ export interface InviteLook {
   expires_at: string
   expired: boolean
   note: string | null
+  /** connected: the file names an install this computer has a connection to. That is what the file says, not proof. */
   standing: 'own' | 'connected' | 'new'
   own_state: 'open' | 'used' | 'revoked' | 'expired' | null
   remote: { id: string; name: string; access: Access; state: string } | null

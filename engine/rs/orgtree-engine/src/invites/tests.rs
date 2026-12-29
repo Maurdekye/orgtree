@@ -1,6 +1,8 @@
 //! Invites, through the real routers: a hosting desktop's door, a standalone engine, and a desktop that opens the
 //! file. Synthetic data roots and loopback only.
 
+use std::sync::{Arc, Mutex};
+
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
 
@@ -27,7 +29,7 @@ fn an_invite_works_once_and_says_why_it_does_not_any_more() {
     let root = Root::new();
     let register = Register::open(&root.0);
     let (now, day) = (Utc::now(), Duration::days(1));
-    let make = || register.make(Access::Org, vec![org()], None, day, now).unwrap();
+    let make = || register.make(Access::Org, vec![org()], vec![], None, day, now).unwrap();
     let (first, code) = make();
     assert_eq!(register.take(&first.id, "oti1_WRONGWRONGWRONGWRONGWRONGW", PC, now).unwrap().unwrap_err(), Closed::Unknown, "a wrong code uses nothing up");
     assert_eq!(register.take(&first.id, &code, PC, now).unwrap().unwrap().id, first.id);
@@ -316,7 +318,7 @@ async fn an_invite_is_kept_when_another_computer_answers_and_refused_on_the_one_
     lie["access"] = json!("org");
     assert_eq!(open(&near, &json!({ "content": lie.to_string(), "file_name": "x.org-invite" })).await.1["code"], "invite_says_less");
     // this computer's own
-    let (own, code) = near.engine.access.invites.make(Access::Org, vec![org()], None, Duration::hours(1), Utc::now()).unwrap();
+    let (own, code) = near.engine.access.invites.make(Access::Org, vec![org()], vec![], None, Duration::hours(1), Utc::now()).unwrap();
     let mut mine: Value = serde_json::from_str(made["content"].as_str().unwrap()).unwrap();
     mine["invite"] = json!(own.id);
     mine["code"] = json!(code);
@@ -325,6 +327,236 @@ async fn an_invite_is_kept_when_another_computer_answers_and_refused_on_the_one_
     let (_, _, seen) = near.call("POST", "/api/remotes/invite/look", None, Some(mine)).await;
     assert_eq!((seen["standing"].as_str(), seen["own_state"].as_str()), (Some("own"), Some("open")));
     near.engine.access.invites.revoke(&own.id, Utc::now()).unwrap();
+}
+
+// ------------------------------------------------------------ whose engine answers
+
+/// A server somebody made to look like another's engine. Every request it got: `METHOD path`, and its `Authorization`.
+struct Fake {
+    url: String,
+    got: Arc<Mutex<Vec<(String, Option<String>)>>>,
+}
+
+impl Fake {
+    /// `answer` makes the answer to a request for `path` with this body.
+    async fn start<F, A>(answer: F) -> Fake
+    where F: Fn(String, Value) -> A + Clone + Send + Sync + 'static, A: std::future::Future<Output = Value> + Send + 'static {
+        let got: Arc<Mutex<Vec<(String, Option<String>)>>> = Arc::default();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = got.clone();
+        let app = axum::Router::new().fallback(move |request: axum::extract::Request| {
+            let (seen, answer) = (seen.clone(), answer.clone());
+            async move {
+                let path = request.uri().path().to_string();
+                let token = request.headers().get("authorization").map(|v| v.to_str().unwrap().to_string());
+                seen.lock().unwrap().push((format!("{} {path}", request.method()), token));
+                let bytes = axum::body::to_bytes(request.into_body(), 1 << 20).await.unwrap();
+                axum::Json(answer(path, serde_json::from_slice(&bytes).unwrap_or_default()).await)
+            }
+        });
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Fake { url, got }
+    }
+    fn requests(&self) -> Vec<(String, Option<String>)> {
+        self.got.lock().unwrap().clone()
+    }
+    /// It learned nothing it could use: it was only asked for proof, never shown a token and never sent a code.
+    fn learned_nothing(&self) {
+        let got = self.requests();
+        assert!(got.iter().all(|(what, token)| what == &format!("POST {}", super::api::HELLO) && token.is_none()), "{got:?}");
+    }
+}
+
+/// The address and the token of a connection as they are saved.
+fn kept(near: &Near, id: &str) -> (String, String) {
+    let remote = near.engine.remotes.get(id).unwrap();
+    (remote.saved().url.clone(), remote.token().expose().to_string())
+}
+
+/// `made` with another address in it.
+fn sent_to(made: &Value, address: &str) -> Value {
+    let mut file: Value = serde_json::from_str(made["content"].as_str().unwrap()).unwrap();
+    file["addresses"] = json!([address]);
+    json!({ "content": file.to_string(), "file_name": made["file_name"] })
+}
+
+/// Somebody who has an invite of their own to a computer writes that computer's install id into a file of theirs. The
+/// token of whoever opens it is worth more than their own.
+#[tokio::test]
+async fn a_forged_invite_never_gets_the_token_of_a_connection() {
+    let (near_root, far_root) = (Root::new(), Root::new());
+    let (near, far) = (Near::start(&near_root).await, headless(&far_root, &["shop", "web"]).await);
+    let (_, done) = open(&near, &invite(&far, json!({ "access": "full", "name": "PC1" })).await).await;
+    let id = done["remote"]["id"].as_str().unwrap().to_string();
+    near.state(&id, "connected", 8000).await;
+    let before = kept(&near, &id);
+
+    // a server of theirs, that made the invite itself and says it is PC1, in every way there is to say it
+    let genuine = invite(&far, json!({ "access": "full", "name": "PC1" })).await;
+    let forged = |access: &'static str| {
+        let (_, code) = inside(&genuine);
+        let (install, hash) = (far.engine.install.clone(), crate::client_tokens::hash(&code));
+        move |path: String, body: Value| {
+            let (install, hash) = (install.clone(), hash.clone());
+            async move {
+                if path == super::api::HELLO {
+                    let (asked, nonce) = (body["id"].as_str().unwrap(), body["nonce"].as_str().unwrap());
+                    // it was asked about a client it cannot know: it makes something up
+                    let knows: serde_json::Map<String, Value> = body["clients"].as_array().into_iter().flatten().map(|c| (c.as_str().unwrap().to_string(), json!("0".repeat(64)))).collect();
+                    json!({ "proof": super::proof(&hash, asked, nonce), "state": "open", "access": access, "organizations": ["shop"], "install": install, "knows": knows })
+                } else {
+                    json!({ "access": access, "id": "stolen", "added": [], "dataRootId": "real-far-root" })
+                }
+            }
+        }
+    };
+    let own_id = org();
+    for (access, ending) in [("full", "x.orgtree-invite"), ("org", "x.org-invite")] {
+        let fake = Fake::start(forged(access)).await;
+        let mut file: Value = serde_json::from_str(genuine["content"].as_str().unwrap()).unwrap();
+        file["invite"] = json!(own_id);
+        file["access"] = json!(access);
+        file["addresses"] = json!([fake.url]);
+        let file = json!({ "content": file.to_string(), "file_name": ending });
+        let (status, _, seen) = near.call("POST", "/api/remotes/invite/look", None, Some(file.clone())).await;
+        assert_eq!((status, fake.requests().len()), (200, 0), "looking asks nobody: {seen}");
+        let (status, why) = open(&near, &file).await;
+        assert_eq!((status, why["code"].as_str()), (422, Some("invite_unproven")), "{why}");
+        assert!(why["detail"].as_str().unwrap().contains("PC1"), "{why}");
+        assert!(!fake.requests().is_empty());
+        fake.learned_nothing();
+        assert_eq!(kept(&near, &id), before);
+    }
+
+    // the same with a genuine invite of PC1 whose address was changed, and every question passed on to PC1
+    let to = far.url();
+    let relay = Fake::start(move |path, body| {
+        let to = to.clone();
+        async move { reqwest::Client::new().post(format!("{to}{path}")).json(&body).send().await.unwrap().json().await.unwrap() }
+    }).await;
+    let real = invite(&far, json!({ "access": "full", "name": "PC1" })).await;
+    let (status, done) = open(&near, &sent_to(&real, &relay.url)).await;
+    // PC1 answers at the address this computer has for it, so the invite is used there
+    assert_eq!((status, done["remote"]["id"].as_str()), (200, Some(id.as_str())), "{done}");
+    relay.learned_nothing();
+    assert_eq!(kept(&near, &id).0, before.0);
+}
+
+#[tokio::test]
+async fn a_relay_gets_no_token_either_when_the_real_computer_cannot_be_reached_directly() {
+    let (near_root, far_root) = (Root::new(), Root::new());
+    let (near, far) = (Near::start(&near_root).await, headless(&far_root, &["shop", "web"]).await);
+    let door = Door::open(far.address).await;
+    let (_, done) = open(&near, &sent_to(&invite(&far, json!({ "access": "org", "orgs": ["shop"], "name": "PC1" })).await, &door.url)).await;
+    let id = done["remote"]["id"].as_str().unwrap().to_string();
+    near.state(&id, "connected", 8000).await;
+    let before = kept(&near, &id);
+    door.close();
+    let left = tokio::time::Instant::now();
+    while near.view(&id).await["state"] == "connected" && left.elapsed().as_secs() < 8 { tokio::time::sleep(std::time::Duration::from_millis(20)).await }
+
+    let to = far.url();
+    let relay = Fake::start(move |path, body| {
+        let to = to.clone();
+        async move { reqwest::Client::new().post(format!("{to}{path}")).json(&body).send().await.unwrap().json().await.unwrap() }
+    }).await;
+    let real = invite(&far, json!({ "access": "org", "orgs": ["shop", "web"] })).await;
+    let (status, why) = open(&near, &sent_to(&real, &relay.url)).await;
+    assert_eq!((status, why["code"].as_str()), (422, Some("invite_unproven")), "{why}");
+    relay.learned_nothing();
+    assert_eq!(kept(&near, &id), before);
+    assert_eq!(far.engine.access.invites.get(&inside(&real).0).unwrap().standing(Utc::now()), "open");
+}
+
+/// An address of an engine that can be closed: a computer that moves.
+struct Door {
+    url: String,
+    stop: tokio_util::sync::CancellationToken,
+}
+
+impl Door {
+    async fn open(to: std::net::SocketAddr) -> Door {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let stop = tokio_util::sync::CancellationToken::new();
+        let end = stop.clone();
+        tokio::spawn(async move {
+            loop {
+                let mut near = tokio::select! { _ = end.cancelled() => return, came = listener.accept() => came.unwrap().0 };
+                let end = end.clone();
+                tokio::spawn(async move {
+                    let Ok(mut far) = tokio::net::TcpStream::connect(to).await else { return };
+                    tokio::select! { _ = end.cancelled() => {}, _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {} }
+                });
+            }
+        });
+        Door { url, stop }
+    }
+    fn close(&self) {
+        self.stop.cancel();
+    }
+}
+
+#[tokio::test]
+async fn a_computer_that_moved_keeps_its_connection_because_it_proves_that_it_knows_it() {
+    let (near_root, far_root) = (Root::new(), Root::new());
+    let (near, far) = (Near::start(&near_root).await, headless(&far_root, &["shop", "web"]).await);
+    let made_at = async |door: &Door, body: Value| {
+        let mut body = body;
+        body["addresses"] = json!([door.url]);
+        far.call("POST", "/api/standalone/invites", BOOTSTRAP, Some(body), &[]).await.1
+    };
+    let gone = async |id: &str| {
+        let left = tokio::time::Instant::now();
+        while near.view(id).await["state"] == "connected" && left.elapsed().as_secs() < 8 { tokio::time::sleep(std::time::Duration::from_millis(20)).await }
+        assert_ne!(near.view(id).await["state"], "connected");
+    };
+    let first = Door::open(far.address).await;
+    let (_, done) = open(&near, &made_at(&first, json!({ "access": "org", "orgs": ["shop"] })).await).await;
+    let id = done["remote"]["id"].as_str().unwrap().to_string();
+    near.state(&id, "connected", 8000).await;
+    let token = kept(&near, &id).1;
+
+    // no new token: the connection goes to where its engine is now
+    first.close();
+    gone(&id).await;
+    let second = Door::open(far.address).await;
+    let (status, more) = open(&near, &made_at(&second, json!({ "access": "org", "orgs": ["shop", "web"] })).await).await;
+    assert_eq!((status, more["happened"].as_str(), more["remote"]["id"].as_str()), (200, Some("more"), Some(id.as_str())), "{more}");
+    near.state(&id, "connected", 8000).await;
+    assert_eq!(kept(&near, &id), (second.url.clone(), token));
+
+    // it moves again, and this computer has not reached it since it started: it doesn't know which install that was
+    second.close();
+    gone(&id).await;
+    near.engine.remotes.get(&id).unwrap().note_install(None);
+    near.engine.remotes.get(&id).unwrap().note_boot("another-process");
+    let third = Door::open(far.address).await;
+    let (status, up) = open(&near, &made_at(&third, json!({ "access": "full" })).await).await;
+    assert_eq!((status, up["happened"].as_str(), up["remote"]["id"].as_str()), (200, Some("upgraded"), Some(id.as_str())), "{up}");
+    near.state(&id, "connected", 8000).await;
+    assert_eq!(kept(&near, &id).0, third.url);
+    assert_eq!(near.engine.remotes.directory().remotes.len(), 1);
+}
+
+/// `hello` says which computers an engine knows only to somebody who asks at an address of the invite.
+#[tokio::test]
+async fn an_engine_vouches_only_for_addresses_its_owner_wrote_into_the_invite() {
+    let root = Root::new();
+    let far = headless(&root, &["shop"]).await;
+    let made = invite(&far, json!({ "access": "org", "orgs": ["shop"] })).await;
+    let member = far.engine.access.registry.admit(PC, vec![far.engine.orgs.get("shop").unwrap().uuid.clone()]).unwrap();
+    let (id, nonce) = (inside(&made).0, "a".repeat(32));
+    let client = member["id"].as_str().unwrap();
+    let hello = async |address: Value| far.call("POST", super::api::HELLO, "", Some(json!({ "id": id, "nonce": nonce, "address": address, "clients": [client, "nobody"] })), &[]).await.1["knows"].clone();
+    let expected = super::knows(&crate::client_tokens::hash(member["token"].as_str().unwrap()), &id, &nonce, client, &far.url());
+    assert_eq!(hello(json!(far.url())).await, json!({ client: expected }));
+    for other in [json!("http://127.0.0.1:1"), json!("https://dana.example"), Value::Null] {
+        assert_eq!(hello(other).await, json!({}));
+    }
+    far.engine.access.invites.revoke(&id, Utc::now()).unwrap();
+    assert_eq!(hello(json!(far.url())).await, json!({}), "a closed invite vouches for nobody");
 }
 
 // ------------------------------------------------------------ full access to a desktop
@@ -434,6 +666,24 @@ async fn org_access_never_reaches_an_app_wide_route_also_after_it_was_full() {
     std::fs::remove_file(root.0.join(crate::remote_access::full::FILE)).unwrap();
     let again = crate::remote_access::RemoteAccess::open(&root.0);
     assert!(!again.full.has(&id) && again.registry.row(&id).is_some());
+}
+
+/// Full access only, and that is switched off while an organization is shared, so the door still listens.
+#[tokio::test]
+async fn a_computer_without_any_organization_reads_nothing_but_itself() {
+    let root = Root::new();
+    let (host, id, token) = full_host(&root).await;
+    host.engine.access.set_full(false).unwrap();
+    for route in crate::remote_access::member::READ.iter().filter(|r| !r.contains('{')) {
+        let answer = host.door("GET", route, &token, None).await;
+        assert_eq!(refused_at_the_door(&answer), !["/api/desktop/alive", "/api/host"].contains(route), "{route}: {answer:?}");
+    }
+    assert!(refused_at_the_door(&host.door("GET", "/api/orgs/shop", &token, None).await));
+    let (status, own) = host.door("GET", "/api/standalone/clients", &token, None).await;
+    assert_eq!((status, own["clients"].as_array().map(Vec::len), own["clients"][0]["id"].as_str(), own["clients"][0]["orgs"].clone()), (200, Some(1), Some(id.as_str()), json!([])), "{own}");
+    // switched on again it is what it was
+    host.engine.access.set_full(true).unwrap();
+    assert!(!refused_at_the_door(&host.door("GET", "/api/app-settings/runtime", &token, None).await));
 }
 
 #[tokio::test]

@@ -521,6 +521,18 @@ pub fn verdict(method: &Method, path: &str, client_id: &str, standing: impl FnOn
     if allowed { Verdict::Allow } else { Verdict::Refuse }
 }
 
+/// The same for a computer that has no organization: it is here for full access only, and that is switched off. It may see
+/// that this engine answers, read what it is, and read, rename and end its own record. None of the app-wide lists of `READ`:
+/// they are for working in an organization.
+#[nolog]
+pub fn without_org(method: &Method, path: &str, client_id: &str) -> Verdict {
+    let segments: Vec<&str> = path.split('/').collect();
+    let read = method == Method::GET || method == Method::HEAD;
+    let allowed = (read && matches!(path, "/api/desktop/alive" | "/api/host"))
+        || OWN.iter().any(|(m, route)| *m == method.as_str() && own(route, &segments, client_id));
+    if allowed { Verdict::Allow } else { Verdict::Refuse }
+}
+
 /// May the computer `client_id`, which has full access, make this request? `exists`: is there an organization of that
 /// name here? A path that a route of `NEVER` matches is refused even where a pattern of another list matches it too
 /// (`/api/charters/open` is also `/api/charters/{name}`).

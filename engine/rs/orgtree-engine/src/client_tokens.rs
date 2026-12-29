@@ -199,6 +199,11 @@ impl Registry {
         self.clients.lock().is_ok_and(|clients| clients.iter().any(|client| constant_eq(client.record.hash.as_bytes(), hash.as_bytes())))
     }
 
+    /// The hash of a client's token, for a proof that this engine knows it (`invites::knows`). It never leaves the engine.
+    pub fn hash_of(&self, id: &str) -> Option<String> {
+        self.clients.lock().ok()?.iter().find(|client| client.record.id == id).map(|client| client.record.hash.clone())
+    }
+
     /// Set or clear (`None`) what other people see for one client. Not part of
     /// `manage`: the user's MCP tool does not offer it.
     pub fn set_label(&self, id: &str, label: Option<&str>) -> Result<Value, ApiError> {
