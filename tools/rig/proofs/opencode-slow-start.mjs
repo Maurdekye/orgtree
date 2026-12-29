@@ -65,10 +65,13 @@ export default async function (rig) {
     const seen = []
     for (const name of SEATS) {
       const n = await node(name)
-      seen.push({ name, pending: pending(name), wait: n?.harness_wait ?? null, error: rig.agentRow(name).last_error, new: rig.turns(name).length - before[name] })
+      seen.push({ name, pending: pending(name), wait: n?.harness_wait?.why ?? null, error: rig.agentRow(name).last_error, new: rig.turns(name).length - before[name] })
     }
     p.check('1 the agents keep their mail and say why, with no error and no failed turn',
       seen.every(s => s.pending >= 1 && /did not answer in time/.test(s.wait ?? '') && !s.error && s.new === 0), seen)
+    const click = await rig.api('POST', `/api/orgs/${rig.org}/nodes/${SEATS[0]}/process`, { action: 'start' }).catch(e => ({ error: e.message }))
+    p.check('1 a start by hand answers why, and leaves no error on the agent', /did not answer in time/.test(click.error ?? '')
+      && !(await node(SEATS[0])).last_error, { click, error: (await node(SEATS[0])).last_error })
     const ran = await attempt(() => SEATS.every(n => done(n) > before[n]), 60000)
     p.check('1 they start by themselves once OpenCode answers', ran && SEATS.every(n => !rig.turns(n).at(-1).error && pending(n) === 0),
       SEATS.map(n => ({ n, last: rig.turns(n).at(-1), error: rig.agentRow(n).last_error })))
@@ -112,7 +115,7 @@ export default async function (rig) {
     const broken = await opencode()
     p.check('4 an unusable OpenCode is "broken", with the reason', broken.installed === false && broken.problem === 'broken' && /2\.x/.test(broken.problem_text), broken)
     await rig.userMail('slow-c', 'CANNOT-RUN')
-    await attempt(() => rig.agentRow('slow-c').last_error, 20000)
+    await attempt(() => /cannot use it/.test(rig.agentRow('slow-c').last_error ?? ''), 20000)
     const error = rig.agentRow('slow-c').last_error
     p.check('4 its agent says so, not "not installed"', /cannot use it/.test(error ?? '') && !/not installed/.test(error ?? ''), { error })
     p.file('starts.json', starts())

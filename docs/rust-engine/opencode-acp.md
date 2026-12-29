@@ -44,7 +44,7 @@ pause, never below 5 s. A timeout takes nothing away from an OpenCode that answe
 same file.
 
 While it is slow, an agent on it keeps its mail unclaimed and the tree says why (`harness_wait`,
-the badge **Waiting for OpenCode**). A launch whose own `initialize` gets no answer in 30 s does the
+`harnesses::Waiting`, the badge **Waiting for OpenCode**). A launch whose own `initialize` gets no answer in 30 s does the
 same, up to three times in a row (`SLOW_STARTS`); then it is reported as a failed start. The first
 other answer wakes every agent with waiting mail on the two lanes, also when that answer is
 "broken" or "not found": their start then fails with the true reason. Selectors and
@@ -53,6 +53,10 @@ Proof: `proofs/opencode-slow-start.mjs`.
 
 The other CLIs do not have this fault. They count as installed when their file is there
 (`harnesses::installed`); a slow answer costs only the version, the levels or the sign-in reading.
+Muse needs its model list before a turn. When that list cannot be read in time (25 s), a Muse agent
+waits the same way (**Waiting for Muse**) and asks again itself after 5, 15, 30 and then every 60 s;
+one read serves every agent on the user's own login that asks at the same time. Any other failed
+read is still a failed start. Proof: `proofs/muse-slow-start.mjs`.
 
 ## Sessions and accounting
 

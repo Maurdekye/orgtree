@@ -141,6 +141,27 @@ pub fn not_installed(id: &str) -> String {
     format!("{} is not installed on this computer; install it, or choose an installed harness", label(id))
 }
 
+/// A harness that is installed did not answer in time: the agent's mail waits
+/// and nothing failed. OpenCode's checks (`runtime::opencode_check`) wake its
+/// agents; a Muse agent asks again itself. It holds the harness's short name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting(pub &'static str);
+
+#[nolog]
+impl Waiting {
+    pub const OPENCODE: Waiting = Waiting("OpenCode");
+    pub const MUSE: Waiting = Waiting("Muse");
+}
+#[nolog]
+impl std::fmt::Display for Waiting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.0;
+        write!(f, "{name} is installed, but it did not answer in time. Orgtree keeps checking it. \
+            The mail waits, and this agent starts by itself as soon as {name} answers")
+    }
+}
+impl std::error::Error for Waiting {}
+
 /// Why a harness that was found cannot be used now: `slow` (it did not answer
 /// in time and is checked again) or `broken`, and the sentence that says so.
 /// Only OpenCode has to answer before it counts as usable.

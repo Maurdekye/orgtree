@@ -24,6 +24,7 @@ use crate::runtime::agy::{self as agyrt, AgyProc, AgySpec};
 use crate::runtime::agy_acp::{self as agy_acprt, AgyAcpProc};
 use crate::runtime::muse::{self as musert, MuseProc, MuseSpec};
 use crate::runtime::opencode::{self as opencodert, OpenCodeProc};
+use crate::harnesses::Waiting;
 use crate::runtime::opencode_check;
 use crate::runtime::acp_scope;
 use crate::runtime::convo::{self, ConvoWriter};
@@ -1307,11 +1308,11 @@ const ORG_NOTES_PART: &str = "org_notes";
 /// An idle agent re-reads its startup files this often, so an edit shows in
 /// its forecast and its parked CLI is replaced before the next turn.
 const STARTUP_RECHECK: Duration = Duration::from_secs(20);
-/// A refused admission retries after a quarter second, doubling to a minute
-/// while refusals repeat: never at once, so none can spin (decision 62).
 /// OpenCode starts in a row without an answer in time that keep an agent's mail
 /// waiting; the next one is reported as a failed start.
 const SLOW_STARTS: u32 = 3;
+/// A refused admission retries after a quarter second, doubling to a minute
+/// while refusals repeat: never at once, so none can spin (decision 62).
 const ADMIT_RETRY_FIRST: Duration = Duration::from_millis(250);
 const ADMIT_RETRY_MAX: Duration = Duration::from_secs(60);
 
@@ -1627,9 +1628,9 @@ struct Actor {
     /// The last start was held until the user signs in to Windows: what to
     /// tell them. No error; the mail waits and the sign-in wakes the agent.
     sign_in_wait: Option<String>,
-    /// why the mail waits for OpenCode (`opencode_check::Waiting`)
-    harness_wait: Option<String>,
-    /// this agent's OpenCode starts in a row that got no answer in time
+    /// the harness the mail waits for, which did not answer in time
+    harness_wait: Option<Waiting>,
+    /// this agent's starts in a row that got no answer in time
     slow_starts: u32,
     idle_since: Instant,
     keep_until: Option<Instant>,
@@ -3158,7 +3159,10 @@ impl Actor {
                 Err(e) => Err(e),
             };
             if let Err(e) = started {
-                self.last_error = Some(format!("{e:#}"));
+                // a harness that is slow to answer is a wait, not the agent's error
+                if !e.is::<Waiting>() {
+                    self.last_error = Some(format!("{e:#}"));
+                }
                 return json!({ "ok": false, "action": "start", "paused": false, "proc_warm": false,
                                "proc_live": false, "error": format!("{e:#}") });
             }
@@ -5012,7 +5016,7 @@ impl Actor {
         self.reconfigured = false;
         if opencode_check::held(&self.engine.providers.state.load()) {
             opencode_check::recheck(&self.engine);
-            return Err(opencode_check::Waiting.into());
+            return Err(Waiting::OPENCODE.into());
         }
         let skill_use = self.skill_use(ctx, &plan).await?;
         let exe = opencodert::located(&self.engine.providers.state.load())
@@ -5082,7 +5086,7 @@ impl Actor {
             Err(e) if super::acp::TimedOut::on(&e, "initialize") && self.slow_starts < SLOW_STARTS => {
                 self.slow_starts += 1;
                 opencode_check::launch_timed_out(&self.engine, &started);
-                return Err(opencode_check::Waiting.into());
+                return Err(Waiting::OPENCODE.into());
             }
             Err(e) => { self.slow_starts = 0; return Err(e); }
         };
@@ -5251,14 +5255,18 @@ impl Actor {
         let row = match &account {
             Some(a) => crate::providers::muse_model_for(&self.engine, Some(a), ctx.api_key.as_deref(), &ctx.model)
                 .await
-                .map_err(|e| anyhow!("the Muse account {} could not be read ({e:#}); the mail waits in the mailbox for the next turn", a.id))?
+                .map_err(|e| match format!("{e:#}") {
+                    why if crate::providers::muse_models::timed_out(&why) => Waiting::MUSE.into(),
+                    why => anyhow!("the Muse account {} could not be read ({why}); the mail waits in the mailbox for the next turn", a.id),
+                })?
                 .ok_or_else(|| anyhow!(
                     "the Muse account {} does not offer {} ({}); move this agent to a Muse tier or account that offers it",
                     a.id, ctx.tier, ctx.model
                 ))?,
             None => {
                 if self.engine.providers.state.load().muse_probe.as_ref().is_none_or(|d| d.probe.catalog.is_none()) {
-                    crate::providers::refresh_muse(&self.engine).await;
+                    // one read for every agent that asks at the same time
+                    crate::providers::refresh_status(&self.engine, crate::providers::status_refresh::Scope::Muse).await;
                 }
                 self.engine.providers.muse_model(&ctx.model).ok_or_else(|| {
                     let st = self.engine.providers.state.load();
@@ -5267,6 +5275,7 @@ impl Actor {
                             "the signed-in Muse account's catalog does not offer {} ({}); move this agent to a Muse tier it offers",
                             ctx.tier, ctx.model
                         ),
+                        (None, Some(e)) if crate::providers::muse_models::timed_out(e) => Waiting::MUSE.into(),
                         (None, Some(e)) => anyhow!("Muse's model catalog could not be read ({e}); the mail waits in the mailbox for the next turn"),
                         (None, None) => anyhow!("Muse's model catalog has not been read yet; the mail waits in the mailbox for the next turn"),
                     }
@@ -6462,7 +6471,7 @@ impl Actor {
             && opencode_check::held(&self.engine.providers.state.load())
             && !self.proc.as_mut().is_some_and(|p| p.is_acp() && p.alive()) {
             opencode_check::recheck(&self.engine);
-            self.harness_wait = Some(opencode_check::Waiting.to_string());
+            self.harness_wait = Some(Waiting::OPENCODE);
             return Ok(false);
         }
         // a lane the org switched off serves no new turn: the agent moves to
@@ -6584,14 +6593,21 @@ impl Actor {
                 self.retry_admission();
                 return Ok(false);
             }
-            if e.is::<opencode_check::Waiting>() {
+            if let Some(wait) = e.downcast_ref::<Waiting>() {
                 self.use_session = use_session;
-                self.harness_wait = Some(e.to_string());
+                if *wait == Waiting::MUSE {
+                    // no check of its own wakes a Muse agent: its next start asks again
+                    let pause = opencode_check::pause(self.slow_starts as usize);
+                    self.admit_retry = Some(Instant::now() + Duration::from_secs(pause).min(ADMIT_RETRY_MAX));
+                    self.slow_starts = self.slow_starts.saturating_add(1);
+                }
+                self.harness_wait = Some(wait.clone());
                 return Ok(false);
             }
             return Err(e);
         }
         self.admit_refusals = 0;
+        self.slow_starts = 0;
         boxed(|| self.session_notes()).await;
         let handoff = match self.take_handoff(&ctx).await {
             Ok(n) => n,
@@ -11083,7 +11099,9 @@ impl Actor {
             "helper_count": self.live_helpers.count(),
             "last_error": self.last_error,
             "sign_in_wait": self.sign_in_wait.as_ref().filter(|_| !crate::vault_gate::now(&self.engine).agents_may_read()),
-            "harness_wait": self.harness_wait.as_ref().filter(|_| opencode_check::held(&self.engine.providers.state.load())),
+            "harness_wait": self.harness_wait.as_ref()
+                .filter(|w| **w != Waiting::OPENCODE || opencode_check::held(&self.engine.providers.state.load()))
+                .map(|w| json!({ "harness": w.0, "why": w.to_string() })),
             "activity": activity,
             // a message call to the user is being written (Claude Code only; `net::typing::ToUser`)
             "writing_to_user": self.to_user.active(Instant::now()),

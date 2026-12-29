@@ -677,8 +677,8 @@ export interface TreeNode {
   session_placement?: SessionPlacement | null
   /** Why the agent's mail waits for the Windows sign-in (engine sentence); null when it does not. */
   sign_in_wait?: string | null
-  /** Why the agent's mail waits for its harness to answer (engine sentence); null when it does not. */
-  harness_wait?: string | null
+  /** The harness the agent's mail waits for, because it did not answer in time, and the engine's sentence on it. */
+  harness_wait?: { harness: string; why: string } | null
   /** Per-agent Antigravity transport override (`extra.antigravity_transport`); null/absent inherits app setting. */
   antigravity_transport?: AntigravityTransport | null
   /** Active Antigravity transport of the live CLI process (`acp` or `stream-json`); null when stopped. */

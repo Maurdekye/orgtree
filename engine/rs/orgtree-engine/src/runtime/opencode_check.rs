@@ -3,7 +3,7 @@
 //! in time, found but unusable, and ready. Only the first is "not installed".
 //!
 //! After a timeout OpenCode is asked again by itself with growing pauses, one
-//! check at a time. Its agents keep their mail meanwhile (`Waiting`) and start
+//! check at a time. Its agents keep their mail meanwhile (`harnesses::Waiting`) and start
 //! as soon as it answers.
 
 use std::path::{Path, PathBuf};
@@ -52,19 +52,6 @@ pub struct Checks {
     /// an agent wants to start: do not sit out a long pause
     wanted: tokio::sync::Notify,
 }
-
-/// OpenCode did not answer in time: the agent's mail waits, nothing failed.
-#[derive(Debug)]
-pub struct Waiting;
-
-#[nolog]
-impl std::fmt::Display for Waiting {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("OpenCode is installed, but it did not answer in time. Orgtree keeps checking it. \
-            The mail waits, and this agent starts by itself as soon as OpenCode answers")
-    }
-}
-impl std::error::Error for Waiting {}
 
 /// Whether agents on OpenCode wait now.
 #[nolog]
@@ -191,7 +178,7 @@ pub fn recheck(engine: &Arc<Engine>) {
 }
 
 #[nolog]
-fn pause(tries: usize) -> u64 {
+pub fn pause(tries: usize) -> u64 {
     PAUSES[tries.min(PAUSES.len() - 1)]
 }
 

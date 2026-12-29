@@ -76,7 +76,7 @@ for (const [name,render,row] of [['desk',desk,'.cc-head-meta'],['zoom card',card
   })
   test(`${name}: mail that waits for a slow OpenCode shows a badge with the reason, not an error`, async t => {
     const why = 'OpenCode is installed, but it did not answer in time'
-    const waiting = { ...node(null), busy: false, harness_wait: why } as CanvasNode
+    const waiting = { ...node(null), busy: false, harness_wait: { harness: 'OpenCode', why } } as CanvasNode
     const view = await mountView(render(waiting), el => el)
     t.after(() => view.unmount())
     const badge = view.el.querySelector<HTMLElement>('.harness-wait')
