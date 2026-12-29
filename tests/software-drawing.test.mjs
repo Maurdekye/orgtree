@@ -24,7 +24,7 @@ const { followSlowMotion, setDrawnBySoftware, drawnBySoftware, STEP_MS } = await
 test('the native side waits for the graphics helper: every start says "software" first, with a card too', () => {
   let update, status = 'disabled_software', timer = null
   const said = []
-  const now = followSoftwareDrawing({ onUpdate: fn => { update = fn }, status: () => ({ gpu_compositing: status }),
+  const now = followSoftwareDrawing({ onReady: () => {}, onUpdate: fn => { update = fn }, status: () => ({ gpu_compositing: status }),
     changed: s => said.push(s), later: fn => (timer = fn), cancel: h => { if (timer === h) timer = null } })
   const settle = () => { const f = timer; timer = null; f?.() }
   assert.equal(now(), false, 'nothing is known yet')
@@ -37,6 +37,18 @@ test('the native side waits for the graphics helper: every start says "software"
   assert.deepEqual(said, [true], 'the same answer is not said again')
   status = 'enabled'; update(); settle()
   assert.deepEqual([now(), said], [false, [true, false]])
+})
+
+test('should the graphics helper never answer, the status is read once, ten seconds after the start', () => {
+  for (const [events, status, want] of [[0, 'disabled_software', [true]], [0, 'enabled', []], [1, 'disabled_software', []]]) {
+    let ready, update; const timers = [], said = []
+    followSoftwareDrawing({ onReady: fn => { ready = fn }, onUpdate: fn => { update = fn }, status: () => ({ gpu_compositing: status }),
+      changed: s => said.push(s), later: (fn, ms) => { timers.push([fn, ms]); return timers.length }, cancel: () => {} })
+    ready(); assert.equal(timers[0][1], 10_000)
+    if (events) update()
+    timers[0][0]()
+    assert.deepEqual(said, want, `${events} events, ${status}`)
+  }
 })
 
 /** a window with a clock of its own, `animationstart` and a list of animations */

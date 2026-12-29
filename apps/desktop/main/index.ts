@@ -470,6 +470,7 @@ else {
     softwareDrawing: softwareDrawing(),
   })
   const softwareDrawing = followSoftwareDrawing({
+    onReady: fn => { void app.whenReady().then(fn) },
     onUpdate: fn => { app.on('gpu-info-update', fn) },
     status: () => app.getGPUFeatureStatus(),
     changed: () => { for (const record of records.values()) publishWindowState(record) },
