@@ -54,6 +54,8 @@ pub struct Engine {
     pub access: crate::remote_access::RemoteAccess,
     /// other programs on this computer that may act as the user (local_mcp.rs)
     pub local_mcp: crate::local_mcp::LocalMcp,
+    /// the running backup and what is known of the finished ones (backup/service.rs)
+    pub backups: crate::backup::service::Backups,
 }
 
 pub type EngineRef = Arc<Engine>;
@@ -123,6 +125,7 @@ impl Engine {
             remotes,
             access,
             local_mcp,
+            backups: Default::default(),
         })
     }
 }

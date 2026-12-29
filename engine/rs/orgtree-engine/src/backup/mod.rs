@@ -2,15 +2,18 @@
 //! (docs/rust-engine/backups.md). This file makes one backup; `helper` talks
 //! to the program that reads and stores, `database` copies the running
 //! cluster, `before_update` is the quick copy that undoes an update, and
-//! `restore` brings a backup back.
+//! `restore` brings a backup back. `service` is what the user and the agents see.
 //!
 //! The database is saved first and the folders after it: a file the database
 //! speaks of is then in the backup too.
 pub mod before_update;
 pub mod database;
+mod disks;
 pub mod helper;
+pub mod key;
 mod left_out;
 pub mod restore;
+pub mod service;
 #[cfg(test)]
 mod cluster_tests;
 

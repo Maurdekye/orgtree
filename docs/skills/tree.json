@@ -1935,6 +1935,7 @@
     "tool-unhalt",
     "tool-thaw",
     "tool-cheap-compact",
+    "tool-backup",
     "tool-compact",
     "standalone-engine",
     "turns-and-wakes",
@@ -2273,6 +2274,33 @@
     "turn-envelope",
     "checkups-and-reminders",
     "context-and-compaction",
+    "halts-and-restarts"
+   ]
+  },
+  {
+   "path": "orgtree-working/runtime/tool-backup",
+   "name": "orgtree-tool-backup",
+   "level": 3,
+   "kind": "tool",
+   "covers": [
+    "orgtree_backup"
+   ],
+   "tool_group": "orgmod",
+   "purpose": "Start a backup of the whole installation, or read how it goes.",
+   "must_cover": [
+    "when to use it",
+    "both actions and their answers",
+    "what only the user can do",
+    "a minimal correct example call"
+   ],
+   "sources": [
+    "engine/rs/orgtree-engine/src/tools/backup.rs",
+    "engine/rs/orgtree-engine/src/backup/service.rs brief()"
+   ],
+   "writer": "data-move-opus",
+   "status": "fixed",
+   "registered": false,
+   "see_also": [
     "halts-and-restarts"
    ]
   },

@@ -314,7 +314,9 @@ async fn run_with_cluster(
         remotes: remote::Remotes::open(&cfg.data_root),
         access: remote_access::RemoteAccess::open(&cfg.data_root),
         local_mcp: local_mcp::LocalMcp::open(&cfg.data_root),
+        backups: Default::default(),
     });
+    let _ = engine.backups.cluster.set(cluster.connect_config("postgres"));
 
     progress("engine-load-orgs");
     // before anything with a child of its own (the hosted hub) starts
@@ -411,6 +413,7 @@ async fn run_with_cluster(
     // the user's own registrations left on retired, dissolved or deleted projects go before the watchdog runtime starts
     domain::user_regs::startup_sweep(&engine).await;
     runtime::watchdogs::start(&engine).await;
+    backup::service::start_schedule(&engine);
     // project slots: a holder that went away while the engine was down loses
     // its slot, and free slots go to the line (domain/slots.rs)
     // boxed: its grant/fire/mail chain must not sit in main's own future, on

@@ -4,6 +4,7 @@
 pub mod apps;
 pub mod app_files;
 pub mod accounts;
+pub mod backups;
 pub mod changelog;
 pub mod client_tokens;
 pub mod asks;
@@ -78,6 +79,13 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/desktop/hub/tokens/{id}", delete(desktop::hub_tokens_revoke))
         .route("/api/desktop/hub/invites", post(desktop::hub_invites_create))
         .route("/api/desktop/hub/invites/{id}", delete(desktop::hub_invites_revoke))
+        .route("/api/desktop/backups", get(backups::get).put(backups::put))
+        .route("/api/desktop/backups/place", axum::routing::put(backups::place))
+        .route("/api/desktop/backups/key", get(backups::recovery_key))
+        .route("/api/desktop/backups/run", post(backups::run))
+        .route("/api/desktop/backups/stop", post(backups::stop))
+        .route("/api/desktop/backups/list", get(backups::list))
+        .route("/api/desktop/backups/list/{run}", get(backups::browse).post(backups::act))
         .route("/api/desktop/phone", get(desktop::phone_get))
         .route("/api/desktop/phone/card", get(desktop::phone_card))
         .route("/api/desktop/phone/access", post(desktop::phone_access))

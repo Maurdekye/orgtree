@@ -161,6 +161,8 @@ fn legacy_profiles_change_only_approved_mentions_and_claude_loading() {
         let text = text.replace(", orgtree_feed", "");
         // USER 2026-12-28 mc802b3db51a1: orgtree_hub_invite joins the org-modifying tools a scope lists
         let text = text.replace(", orgtree_hub_invite", "");
+        // USER 2026-12-29 mb2406c5c0d8a: orgtree_backup, likewise
+        let text = text.replace(", orgtree_backup", "");
         assert_eq!(json!(text.len()), expected[&key]["bytes"], "{key}: byte length");
         assert_eq!(json!(format!("{:x}", Sha256::digest(text.as_bytes()))),
             expected[&key]["sha256"], "{key}: unchanged legacy text outside approved mentions/loading/apps");

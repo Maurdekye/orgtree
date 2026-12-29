@@ -29,7 +29,7 @@ Native switches are bash (shell), web (web capability), edit (file editing), and
 | watchdogs | watchdog. |
 | runtime | Interrupt another agent, halt, unhalt, thaw, continue_on, account_mark; controlling a descendant's DnD with status also needs runtime, as do usage refresh and list_tiers refresh=true. Self status/DnD and ordinary cached tier reads retain their separate availability rules. |
 | user | ask, withdraw_ask, present, send_file, request_credits, request_scope. |
-| orgmod | apps; org_logo: set/remove this organization's Logo, logged and undoable; hub_invite: invite files for the mail hub on this computer, which also needs the org mailbox. |
+| orgmod | apps; org_logo: set/remove this organization's Logo, logged and undoable; hub_invite: invite files for the mail hub on this computer, which also needs the org mailbox; backup: start a backup of this Orgtree or read its state. |
 
 `orgtree_project` is available with **either team or watchdogs**. With watchdogs on and team off, it exposes your own `release_slot`, full `slots` coordination status (other holders' lease IDs hidden), `fire_event`, `listeners`, and `dead_letters`, `retry_dead_letter`, `drop_dead_letter`. Project reach, lease ownership and action-specific checks still apply. Configuration, force release, removing another agent from the line and the other project administration actions require team. With both groups off, the project tool is absent and calls are refused. See [orgtree-tool-project](../tool-project/SKILL.md) for the exact fields. Missing switches still default on; inherited denials still apply.
 
