@@ -3232,10 +3232,7 @@ impl Actor {
         // a language model server seat also needs room under its server's agents-at-once cap
         let tier: String = row.get(6);
         let lane = if catalog::is_langserver(&tier) {
-            crate::langserver::route_of(&self.engine, &tier).map(|(s, _)| {
-                let cap = s["max_agents"].as_i64().unwrap_or(1).clamp(1, 64) as usize;
-                (format!("langserver:{}", s["id"].as_str().unwrap_or("")), cap)
-            })
+            crate::langserver::route_of(&self.engine, &tier).map(|(s, _)| crate::langserver::lane_of(&s))
         } else {
             None
         };

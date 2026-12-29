@@ -3149,3 +3149,11 @@ Mechanics: [context-inspect](context-inspect.md).
     the older addresses keep working. The key makes no key and reaches neither the switch nor remote access. An
     engine's own agents are never given it (me4481cbcee04): by the import, by `--strict-mcp-config`, and on Windows
     by the calling process. Details: [local-mcp.md](local-mcp.md).
+115. **People are let into another Orgtree with an invite file** (USER 2026-12-29 m9ef73d5bdf61, mefb2185db2f6,
+    m8604b4a460f3, m4ab046b47f0e). Two kinds, on a desktop and on an engine without one alike: `*.org-invite` is org access
+    (the named organizations, nothing app-wide), `*.orgtree-invite` is full access (everything, now and later, and the app
+    settings). What the file says counts, not its ending, and nothing assumes full access. The file holds a one-time code
+    and never a lasting token; the code goes only to an address that proved it made the invite; nothing is sent before the
+    person pressed Connect. A higher grade raises a connection in place, and an org invite never lowers one. No agent makes
+    or uses one. A script on a desktop gets full access with a key its owner makes: shown once, valid until
+    revoked, in the same list (m99f91223be8e, m3da58a03d879). Adding an engine by hand stays for older versions. Details: [orgtree-invites.md](orgtree-invites.md).

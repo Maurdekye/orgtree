@@ -13,8 +13,10 @@ root. Provider CLIs still need installation and sign-in on that host, or an
 API-key/OpenRouter account configured through the authenticated API. This mode
 uses the providers' native login flows over SSH, rather than an Orgtree login
 service. A desktop app (4.5.12 or later) can open this engine's organizations
-as a remote engine: Homepage, Add a remote engine..., with this engine's
-address and a full token (see `orgtree-homepage`). A browser UI is unsupported.
+as a remote engine. The way to connect it is an invite file made here:
+`orgtree-engine invite create --org <slug> --address <url>` (org access) or
+`--full-access` (see `orgtree-app-invite-files`). By hand: Homepage, Add a
+remote engine..., with this engine's address and a full token (see `orgtree-homepage`). A browser UI is unsupported.
 
 ## Get it
 

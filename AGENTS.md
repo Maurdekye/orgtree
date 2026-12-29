@@ -28,7 +28,8 @@ The attach trust rule has three copies (`policy.ts`, `tools/installer-upgrade.ps
 [startup and release](docs/agents/startup-and-release.md). [decided: user 2026-11-14]
 
 Remote access (4.6.0): a member is trusted like an SSH sign-in under the owner's account; the member route
-table is workspace scoping, not a security wall. Never describe it as isolation. The door listens where the
+table is workspace scoping, not a security wall. Never describe it as isolation. Full access (4.20.0) adds `FULL` and never `NEVER`
+(`remote_access/member.rs`); invite files: [orgtree-invites](docs/rust-engine/orgtree-invites.md). The door listens where the
 owner chooses (Tailscale, private network, 127.0.0.1). See [remote-access-security](docs/rust-engine/remote-access-security.md).
 [decided: user 2026-11-14]
 

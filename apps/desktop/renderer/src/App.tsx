@@ -90,7 +90,7 @@ import { OrgStatusBar } from './shell/statusbar'
 import { RemoteBanner, RemoteChip, useRemoteAway } from './shell/remotes'
 import { SharedChip } from './canvas/remoteaccess'
 import { remoteOfOrg, useRemotes } from './remotes'
-import { treeHere, useRemoteHere } from './remotehere'
+import { settingsAsked, treeHere, useRemoteHere } from './remotehere'
 import { clearHostOs, createHostRefresher } from './hostos'
 import { HomepageView } from './shell/homepage'
 import { CreateOrgView, cancelCreationNatively } from './shell/createorg'
@@ -638,6 +638,13 @@ export default function App() {
     }
     window.addEventListener(OPEN_APP_SETTINGS_EVENT, open)
     return () => window.removeEventListener(OPEN_APP_SETTINGS_EVENT, open)
+  }, [slug, setShowAccounts])
+  // "App settings of <engine>" on a connection, asked in another window (remotehere.ts)
+  useEffect(() => {
+    const answer = () => { if (settingsAsked(slug)) toggleOrRaiseModal('app-settings', false, setShowAccounts, slug, true) }
+    answer()
+    window.addEventListener('storage', answer)
+    return () => window.removeEventListener('storage', answer)
   }, [slug, setShowAccounts])
   // host subscription usage bars. SCOPED, not one boolean: home and each
   // organization are separate places to have this open (user 2026-09-12) -

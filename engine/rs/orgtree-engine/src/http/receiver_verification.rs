@@ -146,6 +146,7 @@ fn only_an_explicit_local_desktop_can_authorize_each_action() {
         Scope::Member {
             orgs: vec!["o".into()],
             client_id: "m".into(),
+            full: true,
         },
         Scope::Invitation { org: "o".into() },
     ] {

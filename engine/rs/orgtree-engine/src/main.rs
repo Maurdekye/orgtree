@@ -4,6 +4,8 @@
 //! `orgtree-engine standalone` — the engine with no desktop: mandatory token
 //!   (`ORGTREE_STANDALONE_TOKEN` or `<data>/standalone-token`), optional
 //!   `ORGTREE_BIND`/`ORGTREE_PORT`; see docs/rust-engine/STANDALONE-ENGINE.md
+//! `orgtree-engine invite`   — make, list and revoke invite files of the running
+//!   standalone engine (invites/cli.rs)
 //! `orgtree-engine host`     — the boot-time supervisor run by the scheduled task
 //! `orgtree-engine mcp-bridge` — stdio MCP bridge for CLIs that need one
 
@@ -52,7 +54,9 @@ mod import30;
 mod import_dogmemo;
 mod import_failures;
 mod importer;
+mod install_id;
 mod install_stop;
+mod invites;
 mod langserver;
 mod live_feed;
 mod lsproxy;
@@ -112,6 +116,7 @@ fn main() -> ExitCode {
         None | Some("serve") => serve(false),
         Some("standalone") => serve(true),
         Some("host") => host::run(),
+        Some("invite") => invites::cli::run(&args[2..]),
         Some("core-control") => core_monitor::cli(&args[2..]),
         Some("core-recovery") => core_recovery::cli(&args[2..]),
         Some("credential-helper") => credential_bridge::cli("git", &args[2..]),
@@ -303,6 +308,7 @@ async fn run_with_cluster(
         custom_apps: Default::default(),
         elicitations: runtime::elicitation::Registry::default(),
         live_feed: Default::default(),
+        install: install_id::open(&cfg.data_root, &remote::computer_name(), cfg.standalone),
         remotes: remote::Remotes::open(&cfg.data_root),
         access: remote_access::RemoteAccess::open(&cfg.data_root),
         local_mcp: local_mcp::LocalMcp::open(&cfg.data_root),

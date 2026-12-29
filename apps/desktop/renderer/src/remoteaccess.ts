@@ -59,6 +59,10 @@ export interface RemoteAccessView {
   local?: boolean
   orgs: SharedOrgView[]
   door: DoorView
+  /** the switch for computers with full access, and those computers (absent from an engine before it) */
+  full?: { on: boolean; limit: number; computers: ComputerView[] }
+  /** with `fresh` only: the sentence turning a switch on would be refused with now, or null */
+  refusal?: string | null
 }
 
 /** A computer that was let in. */
@@ -68,8 +72,10 @@ export interface ComputerView {
   name: string
   /** the name others see beside what it does */
   label: string
-  /** the organizations it has here, by slug */
+  /** the organizations it was given one by one, by slug (with full access it has all of them) */
   orgs: string[]
+  /** absent from an engine before full access: org access */
+  access?: 'org' | 'full'
   created_at: string
   connected: boolean
   connected_since: string | null
@@ -116,6 +122,17 @@ export const giveComputer = (slug: string, id: string): Promise<OrgAccessView> =
 export const revokeComputer = (id: string): Promise<{ revoked: string }> =>
   req(`/api/remote-access/computers/${encodeURIComponent(id)}`, { method: 'DELETE' }, 30000, [], false)
 
+/** The switch for computers with full access. */
+export const setFullAccess = (on: boolean): Promise<RemoteAccessView> =>
+  req('/api/remote-access/full', json('PUT', { on }), 30000, [], false)
+/** A full-access key for a script. It is in this answer and nowhere else; the list names it like a computer. */
+export interface ScriptKey { id: string; name: string; key: string }
+export const makeScriptKey = (name: string): Promise<ScriptKey> =>
+  req('/api/remote-access/keys', json('POST', { name }), 30000, [], false)
+/** What a computer may do here, without a new invite: everything, or exactly these organizations. */
+export const changeComputer = (id: string, to: { access: 'full' } | { access: 'org'; orgs: string[] }): Promise<RemoteAccessView> =>
+  req(`/api/remote-access/computers/${encodeURIComponent(id)}`, json('PUT', to), 30000, [], false)
+
 /** Where the door listens: each place is chosen by itself. */
 export interface ListenPatch { port?: number; tailscale?: boolean; lan?: boolean; local?: boolean }
 
@@ -157,6 +174,21 @@ Promise<{ view: OrgAccessView } | { refused: string }> {
   }
   return { view: await switchOrgAccess(slug, true) }
 }
+
+/** Turn the switch for full access on, in the same order. Answers the sentence to show, or null. */
+export async function turnOnFullAccess(bridge: FirewallBridge | undefined = desktop()): Promise<string | null> {
+  const now = await getRemoteAccess(true)
+  if (now.refusal) return now.refusal
+  if (wantsFirewallRule(now.door, bridge)) {
+    const result = await bridge!.addRemoteAccessFirewallRule!(now.door.port, now.door.lan, listenOf(now.door).tailscale)
+    if (!result.ok) return result.error
+  }
+  await setFullAccess(true)
+  return null
+}
+
+/** Is anything open to other computers: an organization, or this computer as a whole? */
+export const anythingOpen = (now: Pick<RemoteAccessView, 'orgs' | 'full'>): boolean => !!now.full?.on || now.orgs.some((org) => org.on)
 
 /** "Allow" beside "Windows Firewall is blocking this": add the rules, then ask
  *  the engine what Windows says now. Answers the sentence to show, or null. */
@@ -229,7 +261,7 @@ export async function changeListening(now: RemoteAccessView, patch: ListenPatch,
   // is asked only when one of those three changes: this computer itself needs no rule, so
   // switching it alone asks nothing (review M-1, 2026-11-14).
   const rulesChange = port !== now.port || next.tailscale !== current.tailscale || next.lan !== current.lan
-  if (now.orgs.some((org) => org.on) && rulesChange && bridge && state !== undefined && state !== 'none') {
+  if (anythingOpen(now) && rulesChange && bridge && state !== undefined && state !== 'none') {
     if (next.tailscale || next.lan) {
       // the script takes the door's earlier rules out first, so a choice that went leaves no rule
       const result = await bridge.addRemoteAccessFirewallRule?.(port, next.lan, next.tailscale)

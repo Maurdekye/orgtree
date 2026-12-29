@@ -50,6 +50,8 @@ export interface RemoteView {
   mode?: 'standalone' | 'host'
   /** what this computer may do there: everything, or its organizations only */
   scope?: 'full' | 'member'
+  /** the same in the words of the invites (orgtreeinvites.ts) */
+  access?: 'org' | 'full'
   /** who this desktop is there: the origin its actions carry on that engine,
    *  and the name others see. `name` is null until the engine has said so; the
    *  whole value is null for a pasted token this desktop only borrowed, and
@@ -86,6 +88,9 @@ export function remoteOfOrg(remotes: readonly RemoteView[], slug: string | null 
 export function remoteRefusalNow(slug: string | null | undefined): string | null {
   return remoteOfOrg(appValueNow<RemoteView[]>('remotes') ?? NONE, slug)?.refusal ?? null
 }
+
+/** What this computer may do there, also for an engine row from before the word existed. */
+export const accessOf = (remote: Pick<RemoteView, 'access' | 'scope'>): 'org' | 'full' => remote.access ?? (remote.scope === 'member' ? 'org' : 'full')
 
 const json = (method: string, body: unknown): RequestInit =>
   ({ method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })

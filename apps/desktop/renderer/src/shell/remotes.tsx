@@ -13,7 +13,14 @@ import { SetRow } from '../canvas/settingskit'
 import { useContextMenu } from '../canvas/contextmenu'
 import { ageTitle } from '../canvas/listage'
 import { RemoteIcon } from '../icons'
-import { addRemote, addressWithCode, addressWithPort, STANDALONE_PORT, getPeople, getShownAs, noLongerShared, patchRemote, remoteBanner, remoteOfOrg, removeRemote, retryRemote,
+import { AccessBadge } from '../canvas/accessbadge'
+import { openInviteFileDialog, requestOfFile } from '../canvas/invitefiledialog'
+import { INVITE_ACCEPT } from '../orgtreeinvites'
+import { OPEN_APP_SETTINGS_EVENT } from '../canvas/settingskit'
+import { nativeWindows } from '../desktop'
+import { askForSettings, remoteHere } from '../remotehere'
+import { requestOpenOrg } from './openorg'
+import { accessOf, addRemote, addressWithCode, addressWithPort, STANDALONE_PORT, getPeople, getShownAs, noLongerShared, patchRemote, remoteBanner, remoteOfOrg, removeRemote, retryRemote,
   setShownAs, stateWord, transportLabel, useRemotes, type PeopleView, type RemoteView } from '../remotes'
 
 const clock = (iso: string): string => {
@@ -21,6 +28,21 @@ const clock = (iso: string): string => {
   return Number.isNaN(at.getTime()) ? iso : at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 const message = (e: unknown): string => e instanceof Error ? e.message : String(e)
+
+/** The canonical way in: an invite file somebody sent. Its own window explains it before anything connects. */
+function InviteFileRow({ busy, close }: { busy: boolean; close: () => void }) {
+  const input = useRef<HTMLInputElement>(null)
+  return <div className="ls-add remote-invite" role="group" aria-label="Open an invite file">
+    <SetRow label="Invite file" hint="The .org-invite or .orgtree-invite file you were sent. You see what it gives before you connect.">
+      <button type="button" className="primary" disabled={busy} onClick={() => input.current?.click()}>Choose invite file...</button>
+      <input ref={input} type="file" hidden accept={INVITE_ACCEPT} aria-label="Invite file" onChange={(e) => {
+        const file = e.target.files?.[0]
+        if (file) void requestOfFile(file).then((request) => { close(); openInviteFileDialog(request) })
+      }} />
+    </SetRow>
+    <p className="dim remote-by-hand">Or connect by hand:</p>
+  </div>
+}
 
 /** Add a remote engine, or (with `replace`) give a connection a new token.
  *  The engine checks everything before it saves; a refusal's sentence is shown
@@ -50,6 +72,7 @@ export function RemoteEngineDialog({ close, replace }: { close: () => void; repl
   const onEnter = (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); void submit() } }
   return (
     <ProviderDialog title={replace ? `Replace the token of ${replace.name}` : 'Add a remote engine'} busy={busy} close={close}>
+      {!replace && <InviteFileRow busy={busy} close={close} />}
       <div className="ls-add remote-add" role="group" aria-label={replace ? 'Replace a remote engine token' : 'Add a remote engine'}>
         {!replace && <SetRow label="Address" hint={`Where the standalone engine listens, as this computer reaches it. Without a port, ${STANDALONE_PORT} is filled in.`}>
           <input data-streamer-field="ip" type="text" aria-label="Engine address" spellCheck={false} value={url}
@@ -93,12 +116,44 @@ export function AddRemoteEngine() {
   </>
 }
 
+/** A higher grade of key for a connection with org access: an .orgtree-invite file, or a full access token of an engine
+ *  without a desktop. The connection stays the same one. */
+function UpgradeDialog({ remote, close }: { remote: RemoteView; close: () => void }) {
+  const [token, setToken] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const submit = async () => {
+    if (busy || !token.trim()) return
+    setBusy(true); setError(null)
+    try {
+      const now = await patchRemote(remote.id, { token: token.trim() })
+      if (accessOf(now) === 'full') close()
+      else setError('That gave org access too. Ask for full access.')
+    } catch (e) { setError(message(e)) } finally { setBusy(false) }
+  }
+  return <ProviderDialog title={`Upgrade ${remote.name} to full access`} busy={busy} close={close}>
+    <InviteFileRow busy={busy} close={close} />
+    <div className="ls-add remote-add" role="group" aria-label="Upgrade to full access">
+      <SetRow label="Full access token" hint="Of an Orgtree engine without a desktop, if you have a token instead of a file.">
+        <input data-streamer-field="secret" type="password" aria-label="Full access token" autoComplete="off" spellCheck={false} value={token} disabled={busy}
+          onChange={(e) => setToken(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void submit() }} />
+      </SetRow>
+      <p className="dim">The connection stays and its windows go on. If it doesn't work, you keep the access you have.</p>
+      {error && <p className="ask-warn remote-add-error" role="alert">{error}</p>}
+      <div className="ls-actions">
+        <button type="button" className="acct-secondary-btn" disabled={busy || !token.trim()} onClick={() => { void submit() }}>Upgrade</button>
+        <button type="button" className="acct-secondary-btn" disabled={busy} onClick={close}>Cancel</button>
+      </div>
+    </div>
+  </ProviderDialog>
+}
+
 /** What can be done with a connection, wherever it is named: the details'
  *  buttons, a list heading's menu and the banner's action all come here. */
 export function useRemoteActions(remote: RemoteView | null) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [dialog, setDialog] = useState<'details' | 'token' | 'remove' | null>(null)
+  const [dialog, setDialog] = useState<'details' | 'token' | 'remove' | 'upgrade' | null>(null)
   const run = async (what: () => Promise<unknown>) => {
     if (busy) return
     setBusy(true)
@@ -106,6 +161,7 @@ export function useRemoteActions(remote: RemoteView | null) {
     try { await what() } catch (e) { setError(message(e)) } finally { setBusy(false) }
   }
   const id = remote?.id ?? ''
+  const room = nativeWindows() ? remote?.orgs.find((o) => !o.gone)?.alias : undefined
   const actions = {
     busy, error,
     retry: () => { void run(() => retryRemote(id)) },
@@ -115,10 +171,21 @@ export function useRemoteActions(remote: RemoteView | null) {
     details: () => setDialog('details'),
     token: () => setDialog('token'),
     remove: () => setDialog('remove'),
+    upgrade: () => setDialog('upgrade'),
+    // that engine's App settings are shown in a window of one of its organizations; null where there is none
+    settings: remote && room && remote.state === 'connected' ? () => {
+      if (remoteHere()?.id === remote.id) { window.dispatchEvent(new CustomEvent(OPEN_APP_SETTINGS_EVENT, { detail: {} })); return }
+      askForSettings(room)
+      void run(async () => {
+        const effect = await requestOpenOrg(room)
+        if (effect.error) throw new Error(effect.error)
+      })
+    } : null,
   }
   const node = remote && <>
     {dialog === 'details' && <RemoteDetails remote={remote} actions={actions} close={() => setDialog(null)} />}
     {dialog === 'token' && <RemoteEngineDialog replace={remote} close={() => setDialog(null)} />}
+    {dialog === 'upgrade' && <UpgradeDialog remote={remote} close={() => setDialog(null)} />}
     {dialog === 'remove' && <ConfirmModal title={`Remove ${remote.name}?`}
       body={<p>Its organizations leave this list. Nothing on that engine is deleted.</p>}
       confirmLabel="Remove" close={() => setDialog(null)}
@@ -137,6 +204,8 @@ export function RemoteGroupHead({ remote }: { remote: RemoteView }) {
   const word = stateWord(remote.state)
   const entries = () => [
     { label: 'Connection details', onSelect: actions.details },
+    ...(actions.settings ? [{ label: `App settings of ${remote.name}...`, onSelect: actions.settings }] : []),
+    ...(accessOf(remote) === 'org' ? [{ label: 'Upgrade to full access...', onSelect: actions.upgrade }] : []),
     remote.state === 'paused' ? { label: 'Connect', onSelect: actions.connect }
       : remote.state === 'connected' ? { label: 'Disconnect', onSelect: actions.disconnect }
         : { label: 'Retry now', onSelect: actions.retry },
@@ -154,6 +223,7 @@ export function RemoteGroupHead({ remote }: { remote: RemoteView }) {
       onContextMenu={(e) => menu.open(e, entries())}>
       <RemoteIcon fontSize="inherit" />
       <span className="org-remote-head-name">{remote.name}</span>
+      <AccessBadge access={accessOf(remote)} />
       {word && <span className="org-remote-head-state">{word}</span>}
       {actions.error && <span className="ask-warn" role="alert">{actions.error}</span>}
     </div>
@@ -240,8 +310,17 @@ export function RemoteDetails({ remote, actions, close }: { remote: RemoteView; 
             ? `This app is ${remote.app_version}; some things may not work until both run the same version.` : undefined}>
           <span>{remote.version ?? 'unknown'}</span>
         </SetRow>
+        <SetRow label="Access" hint={accessOf(remote) === 'org' ? 'Single organizations. The app settings there can be read, not changed.' : 'All organizations, now and later, and the app settings.'}>
+          <AccessBadge access={accessOf(remote)} />
+          {accessOf(remote) === 'org' && <button type="button" disabled={actions.busy} onClick={() => { close(); actions.upgrade() }}>Upgrade to full access...</button>}
+        </SetRow>
+        {actions.settings && <SetRow label="Its app settings" hint={`They open in a window of one of its organizations.${accessOf(remote) === 'full' ? ` What you change there changes ${remote.name}.` : ''}`}>
+          <button type="button" disabled={actions.busy} onClick={() => { close(); actions.settings?.() }}>App settings of {remote.name}...</button>
+        </SetRow>}
         <SetRow label="Signed in as"
-          hint={remote.scope === 'member'
+          hint={remote.mode === 'host' && accessOf(remote) === 'full'
+            ? `${remote.name} is somebody's own computer, and gave this one full access. It can end that at any time. You can't invite others there or change its remote access. Agents you run there act on that computer with its owner's rights.`
+            : remote.scope === 'member'
             ? `${remote.name} is somebody's own computer. It decides which of its organizations this computer may open, and can end that at any time. Its app-wide settings cannot be changed from here. Agents you run there act on that computer with its owner's rights.`
             : remote.own_token ? 'Full control. This computer has its own token there, which can be revoked alone.'
               : 'Full control, with the token you pasted (that engine could not make one for this computer).'}>

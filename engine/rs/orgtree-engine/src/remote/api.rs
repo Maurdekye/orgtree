@@ -23,7 +23,7 @@ use crate::http::error::{ApiError, ApiResult};
 /// A refusal as the renderer reads it: `detail` is the sentence, `code` its
 /// id in the text table when it has one.
 #[nolog]
-fn refused(refusal: Refusal) -> ApiError {
+pub(super) fn refused(refusal: Refusal) -> ApiError {
     let status = match refusal.kind {
         Kind::Input => StatusCode::BAD_REQUEST,
         Kind::Offline => StatusCode::BAD_GATEWAY,
@@ -37,7 +37,7 @@ fn refused(refusal: Refusal) -> ApiError {
 }
 
 #[nolog]
-fn available(engine: &Engine) -> ApiResult<()> {
+pub(super) fn available(engine: &Engine) -> ApiResult<()> {
     if engine.remotes.active(engine) { Ok(()) } else { Err(ApiError::not_found(text::STANDALONE)) }
 }
 

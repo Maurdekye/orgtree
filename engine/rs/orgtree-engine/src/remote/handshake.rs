@@ -23,6 +23,8 @@ pub struct Probe {
     /// http pinned to the addresses the rule passed.
     pub http: reqwest::Client,
     pub data_root_id: String,
+    /// Which install it is (`install_id.rs`); an engine older than 4.20.0 does not say.
+    pub install: Option<String>,
     pub version: String,
     /// The remote process (`X-Orgtree-Instance`), empty when it sent none.
     pub boot_id: String,
@@ -39,7 +41,12 @@ impl Probe {
     /// Is this a hosting desktop? Then what was pasted is a one-time code: it makes this
     /// desktop's own token and is nothing after that.
     pub fn hosted(&self) -> bool {
-        self.mode == "host"
+        self.mode.starts_with("host")
+    }
+    /// What a saved connection keeps of `mode`: `host` (single organizations), `host-full` (a desktop, with full
+    /// access) or nothing for an engine that runs by itself with a full token.
+    pub fn saved_mode(&self) -> Option<String> {
+        self.hosted().then(|| self.mode.clone())
     }
 }
 
@@ -47,6 +54,7 @@ impl Probe {
 #[nolog]
 fn host_mode(host: &Value) -> String {
     match host["mode"].as_str() {
+        Some("host") if host["access"] == "full" => "host-full".to_string(),
         Some(mode @ ("host" | "standalone")) => mode.to_string(),
         _ => String::new(),
     }
@@ -145,9 +153,12 @@ pub async fn probe(address: &Address, token: &Token, timing: &Timing, name: &str
     };
     // 2. reach: an Orgtree engine that takes this token
     let (status, boot_id, body) = get("/api/desktop/alive").await.map_err(|_| unreachable())?;
-    let data_root_id = match status {
-        200 => serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["dataRootId"].as_str().map(str::to_string)).filter(|id| !id.is_empty() && id.len() <= 200)
-            .ok_or_else(unreachable)?,
+    let (data_root_id, install) = match status {
+        200 => {
+            let alive = serde_json::from_slice::<Value>(&body).map_err(|_| unreachable())?;
+            let text = |key: &str| alive[key].as_str().filter(|id| !id.is_empty() && id.len() <= 200).map(str::to_string);
+            (text("dataRootId").ok_or_else(unreachable)?, text("installId"))
+        }
         403 => return Err(refusal_403(&detail(&body))),
         _ => return Err(unreachable()),
     };
@@ -168,7 +179,7 @@ pub async fn probe(address: &Address, token: &Token, timing: &Timing, name: &str
     // 4. scope: the standalone API, with a token that may do everything. A hosting desktop is
     //    not asked: what was pasted there is a one-time code, which may read no list at all,
     //    and the token this desktop then holds is a member's by design.
-    if scope && mode != "host" {
+    if scope && !mode.starts_with("host") {
         let (status, _, body) = get("/api/standalone/clients").await.map_err(|_| unreachable())?;
         match status {
             200 => {}
@@ -177,12 +188,12 @@ pub async fn probe(address: &Address, token: &Token, timing: &Timing, name: &str
             _ => return Err(unreachable()),
         }
     }
-    Ok(Probe { address: address.clone(), addrs, transport, http, data_root_id, version, boot_id, mode, computer })
+    Ok(Probe { address: address.clone(), addrs, transport, http, data_root_id, install, version, boot_id, mode, computer })
 }
 
 /// At most `cap` bytes of a response body.
 #[nolog]
-async fn read_capped(mut response: reqwest::Response, cap: usize) -> Result<Vec<u8>, ()> {
+pub async fn read_capped(mut response: reqwest::Response, cap: usize) -> Result<Vec<u8>, ()> {
     let mut out = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
         if out.len() + chunk.len() > cap {

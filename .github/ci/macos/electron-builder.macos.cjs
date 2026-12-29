@@ -35,6 +35,19 @@ module.exports = {
         role: 'Viewer',
         rank: 'Alternate',
       },
+      // nothing but Orgtree opens these two
+      {
+        ext: 'org-invite',
+        name: 'Orgtree invite (org access)',
+        role: 'Viewer',
+        rank: 'Owner',
+      },
+      {
+        ext: 'orgtree-invite',
+        name: 'Orgtree invite (full access)',
+        role: 'Viewer',
+        rank: 'Owner',
+      },
     ],
   },
   dmg: { writeUpdateInfo: false },

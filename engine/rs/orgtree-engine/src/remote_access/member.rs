@@ -247,6 +247,16 @@ pub const REFUSED: &[&str] = &[
     "/api/local-mcp/key",
     "/api/remote-access",
     "/api/remote-access/stop",
+    "/api/remote-access/full",
+    "/api/remote-access/keys",
+    "/api/remote-access/invites",
+    "/api/remote-access/invites/{id}",
+    "/api/standalone/invites",
+    "/api/standalone/invites/{id}",
+    "/api/remotes/invite",
+    "/api/remotes/invite/look",
+    "/api/orgtree-invite/hello",
+    "/api/orgtree-invite/redeem",
     "/api/remote-access/orgs/{slug}",
     "/api/remote-access/orgs/{slug}/invitations",
     "/api/remote-access/orgs/{slug}/invitations/{id}",
@@ -315,6 +325,151 @@ pub const REFUSED: &[&str] = &[
     "/api/rig/hub-mail",
 ];
 
+/// What a computer with full access has beyond `ORG`, `READ` and `OWN`: these routes with every method the router has
+/// for them. Creating and deleting organizations, and the app's settings: providers, accounts, usage, model servers,
+/// defaults, instructions, charters, templates and the hiring lists. USER 2026-12-29 mefb2185db2f6.
+pub const FULL: &[&str] = &[
+    "/api/orgs",
+    "/api/orgs/{slug}",
+    "/api/orgs/{slug}/template",
+    "/api/orgs/{slug}/net/accept-invite",
+    "/api/net/hub-token",
+    "/api/net/hub-redeem",
+    "/api/net/hub-retry",
+    "/api/diagnostics/engine-stats",
+    "/api/defaults",
+    "/api/app-settings/runtime",
+    "/api/app-settings/instructions",
+    "/api/app-settings/charter-template-dirs",
+    "/api/providers",
+    "/api/providers/agy-models/refresh",
+    "/api/providers/{provider}/enabled",
+    "/api/providers/{provider}/apikey-fallback",
+    "/api/providers/{provider}/subscription-inference",
+    "/api/accounts",
+    "/api/accounts/readout",
+    "/api/accounts/keys",
+    "/api/accounts/keys/{id}",
+    "/api/accounts/order",
+    "/api/accounts/usage",
+    "/api/accounts/usage/{account}",
+    "/api/accounts/{id}",
+    "/api/accounts/{id}/identity",
+    "/api/accounts/{id}/enabled",
+    "/api/accounts/{id}/usage",
+    "/api/accounts/{id}/marks",
+    "/api/accounts/{id}/marks/clear",
+    "/api/usage",
+    "/api/usage/peek",
+    "/api/usage/history",
+    "/api/codex/usage",
+    "/api/codex/usage/peek",
+    "/api/antigravity/usage",
+    "/api/antigravity/usage/peek",
+    "/api/muse/usage",
+    "/api/muse/usage/peek",
+    "/api/openrouter/usage",
+    "/api/openrouter/usage/peek",
+    "/api/openrouter",
+    "/api/openrouter/key",
+    "/api/openrouter/keys",
+    "/api/openrouter/keys/usage",
+    "/api/openrouter/keys/{id}",
+    "/api/openrouter/models",
+    "/api/openrouter/favorites",
+    "/api/harnesses",
+    "/api/langservers",
+    "/api/langservers/usage",
+    "/api/langservers/probe",
+    "/api/langservers/ollama-variant",
+    "/api/langservers/{id}",
+    "/api/langservers/{id}/key",
+    "/api/mcp-servers",
+    "/api/mcp-servers/refresh",
+    "/api/global-instructions/refresh",
+    "/api/skills",
+    "/api/skills/refresh",
+    "/api/charters",
+    "/api/charters/populate",
+    "/api/charters/{name}",
+    "/api/templates",
+    "/api/templates/populate",
+    "/api/templates/resolve",
+    "/api/fs",
+    "/api/markdown-image",
+];
+
+/// What even full access never reaches: who may come in (remote access, invites, tokens, the phone link, this
+/// computer's own mail hub), the connections to other engines (no chains), the ways a program on this computer acts as
+/// its user, and what belongs to this computer's own windows. Every route of `REFUSED` is here or in `FULL`
+/// (`a_route_refused_to_members_is_decided_for_full_access_too`).
+pub const NEVER: &[&str] = &[
+    "/api/desktop/identity",
+    "/api/desktop/credential-bridge",
+    "/api/agent-credential",
+    "/api/desktop/processes",
+    "/api/desktop/status",
+    "/api/desktop/shutdown",
+    "/api/desktop/hub",
+    "/api/desktop/hub/connections",
+    "/api/desktop/hub/translation-key",
+    "/api/desktop/hub/access",
+    "/api/desktop/hub/tokens",
+    "/api/desktop/hub/tokens/{id}",
+    "/api/desktop/hub/invites",
+    "/api/desktop/hub/invites/{id}",
+    "/api/desktop/phone",
+    "/api/desktop/phone/card",
+    "/api/desktop/phone/access",
+    "/api/desktop/phone/code",
+    "/api/desktop/phone/link",
+    "/api/desktop/phone/unlink",
+    "/api/desktop/phone/dismiss",
+    "/api/desktop/phone/tailscale-login",
+    "/api/desktop/maintenance/ack",
+    "/api/desktop/maintenance/failure",
+    "/api/net/probe",
+    "/api/desktop/notifications",
+    "/api/crash-report",
+    "/api/diagnostics/ui-open",
+    "/api/crash-reports",
+    "/api/mcp",
+    "/api/orgs/{slug}/mcp",
+    "/api/remotes",
+    "/api/remotes/shown-as",
+    "/api/remotes/{id}",
+    "/api/remotes/{id}/retry",
+    "/api/remotes/{id}/people",
+    "/api/remotes/invite",
+    "/api/remotes/invite/look",
+    "/api/local-mcp",
+    "/api/local-mcp/key",
+    "/api/remote-access",
+    "/api/remote-access/stop",
+    "/api/remote-access/full",
+    "/api/remote-access/keys",
+    "/api/remote-access/invites",
+    "/api/remote-access/invites/{id}",
+    "/api/standalone/invites",
+    "/api/standalone/invites/{id}",
+    "/api/orgtree-invite/hello",
+    "/api/orgtree-invite/redeem",
+    "/api/remote-access/orgs/{slug}",
+    "/api/remote-access/orgs/{slug}/invitations",
+    "/api/remote-access/orgs/{slug}/invitations/{id}",
+    "/api/remote-access/orgs/{slug}/computers/{id}",
+    "/api/remote-access/computers/{id}",
+    "/api/app-settings/live-feed/agents",
+    "/api/app-settings/live-feed/tokens",
+    "/api/app-settings/live-feed/tokens/{id}",
+    "/api/changelog",
+    "/api/changelog/{version}",
+    "/api/charters/open",
+    "/api/templates/open",
+    "/api/rig/tool",
+    "/api/rig/hub-mail",
+];
+
 /// Which list a route of the router is in, by the route as `router` writes it.
 #[nolog]
 pub fn listed(route: &str) -> usize {
@@ -364,6 +519,23 @@ pub fn verdict(method: &Method, path: &str, client_id: &str, standing: impl FnOn
     let allowed = (read && READ.iter().any(|route| matches(route, &segments, "")))
         || OWN.iter().any(|(m, route)| *m == method.as_str() && own(route, &segments, client_id));
     if allowed { Verdict::Allow } else { Verdict::Refuse }
+}
+
+/// May the computer `client_id`, which has full access, make this request? `exists`: is there an organization of that
+/// name here? A path that a route of `NEVER` matches is refused even where a pattern of another list matches it too
+/// (`/api/charters/open` is also `/api/charters/{name}`).
+#[nolog]
+pub fn full_allows(method: &Method, path: &str, client_id: &str, exists: impl FnOnce(&str) -> bool) -> bool {
+    let segments: Vec<&str> = path.split('/').collect();
+    let slug = org_of(path).map(|(slug, _)| slug).unwrap_or("");
+    if !slug.is_empty() && !exists(slug) {
+        return false;
+    }
+    let read = method == Method::GET || method == Method::HEAD;
+    let any = |list: &[&str]| list.iter().any(|route| matches(route, &segments, slug));
+    !NEVER.iter().any(|route| matches(route, &segments, slug))
+        && (any(FULL) || (!slug.is_empty() && any(ORG)) || (read && any(READ))
+            || OWN.iter().any(|(m, route)| *m == method.as_str() && own(route, &segments, client_id)))
 }
 
 /// May a one-time code make this request?

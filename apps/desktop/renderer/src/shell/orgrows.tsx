@@ -9,7 +9,8 @@ import { orgMenuEntries, orgTitle } from '../canvas/orgidentity'
 import { retryOrg } from '../api'
 import { useAppValue } from '../appfeed'
 import { AutorenewIcon, DeleteIcon, RemoteIcon } from '../icons'
-import { remoteTitle, useRemotes } from '../remotes'
+import { accessOf, remoteTitle, useRemotes } from '../remotes'
+import { AccessBadge } from '../canvas/accessbadge'
 import { AddRemoteEngine, RemoteGroupHead } from './remotes'
 import type { OrgFreshness } from '../orgstatus'
 import type { OrgListEntry } from '../types'
@@ -87,6 +88,7 @@ export function OrgRows({ orgs, slug, onPick, onDelete, freshness = 'current',
         <span className="org-name">
           {o.remote && <RemoteIcon fontSize="inherit" className="org-remote-mark" />}
           <span className="org-name-text">{o.name}</span>
+          {engine && <AccessBadge access={accessOf(engine)} />}
           {already && <span className="org-open-badge">{already}</span>}
         </span>
         <span className={'org-counts dim'

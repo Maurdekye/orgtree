@@ -194,6 +194,26 @@ pub fn route_of(engine: &Engine, tier: &str) -> Option<(Value, Value)> {
     None
 }
 
+const LANE: &str = "langserver:";
+
+/// What a turn on this server waits for at admission (`runtime::sched`): the server's place in the queue and its
+/// agents-at-once number as it is now.
+#[nolog]
+pub fn lane_of(server: &Value) -> (String, usize) {
+    (format!("{LANE}{}", server["id"].as_str().unwrap_or("")), agents_at_once(server))
+}
+
+#[nolog]
+fn agents_at_once(server: &Value) -> usize {
+    server["max_agents"].as_i64().unwrap_or(1).clamp(1, 64) as usize
+}
+
+/// The agents-at-once number a lane has in these app settings; none when its server is gone.
+#[nolog]
+pub fn lane_cap(settings: &Value, lane: &str) -> Option<usize> {
+    settings["language_servers"]["servers"].get(lane.strip_prefix(LANE)?).filter(|server| server.is_object()).map(agents_at_once)
+}
+
 /// The hireable tiers: every offered model of every enabled server, as
 /// (tier, seat, model id, label, server label).
 #[logged]
@@ -705,6 +725,8 @@ pub async fn update_server_if(engine: &Engine, id: &str, patch: ServerPatch, exp
     let mut client = engine.db.get().await?;
     let doc = engine.settings.merge_if(&mut client, json!({ "language_servers": { "servers": { id: p } } }), expected).await?;
     if doc.is_some() && evict_probe { engine.langserver_probes.evict(id); }
+    // turns that already wait for the server go by its new agents-at-once number
+    if doc.is_some() { engine.sched.recheck(); }
     Ok(doc.map(|doc| doc.pointer("/language_servers/servers").and_then(|m| m.get(id)).cloned().unwrap_or(Value::Null)))
 }
 

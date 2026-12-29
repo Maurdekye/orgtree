@@ -16,7 +16,11 @@ import { RemoteIcon } from '../icons'
 import { remoteOfOrg, useRemotes } from '../remotes'
 import { addressAndCode, addressNote, addressToShare, onlyThisComputer, allowDoor, changeListening, listenOf, computerSeen, computersWord, connectedChip, doorTrouble, doorWord,
   getOrgAccess, getRemoteAccess, giveComputer, makeCode, removeDoorRules, revokeComputer, stopAllAccess, switchOrgAccess,
-  turnOnOrgAccess, useRemoteAccess, validPort, type CodeView, type ComputerView, type DoorView, type ListenPatch, type OrgAccessView } from '../remoteaccess'
+  turnOnOrgAccess, turnOnFullAccess, setFullAccess, changeComputer, makeScriptKey, anythingOpen, useRemoteAccess, validPort, type RemoteAccessView, type CodeView, type ComputerView, type DoorView, type ListenPatch, type OrgAccessView, type ScriptKey } from '../remoteaccess'
+import { FullAccessWarning } from './orgtreeinvite'
+import { openInvites, type Access, type OpenInvite } from '../orgtreeinvites'
+import { AccessBadge } from './accessbadge'
+import { AccessChoice, CreateInviteDialog, FULL_WARNING, OpenInvites, OrgTicks } from './orgtreeinvitemake'
 import type { ToastFn } from '../types'
 
 const message = (e: unknown): string => e instanceof Error ? e.message : String(e)
@@ -34,7 +38,7 @@ const day = (iso: string): string => {
 function Computer({ computer, children }: { computer: ComputerView; children: ReactNode }) {
   return <li>
     <span className="remote-computer-text">
-      <span data-streamer-field="external">{computer.label}</span>
+      <AccessBadge access={computer.access ?? 'org'} /> <span data-streamer-field="external">{computer.label}</span>
       {computer.name !== computer.label && <span className="dim"> · <span data-streamer-field="ip">{computer.name}</span></span>}
       <span className="dim" title={ageTitle(computer.created_at)}> · added {day(computer.created_at)}</span>
       <span className="dim" title={ageTitle(computer.connected ? computer.connected_since : computer.last_seen_at)}> · {computerSeen(computer, time, day)}</span>
@@ -42,6 +46,109 @@ function Computer({ computer, children }: { computer: ComputerView; children: Re
     {children}
   </li>
 }
+
+/** What a computer may do here, changed without a new invite. */
+function ChangeAccessDialog({ computer, overview, close, done }: { computer: ComputerView; overview: RemoteAccessView; close: () => void; done: (access: Access) => void }) {
+  const shared = overview.orgs.filter((o) => o.on)
+  const was = computer.access ?? 'org'
+  const [access, setAccess] = useState<Access>(was)
+  const [orgs, setOrgs] = useState(() => computer.orgs.filter((slug) => shared.some((o) => o.slug === slug)))
+  const [sure, setSure] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const save = async () => {
+    if (busy) return
+    setBusy(true); setError('')
+    try {
+      if (access === 'full' && !overview.full?.on) {
+        const refused = await turnOnFullAccess()
+        if (refused) { setError(refused); return }
+      }
+      await changeComputer(computer.id, access === 'full' ? { access } : { access, orgs })
+      done(access)
+    } catch (e) { setError(message(e)) } finally { setBusy(false) }
+  }
+  return <ProviderDialog title={`Change access: ${computer.label}`} busy={busy} close={close}>
+    <div className="ls-add remote-change" role="group" aria-label="Change access">
+      <AccessChoice access={access} sure={sure || was === 'full'} busy={busy} change={setAccess} confirm={setSure} />
+      {access === 'org' && (shared.length ? <OrgTicks shared={shared} orgs={orgs} busy={busy} change={setOrgs} />
+        : <SetBlock><p className="ask-warn">No organization has remote access on. Turn it on in an organization's settings first.</p></SetBlock>)}
+      <SetBlock><p className="dim">It needs no new invite. The computer is disconnected for a moment and comes back with its new access.</p></SetBlock>
+      {error && <p className="ask-warn" role="alert">{error}</p>}
+      <div className="ls-actions">
+        <button type="button" className="primary" disabled={busy || (access === 'org' ? !orgs.length : was === 'full' || !sure)} onClick={() => { void save() }}>{busy ? 'Changing...' : 'Change'}</button>
+        <button type="button" className="acct-secondary-btn" disabled={busy} onClick={close}>Cancel</button>
+      </div>
+    </div>
+  </ProviderDialog>
+}
+
+const KEY_WARNING = 'Whoever has this key can do what you can here: open every organization, change the app settings and use the provider sign-ins. Agents that may run commands can read it from a file, too. It can\'t make other keys, invite anyone or change remote access.'
+
+/** A full-access key for a script on this computer: shown once, valid until it is revoked in the list. Making one lets
+ *  this computer listen on itself, and lets full access in, when they are off. */
+function ScriptKeyDialog({ overview, toast, close }: { overview: RemoteAccessView; toast: ToastFn; close: () => void }) {
+  const [name, setName] = useState('')
+  const [sure, setSure] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [made, setMade] = useState<ScriptKey | null>(null)
+  const listen = listenOf(overview)
+  // the first thing that listens at all: Tailscale and the network would open with it
+  const wider = !anythingOpen(overview) && (listen.tailscale || listen.lan)
+  const url = `http://127.0.0.1:${overview.port}`
+  const create = async () => {
+    if (busy) return
+    setBusy(true); setError('')
+    try {
+      if (!listen.local) {
+        const result = await changeListening(overview, { local: true })
+        if ('refused' in result) { setError(result.refused); return }
+      }
+      if (!overview.full?.on) {
+        const refused = await turnOnFullAccess()
+        if (refused) { setError(refused); return }
+      }
+      setMade(await makeScriptKey(name.trim()))
+    } catch (e) { setError(message(e)) } finally { setBusy(false) }
+  }
+  const copy = (value: string, said: string) => {
+    navigator.clipboard.writeText(value)
+      .then(() => toast([said]))
+      .catch(() => toast(['error: copy is unavailable; select the text and copy it']))
+  }
+  return <ProviderDialog title={made ? 'Key created' : 'Create key for a script'} busy={busy} close={close}>
+    <div className="ls-add script-key" role="group" aria-label="Key for a script">
+      {made ? <>
+        <SetRow label="Key" hint="Copy it now. It isn't shown again.">
+          <span className="chip mono" data-streamer-field="secret">{made.key}</span>
+          <button type="button" onClick={() => copy(made.key, 'Key copied')}>Copy</button>
+        </SetRow>
+        <SetRow label="Address" hint="For programs on this computer.">
+          <span className="chip mono" data-streamer-field="ip">{url}</span>
+          <button type="button" onClick={() => copy(url, 'Address copied')}>Copy</button>
+        </SetRow>
+        <SetBlock><p>The script sends it as <span className="mono-sm">Authorization: Bearer (key)</span>. It works until you revoke {made.name} in the list of computers with full access.</p></SetBlock>
+      </> : <>
+        <SetRow label="Name" hint="Shown in the list of computers with full access, where you can revoke the key.">
+          <input type="text" aria-label="Name" placeholder="Night shift" maxLength={100} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} />
+        </SetRow>
+        <FullAccessWarning text={KEY_WARNING} />
+        {(!listen.local || !overview.full?.on) && <SetBlock><p className="dim">This also turns on {[...(listen.local ? [] : ['This computer only']), ...(overview.full?.on ? [] : ['Let computers with full access in'])].join(' and ')}.</p></SetBlock>}
+        {wider && <SetBlock><p className="dim">This computer will also listen on {[...(listen.tailscale ? ['Tailscale'] : []), ...(listen.lan ? ['this private network'] : [])].join(' and ')}, as chosen under Where it listens. If only scripts on this computer need it, turn on This computer only there and switch the others off first.</p></SetBlock>}
+        <SetBlock><label className="access-sure"><input type="checkbox" checked={sure} disabled={busy} onChange={(e) => setSure(e.target.checked)} /> I keep this key as safe as a password</label></SetBlock>
+      </>}
+      {error && <p className="ask-warn" role="alert">{error}</p>}
+      <div className="ls-actions">
+        {made ? <button type="button" className="acct-secondary-btn" onClick={close}>Done</button> : <>
+          <button type="button" className="primary" disabled={busy || !sure || !name.trim()} onClick={() => { void create() }}>{busy ? 'Creating...' : 'Create key'}</button>
+          <button type="button" className="acct-secondary-btn" disabled={busy} onClick={close}>Cancel</button>
+        </>}
+      </div>
+    </div>
+  </ProviderDialog>
+}
+const changedWord = (computer: ComputerView, access: Access): string => `${computer.label} has ${access === 'full' ? 'full' : 'org'} access now`
 
 /** The Remote access block of one organization. Nothing where this computer
  *  cannot share it. */
@@ -53,16 +160,21 @@ export function RemoteAccess({ slug, name, toast }: { slug: string; name: string
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState('')
   const [adding, setAdding] = useState(false)
+  const [scripting, setScripting] = useState(false)
+  const [inviting, setInviting] = useState(false)
+  const [invites, setInvites] = useState<OpenInvite[]>([])
   const [revoking, setRevoking] = useState<ComputerView | null>(null)
+  const [changing, setChanging] = useState<ComputerView | null>(null)
   const offered = !!overview && !!shared && !remote
   // the list is read again when anything it shows moved: the switch, who has
   // the organization, who is connected, the door, the firewall
   const moved = offered ? JSON.stringify([shared?.on, shared?.computers, shared?.connected_now.map((c) => c.id),
-    overview?.door.state, overview?.door.addresses.map((a) => a.url), overview?.door.firewall?.state]) : ''
+    overview?.full, overview?.door.state, overview?.door.addresses.map((a) => a.url), overview?.door.firewall?.state]) : ''
   useEffect(() => {
     if (!offered) return
     let alive = true
     getOrgAccess(slug).then((v) => { if (alive) setView(v) }, () => { /* keep what is shown */ })
+    openInvites().then((v) => { if (alive) setInvites(v.invites) }, () => { /* keep what is shown */ })
     return () => { alive = false }
   }, [slug, offered, moved])
   if (!overview || !shared || remote) return null
@@ -123,17 +235,28 @@ export function RemoteAccess({ slug, name, toast }: { slug: string; name: string
     {on && <SetBlock label="Computers" hint={computers.length ? undefined : 'No computer has this organization yet.'}>
       {computers.length > 0 && <ul className="remote-people remote-computers" aria-label="Computers that can open this organization">
         {computers.map((computer) => <Computer key={computer.id} computer={computer}>
+          {overview.full && <button type="button" disabled={busy} onClick={() => setChanging(computer)}>Change access...</button>}
           <button type="button" disabled={busy} onClick={() => setRevoking(computer)}>Revoke</button>
         </Computer>)}
       </ul>}
     </SetBlock>}
-    {on && <SetRow label="Let another computer in" hint="It needs this computer's address and a one-time code.">
-      <button type="button" className="primary" disabled={busy || !view} onClick={() => setAdding(true)}>Add a computer...</button>
+    {on && <OpenInvites invites={invites.filter((i) => i.access === 'full' || i.orgs.some((o) => o.slug === slug))} busy={busy} changed={setInvites} fail={setNote} />}
+    {on && <SetRow label="Let another computer in" hint="Send the invite file to one person. They open it in Orgtree, see what it gives, and connect.">
+      <button type="button" className="primary" disabled={busy || !view} onClick={() => setInviting(true)}>Create invite file...</button>
     </SetRow>}
+    {on && <SetRow label="By hand" hint="With this computer's address and a one-time code, or for a computer you already added.">
+      <button type="button" disabled={busy || !view} onClick={() => setAdding(true)}>Add a computer...</button>
+      {overview.full && <button type="button" disabled={busy} onClick={() => setScripting(true)}>Create key for a script...</button>}
+    </SetRow>}
+    {scripting && <ScriptKeyDialog overview={overview} toast={toast} close={() => setScripting(false)} />}
+    {inviting && <CreateInviteDialog slug={slug} shared={overview.orgs.filter((o) => o.on)} door={door} fullOn={overview.full?.on} toast={toast} close={() => setInviting(false)}
+      made={() => { openInvites().then((v) => setInvites(v.invites), () => { /* the list is read again with the next change */ }) }} />}
     {adding && view && <AddComputerDialog slug={slug} view={view} door={door} toast={toast}
       close={() => setAdding(false)} changed={setView} />}
+    {changing && <ChangeAccessDialog computer={changing} overview={overview} close={() => setChanging(null)}
+      done={(access) => { toast([changedWord(changing, access)]); setChanging(null); getOrgAccess(slug).then(setView, () => { /* it is read again with the next change */ }) }} />}
     {revoking && <ConfirmModal title={`Revoke ${revoking.label}?`}
-      body={<p>It is disconnected at once and can no longer open {revoking.orgs.length > 1
+      body={<p>It is disconnected at once and can no longer open {revoking.access === 'full' ? 'anything on this computer' : revoking.orgs.length > 1
         ? `any of the ${revoking.orgs.length} organizations it has on this computer` : 'this organization'}.
         To let it back in, add it again with a new code.</p>}
       confirmLabel="Revoke" close={() => setRevoking(null)}
@@ -224,6 +347,14 @@ export function RemoteAccessSettings({ toast }: { toast: ToastFn }) {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState('')
   const [port, setPort] = useState('')
+  const [inviting, setInviting] = useState(false)
+  const [scripting, setScripting] = useState(false)
+  const [invites, setInvites] = useState<OpenInvite[]>([])
+  const [changing, setChanging] = useState<ComputerView | null>(null)
+  const [revoking, setRevoking] = useState<ComputerView | null>(null)
+  const readInvites = () => openInvites().then((v) => setInvites(v.invites.filter((i) => i.access === 'full')), () => { /* keep what is shown */ })
+  const moved = overview?.full ? JSON.stringify(overview.full) : ''
+  useEffect(() => { if (moved) void readInvites() }, [moved])
   const current = overview?.port
   useEffect(() => { if (current !== undefined) setPort(String(current)) }, [current])
   // the owner looks: what is known of Windows Firewall is read again behind this
@@ -232,6 +363,8 @@ export function RemoteAccessSettings({ toast }: { toast: ToastFn }) {
   if (!overview) return null
   const door = overview.door
   const shared = overview.orgs.filter((org) => org.on)
+  const full = overview.full
+  const open = anythingOpen(overview)
   const act = async (what: () => Promise<void>) => {
     if (busy) return
     setBusy(true); setNote('')
@@ -243,8 +376,10 @@ export function RemoteAccessSettings({ toast }: { toast: ToastFn }) {
     toast(['Remote access changed'])
   })
   const stop = () => act(async () => {
-    const connected = shared.reduce((sum, org) => sum + org.connected, 0)
-    if (!window.confirm(`Stop all remote access? Other computers can no longer open ${shared.length === 1 ? shared[0]!.name : `any of ${shared.length} organizations`}`
+    // a computer that has several organizations, or all of them, is one computer
+    const wide = full?.on ? full.computers.filter((c) => c.connected).map((c) => c.id) : []
+    const connected = new Set([...shared.flatMap((org) => org.connected_now.map((c) => c.id)), ...wide]).size
+    if (!window.confirm(`Stop all remote access? Other computers can no longer open ${full?.on ? 'anything here' : shared.length === 1 ? shared[0]!.name : `any of ${shared.length} organizations`}`
       + `${connected ? `, and ${connected === 1 ? 'the computer that is connected loses' : `the ${connected} computers that are connected lose`} it at once` : ''}. `
       + 'The lists of computers stay.')) return
     await stopAllAccess()
@@ -254,6 +389,17 @@ export function RemoteAccessSettings({ toast }: { toast: ToastFn }) {
     const refused = await allowDoor(door)
     if (refused) setNote(refused)
     else await getRemoteAccess(true)
+  })
+  const turnFull = (next: boolean) => act(async () => {
+    if (next) {
+      if (!window.confirm(`Let computers with full access in? ${FULL_WARNING}`)) return
+      const refused = await turnOnFullAccess()
+      if (refused) setNote(refused)
+      return
+    }
+    const here = full?.computers.filter((c) => c.connected).length ?? 0
+    if (here && !window.confirm(`Shut out the computers with full access? ${here === 1 ? 'The one that is connected loses' : `The ${here} that are connected lose`} it at once. The list stays.`)) return
+    await setFullAccess(false)
   })
   const removeRules = () => act(async () => {
     const refused = await removeDoorRules()
@@ -290,23 +436,49 @@ export function RemoteAccessSettings({ toast }: { toast: ToastFn }) {
           title={addressNote(address)}>{address.url}</span>)}
       </SetRow>
       {trouble && <SetBlock><p className="ask-warn remote-access-door" role="status">{trouble}</p></SetBlock>}
-      {shared.length > 0 && door.firewall?.state === 'missing' && <SetRow label="Windows Firewall is blocking this"
+      {open && door.firewall?.state === 'missing' && <SetRow label="Windows Firewall is blocking this"
         hint="Other computers cannot reach this one until Windows Firewall lets them in. Windows asks for an administrator's permission.">
         <button type="button" disabled={busy} onClick={() => { void allow() }}>Allow</button>
       </SetRow>}
-      {shared.length === 0 && door.firewall?.present && <SetRow label="Windows Firewall still has the rules for remote access"
+      {!open && door.firewall?.present && <SetRow label="Windows Firewall still has the rules for remote access"
         hint="Nothing listens while no organization is shared. The rules can go; they are asked for again when you turn remote access on.">
         <button type="button" disabled={busy} onClick={() => { void removeRules() }}>Remove the rules</button>
       </SetRow>}
       {note && <SetBlock><p className="ask-warn remote-access-note" role="alert">{note}</p></SetBlock>}
     </SetGroup>
+    {full && <SetGroup title="Full access" subtitle="Computers that may use all of this Orgtree: every organization, now and later, and the app settings.">
+      <SetToggle label="Let computers with full access in" checked={full.on} disabled={busy} onChange={(next) => { void turnFull(next) }}
+        hint="Give it only to someone you trust with this whole computer. They can't invite others or change remote access." />
+      {full.computers.length > 0 && <SetBlock label="Computers with full access">
+        <ul className="remote-people remote-computers" aria-label="Computers with full access">
+          {full.computers.map((computer) => <Computer key={computer.id} computer={{ ...computer, access: 'full' }}>
+            <button type="button" disabled={busy || !full.on} onClick={() => setChanging(computer)}>Change access...</button>
+            <button type="button" disabled={busy} onClick={() => setRevoking(computer)}>Revoke</button>
+          </Computer>)}
+        </ul>
+      </SetBlock>}
+      {full.on && <OpenInvites invites={invites} busy={busy} changed={(all) => setInvites(all.filter((i) => i.access === 'full'))} fail={setNote} />}
+      <SetRow label="Invite with full access" hint="An .orgtree-invite file for one person. They open it in Orgtree, see what it gives, and connect.">
+        <button type="button" disabled={busy} onClick={() => setInviting(true)}>Create invite file...</button>
+      </SetRow>
+      <SetRow label="Key for a script" hint="For a program on this computer, for example a cron job that changes a setting at night. It works until you revoke it.">
+        <button type="button" disabled={busy} onClick={() => setScripting(true)}>Create key for a script...</button>
+      </SetRow>
+      {scripting && <ScriptKeyDialog overview={overview} toast={toast} close={() => setScripting(false)} />}
+      {inviting && <CreateInviteDialog shared={shared} door={door} fullOn={full.on} toast={toast} close={() => setInviting(false)} made={() => { void readInvites() }} />}
+      {changing && <ChangeAccessDialog computer={changing} overview={overview} close={() => setChanging(null)}
+        done={(access) => { toast([changedWord(changing, access)]); setChanging(null) }} />}
+      {revoking && <ConfirmModal title={`Revoke ${revoking.label}?`} body={<p>It is disconnected at once and can no longer open anything on this computer. To let it back in, send it a new invite, or make a new key for a script.</p>}
+        confirmLabel="Revoke" close={() => setRevoking(null)}
+        onConfirm={() => { const it = revoking; setRevoking(null); void act(async () => { await revokeComputer(it.id); toast([`${it.label} was revoked`]) }) }} />}
+    </SetGroup>}
     <SetGroup title="Organizations other computers can open">
       {shared.length === 0 && <SetBlock hint="None. The switch is in an organization's settings, under Connections." />}
       {shared.map((org) => <SetRow key={org.slug} label={org.name} hint="Its switch and its computers are in its settings, under Connections.">
         <span>{computersWord(org)}</span>
       </SetRow>)}
-      <SetRow label="Stop all remote access" hint="Turns every organization's switch off and stops listening. The lists of computers stay.">
-        <button type="button" className="danger" disabled={busy || shared.length === 0} onClick={() => { void stop() }}>Stop all remote access</button>
+      <SetRow label="Stop all remote access" hint={`Turns every organization's switch ${full ? 'and full access ' : ''}off and stops listening. The lists of computers stay.`}>
+        <button type="button" className="danger" disabled={busy || !open} onClick={() => { void stop() }}>Stop all remote access</button>
       </SetRow>
     </SetGroup>
   </>
