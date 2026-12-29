@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio_postgres::NoTls;
 
-use super::{database, helper::Helper};
+use super::helper::Helper;
 use crate::config::Config;
 use crate::pg::{Cluster, ENGINE_DB};
 
@@ -139,10 +139,17 @@ pub async fn prove(cfg: &Config, root: &Path) -> Result<()> {
     let mut there = cfg.clone();
     there.data_root = root.to_path_buf();
     there.pg_bootstrap = false;
-    let mut cluster = Cluster::start(&there, &|_| {}).await.context("the restored database did not start")?;
-    let read = check_all(&cluster).await;
-    cluster.stop().await;
-    read
+    // starting a cluster cannot move between threads, and callers run on tasks that do
+    let here = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        here.block_on(async {
+            let mut cluster = Cluster::start(&there, &|_| {}).await.context("the restored database did not start")?;
+            let read = check_all(&cluster).await;
+            cluster.stop().await;
+            read
+        })
+    })
+    .await?
 }
 
 #[logged]

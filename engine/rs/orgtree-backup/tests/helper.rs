@@ -309,6 +309,10 @@ fn a_damaged_piece_is_found_and_costs_only_its_own_files() {
     assert!(one["snapshot"].is_string());
 }
 
+fn walk(dir: &Path) -> u64 {
+    fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).map(|p| if p.is_dir() { walk(&p) } else { fs::metadata(&p).unwrap().len() }).sum()
+}
+
 #[test]
 fn old_backups_go_and_the_kept_one_is_whole() {
     let d = dirs();
@@ -318,7 +322,8 @@ fn old_backups_go_and_the_kept_one_is_whole() {
     h.backup("r1", &d.src);
     fs::remove_file(d.src.join("goes")).unwrap();
     let two = h.backup("r2", &d.src);
-    let size = || all_files(&d.repo).iter().map(|f| f.1.len()).sum::<usize>();
+    // sizes only: the lock file cannot be read while the helper runs
+    let size = || walk(&d.repo);
     let before = size();
     h.ok(json!({"cmd": "keep", "runs": ["r2"]}));
     assert!(size() + 30_000_000 < before, "{before} -> {}", size());
