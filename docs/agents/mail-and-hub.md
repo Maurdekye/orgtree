@@ -42,6 +42,20 @@ reported third-party route alone never establishes local custody.
   and recreates the test schema. Its local digest projection is for these
   vectors only. These tests give no evidence of live signature negotiation.
 
+### A mail hub's short name in feed mentions (2026-12-29)
+
+- **The rules live in one place each**: the engine's `domain/hub_names.rs`, the client library's `feed_ref.rs` and the
+  desktop's `feedrefs.ts`, pinned by one shared fixture (`testdata/feed-mention-fixture.json`, a byte copy: change it
+  through its owner). A hub announces `slug` and `former_slugs` in `/healthz`; the engine never makes one up.
+  [decided: user 2026-12-29 m401ae3d69933, m647a62b60b8a]
+- **A hub that is down keeps its names** (`net.hub_names`, saved in `ot.orgs.net -> 'hub_names'`). Without that, a
+  mention would change with a connection, and a name that two hubs share would silently mean the one that is up.
+- **A tool call is read as the org's own text.** So a short name in someone else's text whose writer isn't on that hub
+  gets a line below it wherever an agent reads it: a delivery, a digest, an inbox read, a feed read
+  (`hub_names::note`). The stored text is never changed, and the desktop does its own check.
+- **This computer's hub** is always given a name: the user's, else the computer's with `HUB_NAME_FROM=computer`, which
+  the hub never tells others in delivery details. `HUB_SLUG` only when the user set one (`mailhub::name_env`).
+
 ### Live receiver and sending through several hubs (2026-12-22, 4.15.0 alpha)
 
 Everything here depends on the hub: a Mail hub before 2.12.0, or a 2.12 one with
