@@ -5846,6 +5846,10 @@
     {
      "file": "apps/desktop/renderer/src/canvas/backups.tsx",
      "label": "Copy the database before an update changes it"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "The version before the update"
     }
    ],
    "key_sources": [

@@ -334,7 +334,7 @@ export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boo
         onChange={(copy_before_update) => { void save({ copy_before_update }) }} field="backup-before-update"
         hint="So that you can return to the version before. The first start after such an update takes a little longer. The last two copies are kept in the data folder." />
       {status.copy_failed && <SetBlock><p className="ask-warn">There is no copy from before the update to {status.copy_failed.for}: {status.copy_failed.why}.</p></SetBlock>}
-      {copy && desktop() && <SetRow label={copy.version ? `Orgtree ${copy.version}` : 'The version before'} hint={`The database from before the update, ${when(copy.at)} · ${formatDataBytes(copy.bytes)}`}>
+      {copy && desktop() && <SetRow label="The version before the update" hint={`${copy.version ? `Orgtree ${copy.version} · ` : ''}the database from ${when(copy.at)} · ${formatDataBytes(copy.bytes)}`}>
         <button type="button" disabled={busy || running} onClick={() => setOpen({ kind: 'go-back' })}>Go back…</button>
       </SetRow>}
     </SetGroup>
