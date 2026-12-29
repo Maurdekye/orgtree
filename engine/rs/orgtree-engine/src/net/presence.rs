@@ -591,7 +591,7 @@ pub(crate) async fn hub_features_known(engine: &Engine, org_id: i64, hub_id: &st
                     None => false,
                 };
                 if renamed {
-                    crate::changes::notify_id(engine, org_id, vec![crate::changes::Change::Net, crate::changes::Change::OrgInbox]);
+                    super::feeds::mentions_changed(engine, org_id);
                 }
                 // the feed's hub rows carry them (`net::block`): the desktop reads again when they are first known or have
                 // changed, and hears nothing of a refresh that says the same
