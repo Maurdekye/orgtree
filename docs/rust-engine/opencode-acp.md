@@ -58,6 +58,27 @@ waits the same way (**Waiting for Muse**) and asks again itself after 5, 15, 30 
 one read serves every agent on the user's own login that asks at the same time. Any other failed
 read is still a failed start. Proof: `proofs/muse-slow-start.mjs`.
 
+## Launch folders
+
+Each start of OpenCode, by a check or an agent, gets a folder `launch-<uuid>` in its profile, with
+its configuration, home, cache and temporary files. `runtime/opencode_launches.rs` deletes it when
+the start has ended. OpenCode runs a second process of its own (`serve --stdio`), which has a 6 MB
+library from the folder loaded until about 15 ms after the first process has ended (measured on
+2.0.28), so a failed deletion is tried again six times over about two and a half minutes and then
+logged once.
+
+What an ended engine left is removed two minutes after a start and then every hour, one folder
+every 100 ms: `launch-<uuid>` in `profiles/opencode-discovery` and in
+`profiles/opencode/<org>/<agent>/<generation>`, never one this engine still has. On
+Windows each file in it is opened for writing first, which fails for an open file, a running program
+and a loaded library; then the whole folder stays as it is until the next time. (Renaming the folder
+does not tell: Windows allows that while a program runs from it.)
+
+The checks give OpenCode one lasting folder for the library (`BUN_TMPDIR`,
+`opencode-discovery/unpacked`). It uses the file that is there, and writes it again when its size is
+wrong. A file older than 30 days goes, so an updated OpenCode leaves none behind. Agents do not share
+that folder: one could change the library another one loads. Proof: `proofs/opencode-leftovers.mjs`.
+
 ## Sessions and accounting
 
 Startup recovery does not wait for the first asynchronous provider discovery.

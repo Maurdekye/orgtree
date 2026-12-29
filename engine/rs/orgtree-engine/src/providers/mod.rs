@@ -2195,6 +2195,7 @@ pub fn publish(engine: &Engine) {
 #[logged]
 pub fn start(engine: &Arc<Engine>) {
     skills::retention::schedule(engine);
+    crate::runtime::opencode_launches::start(engine);
     let engine = engine.clone();
     tokio::spawn(async move {
         loop {
