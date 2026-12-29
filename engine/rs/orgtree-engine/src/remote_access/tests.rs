@@ -27,18 +27,18 @@ use crate::remote::testkit::{Root, DESKTOP_TOKEN};
 
 const PC: &str = "Orgtree desktop (PC-DANA)";
 
-struct Host {
-    engine: Arc<Engine>,
+pub(crate) struct Host {
+    pub(crate) engine: Arc<Engine>,
     /// the listener the app itself uses
-    app: SocketAddr,
+    pub(crate) app: SocketAddr,
     /// the remote door
-    door: SocketAddr,
+    pub(crate) door: SocketAddr,
     http: reqwest::Client,
     tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl Host {
-    async fn start(root: &Root) -> Host {
+    pub(crate) async fn start(root: &Root) -> Host {
         let mut engine = Engine::for_tests(root.0.clone());
         let e = Arc::get_mut(&mut engine).unwrap();
         e.cfg.desktop_token = DESKTOP_TOKEN.into();
@@ -67,20 +67,20 @@ impl Host {
     }
 
     /// An organization of this desktop; answers its uuid.
-    fn org(&self, id: i64, slug: &str) -> String {
+    pub(crate) fn org(&self, id: i64, slug: &str) -> String {
         let uuid = uuid::Uuid::new_v4().to_string();
         self.engine.orgs.insert(crate::orgs::provisional(id, uuid.clone(), slug.into(), slug.into()));
         uuid
     }
 
     /// An organization other computers may open.
-    fn shared(&self, id: i64, slug: &str) -> String {
+    pub(crate) fn shared(&self, id: i64, slug: &str) -> String {
         let uuid = self.org(id, slug);
         self.engine.access.set_open(&uuid, true).unwrap();
         uuid
     }
 
-    async fn call(&self, to: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: Option<Value>) -> (u16, Value) {
+    pub(crate) async fn call(&self, to: SocketAddr, method: &str, path: &str, headers: &[(&str, &str)], body: Option<Value>) -> (u16, Value) {
         let mut request = self.http.request(method.parse().unwrap(), format!("http://{to}{path}"));
         for (name, value) in headers {
             request = request.header(*name, *value);
@@ -95,12 +95,12 @@ impl Host {
     }
 
     /// One request at the door with `token` as another computer sends it.
-    async fn door(&self, method: &str, path: &str, token: &str, body: Option<Value>) -> (u16, Value) {
+    pub(crate) async fn door(&self, method: &str, path: &str, token: &str, body: Option<Value>) -> (u16, Value) {
         self.call(self.door, method, path, &[("authorization", &format!("Bearer {token}"))], body).await
     }
 
     /// One request as this desktop's own app makes it: its token, on its own listener.
-    async fn owner(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
+    pub(crate) async fn owner(&self, method: &str, path: &str, body: Option<Value>) -> (u16, Value) {
         self.call(self.app, method, path, &[(crate::http::TOKEN_HEADER, DESKTOP_TOKEN)], body).await
     }
 

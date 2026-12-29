@@ -25,6 +25,12 @@ export const LINK_MIME = 'x-scheme-handler/orgtree'
 export const INVITE_ENTRY = 'dev.orgtree.mailhub-invite.desktop'
 export const INVITE_MIME = 'application/vnd.orgtree.mailhub-invite+json'
 export const INVITE_MIME_XML = 'orgtree-mailhub-invite.xml'
+/** The invite files this app opens: their type, what a file manager calls them, and their ending. */
+export const INVITE_TYPES = [
+  { mime: INVITE_MIME, name: 'Mail hub invite', ext: 'mailhub-invite' },
+  { mime: 'application/vnd.orgtree.org-invite+json', name: 'Orgtree invite (org access)', ext: 'org-invite' },
+  { mime: 'application/vnd.orgtree.orgtree-invite+json', name: 'Orgtree invite (full access)', ext: 'orgtree-invite' },
+] as const
 export const APP_ENTRY = 'orgtree.desktop'
 const APP_ICON_REL = path.join('icons', 'hicolor', '256x256', 'apps', 'orgtree.png')
 const DEFAULTS = '[Default Applications]'
@@ -469,22 +475,24 @@ export function registerLinuxOrgtreeApp(o: LinuxAppEntryInputs): LinuxAppEntryRe
   return { entry: entryStatus, icon }
 }
 
-/** Shared-mime-info XML associating `*.mailhub-invite` with `INVITE_MIME`. */
+/** Shared-mime-info XML of the invite files (`INVITE_TYPES`). */
 export function inviteMimeXmlText(): string {
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     '<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">',
-    `  <mime-type type="${INVITE_MIME}">`,
-    '    <comment>Mail hub invite</comment>',
-    '    <sub-class-of type="application/json"/>',
-    '    <glob pattern="*.mailhub-invite"/>',
-    '  </mime-type>',
+    ...INVITE_TYPES.flatMap(type => [
+      `  <mime-type type="${type.mime}">`,
+      `    <comment>${type.name}</comment>`,
+      '    <sub-class-of type="application/json"/>',
+      `    <glob pattern="*.${type.ext}"/>`,
+      '  </mime-type>',
+    ]),
     '</mime-info>',
     '',
   ].join('\n')
 }
 
-/** Desktop handler entry for `.mailhub-invite` files (Open With without forcing default). */
+/** Desktop handler entry for invite files (Open With without forcing default). */
 export function inviteEntryText(o: { program: string; extracted: boolean; version: string }): string {
   const exec = `${o.extracted ? 'env APPIMAGE_EXTRACT_AND_RUN=1 NO_CLEANUP=1 ' : ''}${desktopExecArg(o.program)} %f`
   return [
@@ -493,13 +501,13 @@ export function inviteEntryText(o: { program: string; extracted: boolean; versio
     'Name=Orgtree',
     'NoDisplay=true',
     `Exec=${exec}`,
-    `MimeType=${INVITE_MIME};`,
+    `MimeType=${INVITE_TYPES.map(type => `${type.mime};`).join('')}`,
     `X-Orgtree-Version=${o.version.replace(/[^0-9A-Za-z.+-]/g, '')}`,
     '',
   ].join('\n')
 }
 
-/** Register `.mailhub-invite` on Linux as an Open With handler without touching
+/** Register the invite files on Linux as an Open With handler without touching
  *  `mimeapps.list` defaults, so Orgtree and Hubchat coexist cleanly and the OS
  *  chooses the default (USER 2026-12-15 mee4bf758c437). */
 export function registerLinuxInviteFile(o: LinuxLinkInputs): { entry: 'written' | 'current' | 'skipped'; mime: 'written' | 'current' | 'skipped' } {

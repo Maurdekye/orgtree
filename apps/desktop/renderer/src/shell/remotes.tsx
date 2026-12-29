@@ -13,7 +13,10 @@ import { SetRow } from '../canvas/settingskit'
 import { useContextMenu } from '../canvas/contextmenu'
 import { ageTitle } from '../canvas/listage'
 import { RemoteIcon } from '../icons'
-import { addRemote, addressWithCode, addressWithPort, STANDALONE_PORT, getPeople, getShownAs, noLongerShared, patchRemote, remoteBanner, remoteOfOrg, removeRemote, retryRemote,
+import { AccessBadge } from '../canvas/accessbadge'
+import { openInviteFileDialog, requestOfFile } from '../canvas/invitefiledialog'
+import { INVITE_ACCEPT } from '../orgtreeinvites'
+import { accessOf, addRemote, addressWithCode, addressWithPort, STANDALONE_PORT, getPeople, getShownAs, noLongerShared, patchRemote, remoteBanner, remoteOfOrg, removeRemote, retryRemote,
   setShownAs, stateWord, transportLabel, useRemotes, type PeopleView, type RemoteView } from '../remotes'
 
 const clock = (iso: string): string => {
@@ -21,6 +24,21 @@ const clock = (iso: string): string => {
   return Number.isNaN(at.getTime()) ? iso : at.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }
 const message = (e: unknown): string => e instanceof Error ? e.message : String(e)
+
+/** The canonical way in: an invite file somebody sent. Its own window explains it before anything connects. */
+function InviteFileRow({ busy, close }: { busy: boolean; close: () => void }) {
+  const input = useRef<HTMLInputElement>(null)
+  return <div className="ls-add remote-invite" role="group" aria-label="Open an invite file">
+    <SetRow label="Invite file" hint="The .org-invite or .orgtree-invite file you were sent. You see what it gives before you connect.">
+      <button type="button" className="primary" disabled={busy} onClick={() => input.current?.click()}>Choose invite file...</button>
+      <input ref={input} type="file" hidden accept={INVITE_ACCEPT} aria-label="Invite file" onChange={(e) => {
+        const file = e.target.files?.[0]
+        if (file) void requestOfFile(file).then((request) => { close(); openInviteFileDialog(request) })
+      }} />
+    </SetRow>
+    <p className="dim remote-by-hand">Or connect by hand:</p>
+  </div>
+}
 
 /** Add a remote engine, or (with `replace`) give a connection a new token.
  *  The engine checks everything before it saves; a refusal's sentence is shown
@@ -50,6 +68,7 @@ export function RemoteEngineDialog({ close, replace }: { close: () => void; repl
   const onEnter = (e: KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); void submit() } }
   return (
     <ProviderDialog title={replace ? `Replace the token of ${replace.name}` : 'Add a remote engine'} busy={busy} close={close}>
+      {!replace && <InviteFileRow busy={busy} close={close} />}
       <div className="ls-add remote-add" role="group" aria-label={replace ? 'Replace a remote engine token' : 'Add a remote engine'}>
         {!replace && <SetRow label="Address" hint={`Where the standalone engine listens, as this computer reaches it. Without a port, ${STANDALONE_PORT} is filled in.`}>
           <input data-streamer-field="ip" type="text" aria-label="Engine address" spellCheck={false} value={url}
@@ -154,6 +173,7 @@ export function RemoteGroupHead({ remote }: { remote: RemoteView }) {
       onContextMenu={(e) => menu.open(e, entries())}>
       <RemoteIcon fontSize="inherit" />
       <span className="org-remote-head-name">{remote.name}</span>
+      <AccessBadge access={accessOf(remote)} />
       {word && <span className="org-remote-head-state">{word}</span>}
       {actions.error && <span className="ask-warn" role="alert">{actions.error}</span>}
     </div>
@@ -239,6 +259,9 @@ export function RemoteDetails({ remote, actions, close }: { remote: RemoteView; 
           hint={remote.version_differs
             ? `This app is ${remote.app_version}; some things may not work until both run the same version.` : undefined}>
           <span>{remote.version ?? 'unknown'}</span>
+        </SetRow>
+        <SetRow label="Access" hint={accessOf(remote) === 'org' ? 'To upgrade, open an .orgtree-invite file from the same Orgtree, or use a full access token under Replace token.' : undefined}>
+          <AccessBadge access={accessOf(remote)} />
         </SetRow>
         <SetRow label="Signed in as"
           hint={remote.scope === 'member'

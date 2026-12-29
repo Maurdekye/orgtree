@@ -7,7 +7,7 @@ Up: [orgtree-app-settings](../SKILL.md)
 
 # Remote access
 
-Remote access lets another computer that runs Orgtree open an organization of this desktop and work in it as the user does. It is off until the user turns it on for one organization, and it is the user's alone: no agent tool turns it on, adds a computer or makes a code. Agents explain these controls; the user operates them. It exists on a desktop's own engine only. A standalone (headless) engine has client tokens instead, and an organization that itself runs on a remote engine cannot be passed on, so neither shows these controls.
+Remote access lets another computer that runs Orgtree open an organization of this desktop and work in it as the user does. It is off until the user turns it on for one organization, and it is the user's alone: no agent tool turns it on, adds a computer or makes an invite or a code. The way to let somebody in is an [invite file](../app-invite-files/SKILL.md). Agents explain these controls; the user operates them. It exists on a desktop's own engine only. A standalone (headless) engine has client tokens instead, and an organization that itself runs on a remote engine cannot be passed on, so neither shows these controls.
 
 Two screens hold it. Each organization's switch and computers are in Org settings > Connections ([connections](../../mailhub/org-connections/SKILL.md)), in the group **Remote access**. What is the same for every organization is in App settings > **Remote access**. The other computer adds this one from its homepage ([homepage](../../app-shell/homepage/SKILL.md), Remote engines).
 
@@ -30,13 +30,17 @@ While it is on, the group shows these rows:
 | **Address** | Where the other computer connects, with **Copy**. There is one row for each place it listens. **Address on this private network** is marked as not encrypted (http). The address `http://127.0.0.1:(port)` is marked "This computer only: for an SSH tunnel or a local https proxy": the other computer types the tunnel's or the proxy's address, not this one. When this computer cannot listen, the reason stands here: the port is taken by another program, or the computer has no address other computers could reach. |
 | **Windows Firewall is blocking this** | Shown when Orgtree reads that the rules are missing. **Allow** asks Windows again. |
 | **Computers** | Every computer that has this organization: the name others see for it, what the computer calls itself, when it was added, and "connected since" or when it was last seen. **Revoke** asks first. It takes the computer out of every organization of this desktop, not only this one, and ends its connections at once. It cannot take back what was copied or changed while the computer had access: a user who stopped trusting it should also change the sign-ins and keys on this computer, as after removing somebody's SSH key. |
-| **Let another computer in** | **Add a computer...** opens the dialog below. |
+| **Open invites** | Invite files that can still be used, with **Revoke**. Shown while there is one. |
+| **Let another computer in** | **Create invite file...**: the recommended way, see [invite files](../app-invite-files/SKILL.md). |
+| **By hand** | **Add a computer...** opens the dialog below. |
 
 Turning the switch off disconnects the computers that are connected (the question says how many lose it) and keeps the list, so turning it on again lets the same computers back in.
 
 While another computer is connected, the organization's status bar shows a chip, "1 computer connected", with who in its tooltip. A click opens this tab.
 
-## Add a computer
+## Add a computer by hand
+
+For an older Orgtree on the other computer, or a computer that was already added. Otherwise recommend an invite file.
 
 Each opening of the dialog makes one new code.
 
@@ -79,5 +83,6 @@ Streamer mode treats the addresses and a computer's own name as host fields, the
 
 ## See also
 
+- [orgtree-app-invite-files](../app-invite-files/SKILL.md)
 - [orgtree-org-connections](../../mailhub/org-connections/SKILL.md)
 - [orgtree-homepage](../../app-shell/homepage/SKILL.md)

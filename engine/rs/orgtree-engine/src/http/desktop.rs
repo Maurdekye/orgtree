@@ -56,14 +56,14 @@ pub async fn shutdown(State(e): State<Arc<Engine>>) -> Json<Value> {
 }
 
 /// What this engine is. `mode` says how it is reached: `standalone` (an engine that runs by
-/// itself), `host` (a desktop's remote door: the answer to another computer) or `desktop` (a
+/// itself), `host` (the answer to a computer that may open single organizations, from either kind) or `desktop` (a
 /// desktop's own listener). `computer` is this computer's name.
 #[logged]
 pub async fn host(State(e): State<Arc<Engine>>, scope: Option<axum::Extension<crate::client_tokens::Scope>>) -> Json<Value> {
     use crate::client_tokens::Scope;
     let st = e.providers.state.load();
-    let mode = if e.cfg.standalone { "standalone" }
-        else if matches!(scope, Some(axum::Extension(Scope::Member { .. } | Scope::Invitation { .. }))) { "host" }
+    let mode = if matches!(scope, Some(axum::Extension(Scope::Member { .. } | Scope::Invitation { .. }))) { "host" }
+        else if e.cfg.standalone { "standalone" }
         else { "desktop" };
     Json(json!({
         "mode": mode,

@@ -30,9 +30,10 @@ const LABEL_VERSION: u8 = 3;
 /// What a named client token may do. `Viewer` is read-only for one org
 /// (`http/viewer.rs` lists its routes). The bootstrap key is always `Full`.
 ///
-/// `Member` and `Invitation` exist only on a hosting desktop's remote door
+/// `Member` and `Invitation` are a hosting desktop's, at its remote door
 /// (`remote_access/`): a computer the owner let in, and the one-time code that
-/// lets one in. A standalone engine never makes either.
+/// lets one in. A standalone engine has members too, let in with an invite to
+/// single organizations (`invites/`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
     Full,
@@ -44,6 +45,9 @@ pub enum Scope {
     /// It reads `/api/desktop/alive` and `/api/host` and makes one client for
     /// this organization (its uuid).
     Invitation { org: String },
+    /// No token at all: one of the two requests of somebody who holds an invite file
+    /// (`invites/api.rs` `stranger`), whose handlers look at the invite themselves.
+    Stranger,
 }
 
 #[derive(Clone, Serialize, Deserialize)]

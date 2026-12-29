@@ -109,6 +109,8 @@ pub fn router(engine: Arc<Engine>) -> Router {
         // the remote engines this desktop is connected to (remote/api.rs; 404 on a standalone engine)
         .route("/api/remotes", get(crate::remote::api::list).post(crate::remote::api::add))
         .route("/api/remotes/shown-as", axum::routing::put(crate::remote::api::shown_as))
+        .route("/api/remotes/invite", post(crate::remote::invite::accept))
+        .route("/api/remotes/invite/look", post(crate::remote::invite::look))
         .route("/api/remotes/{id}", axum::routing::patch(crate::remote::api::update).delete(crate::remote::api::remove))
         .route("/api/remotes/{id}/retry", post(crate::remote::api::retry))
         .route("/api/remotes/{id}/people", get(crate::remote::api::people))
@@ -118,6 +120,13 @@ pub fn router(engine: Arc<Engine>) -> Router {
         // what this desktop lets other computers open (remote_access/api.rs; the owner's own, 404 on a standalone engine)
         .route("/api/remote-access", get(crate::remote_access::api::overview).put(crate::remote_access::api::listening))
         .route("/api/remote-access/stop", post(crate::remote_access::api::stop))
+        .route("/api/remote-access/invites", get(crate::invites::api::owner_list).post(crate::invites::api::owner_make))
+        .route("/api/remote-access/invites/{id}", delete(crate::invites::api::owner_revoke))
+        // the same on a standalone engine, and the two requests of whoever holds an invite file (invites/api.rs)
+        .route("/api/standalone/invites", get(crate::invites::api::list).post(crate::invites::api::create))
+        .route("/api/standalone/invites/{id}", delete(crate::invites::api::revoke))
+        .route("/api/orgtree-invite/hello", post(crate::invites::api::hello).layer(axum::extract::DefaultBodyLimit::max(4096)))
+        .route("/api/orgtree-invite/redeem", post(crate::invites::api::redeem).layer(axum::extract::DefaultBodyLimit::max(4096)))
         .route("/api/remote-access/orgs/{slug}", get(crate::remote_access::api::org).put(crate::remote_access::api::switch))
         .route("/api/remote-access/orgs/{slug}/invitations", post(crate::remote_access::api::invite))
         .route("/api/remote-access/orgs/{slug}/invitations/{id}", delete(crate::remote_access::api::withdraw))
@@ -438,6 +447,9 @@ async fn guard(State(engine): State<Arc<Engine>>, mut req: Request, next: Next) 
             Ok(origin) => origin,
             Err(refusal) => return refusal,
         }
+    } else if engine.cfg.standalone && crate::invites::api::stranger(req.method(), req.uri().path()) {
+        req.extensions_mut().insert(crate::client_tokens::Scope::Stranger);
+        None
     } else if engine.cfg.standalone {
         match standalone_scope(&engine, &req) {
             Some((scope, origin)) => {
@@ -447,7 +459,14 @@ async fn guard(State(engine): State<Arc<Engine>>, mut req: Request, next: Next) 
                 req.extensions_mut().insert(scope);
                 Some(origin)
             }
-            None => None,
+            None => {
+                let connection = req.extensions().get::<axum::extract::ConnectInfo<crate::client_tokens::transport::ClientInfo>>().map(|info| info.0.0.clone());
+                match connection.and_then(|connection| crate::remote_access::standalone_member(&engine, &mut req, &connection)) {
+                    Some(Ok(origin)) => origin,
+                    Some(Err(refusal)) => return refusal,
+                    None => None,
+                }
+            }
         }
     } else {
         // This engine's own desktop is the only caller it has; a request without its token ends in `guarded`.
@@ -487,6 +506,7 @@ fn quiet_body(path: &str, headers: &axum::http::HeaderMap) -> bool {
         // A key or a one-time code is shown once, in an answer of these routes; omit their bodies
         // before auth and on rejected/unrecognized descendants too.
         || path == "/api/local-mcp" || path.starts_with("/api/local-mcp/")
+        || path == "/api/standalone/invites" || path.starts_with("/api/standalone/invites/") || path.starts_with("/api/orgtree-invite/")
         || path == "/api/remote-access" || path.starts_with("/api/remote-access/")
         // Mail hub invite codes and access tokens: typed, or a whole invite file as one string, in a request; shown once
         // in an answer, also inside a setup or QR address.
@@ -601,7 +621,7 @@ async fn guarded(engine: Arc<Engine>, req: Request, next: Next) -> Response {
     // through by the door's own rules, and it is served here and nowhere else.
     let door = req.extensions().get::<ConnectInfo<crate::client_tokens::transport::ClientInfo>>().is_some_and(|c| c.0.0.door);
     // A computer that was let in: every JSON answer to it passes `remote_access::shown` (below).
-    let member = door && matches!(req.extensions().get::<crate::client_tokens::Scope>(), Some(crate::client_tokens::Scope::Member { .. }));
+    let member = matches!(req.extensions().get::<crate::client_tokens::Scope>(), Some(crate::client_tokens::Scope::Member { .. }));
     // Where the request belongs (remote/relay.rs). A request for a remote engine is carried
     // there with its body streamed and never logged: only its REQUEST/RESPONSE/RELAY lines are.
     // Nothing that came in through the door is carried on: a hosting desktop is no way into the

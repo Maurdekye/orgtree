@@ -27,7 +27,7 @@ use crate::orgs::OrgHandle;
 /// Only this desktop itself: not a standalone engine (it has client tokens for this), and
 /// never a request that came with a token scope (the door's requests all do).
 #[nolog]
-fn owner(engine: &Engine, scope: &Option<Extension<Scope>>) -> ApiResult<()> {
+pub fn owner(engine: &Engine, scope: &Option<Extension<Scope>>) -> ApiResult<()> {
     if engine.cfg.standalone {
         return Err(ApiError::not_found(text::NOT_A_DESKTOP));
     }
@@ -49,7 +49,7 @@ fn has(row: &Value, org_uuid: &str) -> bool {
 
 /// A computer's row as the owner's app is shown it: its organizations by their names here.
 #[nolog]
-fn shown(engine: &Engine, row: &Value) -> Value {
+pub fn shown(engine: &Engine, row: &Value) -> Value {
     let mut row = row.clone();
     let slugs: Vec<String> = engine.orgs.all().into_iter().filter(|org| has(&row, &org.uuid)).map(|org| org.slug.clone()).collect();
     row["orgs"] = json!(slugs);
@@ -169,7 +169,9 @@ pub async fn listening(State(engine): State<Arc<Engine>>, scope: Option<Extensio
 #[nolog]
 pub async fn stop(State(engine): State<Arc<Engine>>, scope: Option<Extension<Scope>>) -> ApiResult<Json<Value>> {
     owner(&engine, &scope)?;
-    for org in engine.access.registry.stop_all()? {
+    let stopped = engine.access.registry.stop_all()?;
+    engine.access.invites.unshare(&stopped, chrono::Utc::now())?;
+    for org in stopped {
         record(&engine, &org, "off", None, crate::caller::via());
     }
     settled(&engine).await;
@@ -207,6 +209,9 @@ pub async fn switch(State(engine): State<Arc<Engine>>, Path(slug): Path<String>,
         lifecycle::way_in(&lifecycle::read(&engine).await, engine.access.registry.listen()).map_err(ApiError::conflict)?;
     }
     if engine.access.registry.set_open(&org.uuid, body.on)? {
+        if !body.on {
+            engine.access.invites.unshare(&[org.uuid.clone()], chrono::Utc::now())?;
+        }
         record(&engine, &org.uuid, if body.on { "on" } else { "off" }, None, crate::caller::via());
         if body.on {
             // the desktop lets the door in just before it asks for this (one prompt): what the

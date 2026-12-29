@@ -452,6 +452,29 @@ impl Registry {
         Ok(Some(row))
     }
 
+    /// Make a computer with these organizations (an invite's, `invites/`): its row and its own token, shown once.
+    pub fn admit(&self, name: &str, orgs: Vec<String>) -> Result<Value, ApiError> {
+        if !valid_name(name) || orgs.is_empty() || !orgs.iter().all(|org| valid_org(org)) {
+            return Err(ApiError::bad_request("a computer has a name and at least one organization"));
+        }
+        let mut state = self.lock()?;
+        if orgs.iter().any(|org| state.computers_of(org) >= MAX_COMPUTERS) {
+            return Err(ApiError::conflict(text::TOO_MANY_COMPUTERS));
+        }
+        let mut bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        let token = hex::encode(bytes);
+        let record = Computer { id: uuid::Uuid::new_v4().to_string(), name: name.to_string(), label: None, orgs, hash: hash(&token),
+            created_at: Utc::now().to_rfc3339(), last_seen_at: None };
+        let mut next = state.saved.clone();
+        next.clients.push(record.clone());
+        self.commit(&mut state, next)?;
+        let mut row = state.row(&record);
+        row["token"] = json!(token);
+        tracing::info!(client_id = %record.id, "remote access computer added with an invite");
+        Ok(row)
+    }
+
     /// Take a code back before it was used; answers the organization it was for.
     pub fn withdraw(&self, invitation_id: &str) -> Result<Option<String>, ApiError> {
         let mut state = self.lock()?;

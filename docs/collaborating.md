@@ -201,6 +201,15 @@ From Orgtree 4.6.0 a desktop can let other computers that run Orgtree open one o
 
 The list of organizations decides what the other computer's window shows, and its window cannot change your app-wide settings. Its **Usage** panel shows your accounts' usage (from 4.6.2 on both computers), without your e-mail addresses; refreshing it is left to you. Both keep its work in the organizations you shared. Neither is a wall around the rest of your computer.
 
+From Orgtree 4.20.0 the way to let somebody in is an **invite file**: you create it, send it, and the other person opens it with a double-click. It holds the addresses and a one-time code, so nothing has to be typed or explained. Both computers need 4.20.0; with an older Orgtree on either side, connect them [by hand](#by-hand).
+
+| Invite file | Badge | What it gives |
+| --- | --- | --- |
+| `*.org-invite` | Org access | The organizations you choose, and nothing app-wide. |
+| `*.orgtree-invite` | Full access | Every organization of that Orgtree, now and later, creating new ones, and its app settings with the provider sign-ins. |
+
+What the file says counts, not its name: an invite that gives full access is refused when somebody renamed it to `.org-invite`.
+
 ### On the computer that has the organization
 
 1. The two computers need a way to reach each other. Choose it in App settings > **Remote access**, under **Where it listens**. There are three places, each with its own switch:
@@ -210,17 +219,20 @@ The list of organizations decides what the other computer's window shows, and it
 
    It never listens on a public address by itself.
 2. Open the organization's settings > **Connections**. Under **Remote access** turn on **Let other computers open this organization**. On Windows, Windows asks for an administrator's permission to add the firewall rules (if you answer No, nothing changes and the switch stays off).
-3. Choose **Add a computer...**. The dialog shows this computer's address and a one-time code, and both in one line with **Copy both**. Send that line to whoever sits at the other computer. The code works once, for one computer, for 15 minutes.
+3. Choose **Create invite file...**. Tick the organizations the other computer may open, choose how long the invite can be used (1 hour, 1 day or 7 days) and add a note if you like. The dialog shows which of your addresses go into the file. If you use a tunnel or proxy, type its address there.
+4. Send the saved file to the one person it is for. It works once, for one computer. **Treat it like a password until it has been used**: whoever opens it first is let in.
+
+Until it is used, the invite stands under **Open invites** with **Revoke**. Turning the switch off, or **Stop all remote access**, also ends the open invites.
 
 The group then lists the computers that have this organization: the name others see for each, since when it is connected or when it was last seen, and **Revoke**. Revoke asks first; it takes the computer out of every organization of yours and disconnects it at once. Revoking ends its access from then on. It cannot take back what was copied or changed while the computer had access: if you stopped trusting it, also change the provider sign-ins and keys on your computer, as you would after removing somebody's SSH key. While another computer is connected, the organization's status bar shows "1 computer connected".
 
-To let a computer you already added into a second organization, turn that organization's switch on, choose **Add a computer...** there and use **Give access** beside the computer. No code is needed.
+To let a computer you already added into a second organization, turn that organization's switch on, choose **Add a computer...** there and use **Give access** beside the computer. No code is needed. An invite file for another organization does the same: opened on that computer, it adds the organization to the connection it has.
 
 Turning the switch off disconnects everybody from that organization and keeps the list of computers, so turning it on again lets the same computers back in. App settings > **Remote access** shows where this computer listens, the port (7431 unless you change it), what it does now, the organizations that are shared, and **Stop all remote access**, which turns every switch off. Nothing listens while no organization is shared.
 
 On Windows, if the group says **Windows Firewall is blocking this**, choose **Allow**: the firewall rules are missing. If turning the switch on is refused because no other computer could reach this one, start Tailscale or choose another place to listen, as the sentence says.
 
-Agents cannot turn remote access on, add a computer or make a code.
+Agents cannot turn remote access on, add a computer, or make or use an invite. An agent that is given an invite file shows it to you.
 
 ### Without Tailscale
 
@@ -229,7 +241,7 @@ Both ways below use **This computer only**: Orgtree listens on `127.0.0.1` and a
 **Through an SSH tunnel.** The hosting computer runs an SSH server (on Windows: Settings > System > Optional features > OpenSSH Server) that the other computer can sign in to.
 
 1. On the other computer, open the tunnel and leave it running: `ssh -N -L 7431:127.0.0.1:7431 you@the-hosting-computer`. Use the port App settings > Remote access shows if it is not 7431.
-2. In **Add a remote engine...**, the address is `http://127.0.0.1:7431`, with the one-time code as the token. Connection details then says "This computer (forwarded port)".
+2. In **Add a remote engine...**, the address is `http://127.0.0.1:7431`, with the one-time code from **Add a computer...** as the token (see [By hand](#by-hand)). Connection details then says "This computer (forwarded port)".
 
 When the tunnel is closed, the window says the hosting computer is offline; it reconnects when the tunnel is back.
 
@@ -241,21 +253,37 @@ When the tunnel is closed, the window says the hosting computer is offline; it r
 
 On the other computer the address is the `https://` address that program gives you. The certificate must be one the other computer trusts, which those three provide; a self-signed one is refused.
 
-With **This computer only** as the one place it listens, **Add a computer...** shows no address and no line to copy: `127.0.0.1` would be the other computer itself there. It says to send your tunnel's address, and shows the one-time code. Send the `https://` address and the code; on the other computer the address goes into **Address** and the code into **Token**. For an SSH tunnel the address on the other computer is `http://127.0.0.1:7431`.
+Type that address into **Tunnel or proxy** when you create the invite file.
+
+By hand, with **This computer only** as the one place it listens, **Add a computer...** shows no address and no line to copy: `127.0.0.1` would be the other computer itself there. It says to send your tunnel's address, and shows the one-time code. Send the `https://` address and the code; on the other computer the address goes into **Address** and the code into **Token**. For an SSH tunnel the address on the other computer is `http://127.0.0.1:7431`.
 
 Such an address can be reached by anybody who knows it. What keeps them out is the token, which is long and random and cannot be guessed, and the door answers an address that keeps guessing "too many refused requests" for a minute. A computer you already let in is never shut out by somebody else's guessing.
 
 ### On the other computer
 
-1. On the Homepage choose **Add a remote engine...**.
-2. Paste the line you were sent into **Address**. It fills Address and Token. You can also type the address and put the code into Token, which is what you do when you were sent a tunnel's address and a code separately.
-3. Choose **Connect**. The hosting computer appears in the list under its name, with the organizations you were given. Open one like any organization.
+1. Open the invite file: double-click it, click its card in a chat, drag it into Orgtree, or choose it on the Homepage under **Add a remote engine...** > **Choose invite file...**.
+2. A window says whose Orgtree it is, what you will be able to open, until when the invite can be used and where it connects. Nothing is sent yet. These details come from the file, so go on only if you know who sent it.
+3. Choose **Connect**. The hosting computer appears in the list under its name, marked **Org access** or **Full access**. If the invite was for one organization, it opens at once.
+
+Connecting doesn't open your own computer to anyone.
+
+An invite that can't be used says why: it was already used, it ran out, or its owner took it back. Ask for a new one. When the other computer can't be reached, the invite isn't used up, so you can try again later. The code in the file goes only to the computer that made the invite: if a different one answers at the address, Orgtree notices before it sends the code.
+
+### By hand
+
+Without a file, for example with an older Orgtree on one side:
+
+1. On the computer that has the organization, choose **Add a computer...** under **Remote access**. The dialog shows this computer's address and a one-time code, and both in one line with **Copy both**. Send that line. The code works once, for one computer, for 15 minutes.
+2. On the other computer's Homepage choose **Add a remote engine...** and paste the line into **Address**. It fills Address and Token. When you were sent a tunnel's address and a code separately, type the address and put the code into **Token**.
+3. Choose **Connect**.
 
 If the code was already used or is older than 15 minutes, the dialog says "That code was already used or has run out. Ask for a new one."
 
+### In the window
+
 In such a window, what belongs to the hosting computer says so, as with any remote engine (see [Open it in the desktop app](standalone-engine.md#open-it-in-the-desktop-app)): folders are not opened on your computer, and provider sign-ins happen on the hosting computer. App settings shows the hosting computer's settings to read; a change is refused there. What you do is recorded under your computer's name, and the owner sees "User · (your computer's name)" on it. **Connection details** says "these organizations only".
 
-When the owner turns the switch off, the window says "(name) no longer shares this organization." When the hosting computer is off or asleep, the window says it is offline and reconnects by itself later. When the owner revoked your computer, ask for a new code: **Replace token** in Connection details takes it.
+When the owner turns the switch off, the window says "(name) no longer shares this organization." When the hosting computer is off or asleep, the window says it is offline and reconnects by itself later. When the owner revoked your computer, ask for a new invite file. It renews the connection you have.
 
 ## Let Claude Code control Orgtree
 

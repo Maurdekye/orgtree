@@ -17,6 +17,9 @@ import { remoteOfOrg, useRemotes } from '../remotes'
 import { addressAndCode, addressNote, addressToShare, onlyThisComputer, allowDoor, changeListening, listenOf, computerSeen, computersWord, connectedChip, doorTrouble, doorWord,
   getOrgAccess, getRemoteAccess, giveComputer, makeCode, removeDoorRules, revokeComputer, stopAllAccess, switchOrgAccess,
   turnOnOrgAccess, useRemoteAccess, validPort, type CodeView, type ComputerView, type DoorView, type ListenPatch, type OrgAccessView } from '../remoteaccess'
+import { openInvites, type OpenInvite } from '../orgtreeinvites'
+import { AccessBadge } from './accessbadge'
+import { CreateInviteDialog, OpenInvites } from './orgtreeinvitemake'
 import type { ToastFn } from '../types'
 
 const message = (e: unknown): string => e instanceof Error ? e.message : String(e)
@@ -34,7 +37,7 @@ const day = (iso: string): string => {
 function Computer({ computer, children }: { computer: ComputerView; children: ReactNode }) {
   return <li>
     <span className="remote-computer-text">
-      <span data-streamer-field="external">{computer.label}</span>
+      <AccessBadge access="org" /> <span data-streamer-field="external">{computer.label}</span>
       {computer.name !== computer.label && <span className="dim"> · <span data-streamer-field="ip">{computer.name}</span></span>}
       <span className="dim" title={ageTitle(computer.created_at)}> · added {day(computer.created_at)}</span>
       <span className="dim" title={ageTitle(computer.connected ? computer.connected_since : computer.last_seen_at)}> · {computerSeen(computer, time, day)}</span>
@@ -53,6 +56,8 @@ export function RemoteAccess({ slug, name, toast }: { slug: string; name: string
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState('')
   const [adding, setAdding] = useState(false)
+  const [inviting, setInviting] = useState(false)
+  const [invites, setInvites] = useState<OpenInvite[]>([])
   const [revoking, setRevoking] = useState<ComputerView | null>(null)
   const offered = !!overview && !!shared && !remote
   // the list is read again when anything it shows moved: the switch, who has
@@ -63,6 +68,7 @@ export function RemoteAccess({ slug, name, toast }: { slug: string; name: string
     if (!offered) return
     let alive = true
     getOrgAccess(slug).then((v) => { if (alive) setView(v) }, () => { /* keep what is shown */ })
+    openInvites().then((v) => { if (alive) setInvites(v.invites) }, () => { /* keep what is shown */ })
     return () => { alive = false }
   }, [slug, offered, moved])
   if (!overview || !shared || remote) return null
@@ -127,9 +133,15 @@ export function RemoteAccess({ slug, name, toast }: { slug: string; name: string
         </Computer>)}
       </ul>}
     </SetBlock>}
-    {on && <SetRow label="Let another computer in" hint="It needs this computer's address and a one-time code.">
-      <button type="button" className="primary" disabled={busy || !view} onClick={() => setAdding(true)}>Add a computer...</button>
+    {on && <OpenInvites invites={invites.filter((i) => i.access === 'full' || i.orgs.some((o) => o.slug === slug))} busy={busy} changed={setInvites} fail={setNote} />}
+    {on && <SetRow label="Let another computer in" hint="Send the invite file to one person. They open it in Orgtree, see what it gives, and connect.">
+      <button type="button" className="primary" disabled={busy || !view} onClick={() => setInviting(true)}>Create invite file...</button>
     </SetRow>}
+    {on && <SetRow label="By hand" hint="With this computer's address and a one-time code, or for a computer you already added.">
+      <button type="button" disabled={busy || !view} onClick={() => setAdding(true)}>Add a computer...</button>
+    </SetRow>}
+    {inviting && <CreateInviteDialog slug={slug} shared={overview.orgs.filter((o) => o.on)} door={door} toast={toast} close={() => setInviting(false)}
+      made={() => { openInvites().then((v) => setInvites(v.invites), () => { /* the list is read again with the next change */ }) }} />}
     {adding && view && <AddComputerDialog slug={slug} view={view} door={door} toast={toast}
       close={() => setAdding(false)} changed={setView} />}
     {revoking && <ConfirmModal title={`Revoke ${revoking.label}?`}

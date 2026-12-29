@@ -38,7 +38,7 @@ mod accounts;
 mod integration_tests;
 
 /// Tools that need no organization. On the engine-wide endpoint `ORG_TOOLS` come with them.
-const ORGLESS_TOOLS: &[&str] = &["orgtree_list_orgs", "orgtree_list_tiers", "orgtree_create_org", "orgtree_client_tokens", "orgtree_settings", "orgtree_accounts"];
+const ORGLESS_TOOLS: &[&str] = &["orgtree_list_orgs", "orgtree_list_tiers", "orgtree_create_org", "orgtree_client_tokens", "orgtree_invites", "orgtree_settings", "orgtree_accounts"];
 /// Tools served per org (`POST /api/orgs/{slug}/mcp`), and engine-wide with `org`.
 const ORG_TOOLS: &[&str] = &[
     "orgtree_chart", "orgtree_list_orgs", "orgtree_list_tiers", "orgtree_message", "orgtree_send_notice",
@@ -84,7 +84,7 @@ pub async fn handle(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, msg: &Va
 /// other programs manages no key.
 #[logged]
 fn offered(engine: &Engine, name: &str) -> bool {
-    name != "orgtree_client_tokens" || engine.cfg.standalone
+    !matches!(name, "orgtree_client_tokens" | "orgtree_invites") || engine.cfg.standalone
 }
 
 /// What `org` is to a tool on the engine-wide endpoint: `Some(true)` it must be given, `Some(false)`
@@ -219,6 +219,13 @@ fn cards(org_scoped: bool) -> Vec<Value> {
             json!({"action":{"type":"string","enum":["list","create","revoke"]},
                 "name":{"type":"string","minLength":1,"maxLength":100},"id":{"type":"string"},
                 "scope":{"type":"string","enum":["full","viewer"]},"org":{"type":"string"}}), &[]));
+    }
+    if names.contains(&"orgtree_invites") {
+        out.push(user_card("orgtree_invites",
+            "Invite files: the way to let another computer's Orgtree in. create answers content and file_name: save content under that name and send the file to one person, who opens it in Orgtree. It holds a one-time code: treat it like a password until it has been used. access says what it gives and is never assumed: org gives only the organizations in orgs (slugs); full gives every organization, now and later, and the app settings with the provider sign-ins, as you have them. addresses (required) is how other computers reach this engine: https, or http on a private network or Tailscale. valid is 1h, 1d (default) or 7d; name is what to call this engine there. list (default) shows the open invites, never a code; revoke needs id. A computer that came in is listed and revoked with orgtree_client_tokens.",
+            json!({"action":{"type":"string","enum":["list","create","revoke"]},"access":{"type":"string","enum":["org","full"]},
+                "orgs":{"type":"array","items":{"type":"string"}},"addresses":{"type":"array","items":{"type":"string"}},
+                "valid":{"type":"string","enum":["1h","1d","7d"]},"note":{"type":"string","maxLength":500},"name":{"type":"string","maxLength":60},"id":{"type":"string"}}), &[]));
     }
     for card in &mut out {
         card["inputSchema"]["additionalProperties"] = json!(false);
@@ -368,6 +375,7 @@ async fn dispatch(engine: &Arc<Engine>, org: Option<&Arc<OrgHandle>>, name: &str
         "orgtree_list_orgs" => return list_orgs(engine, org).await,
         "orgtree_create_org" => return create_org(engine, args).await,
         "orgtree_client_tokens" => return Ok(Done { text: serde_json::to_string(&crate::http::client_tokens::manage(engine, args).map_err(api)?)?, card: None, blocks: vec![] }),
+        "orgtree_invites" => return Ok(Done { text: serde_json::to_string(&crate::invites::api::manage(engine, args).map_err(api)?)?, card: None, blocks: vec![] }),
         "orgtree_settings" => return crate::util::boxed(||settings::run(engine, org, args)).await,
         "orgtree_accounts" => return crate::util::boxed(||accounts::run(engine, args)).await,
         _ => {}
@@ -661,7 +669,7 @@ mod tests {
             let name = card["name"].as_str().unwrap().to_string();
             let (org, required) = (&card["inputSchema"]["properties"]["org"], card["inputSchema"]["required"].as_array().cloned().unwrap_or_default());
             match name.as_str() {
-                "orgtree_list_orgs" | "orgtree_list_tiers" | "orgtree_create_org" => assert!(org.is_null(), "{name}: {org}"),
+                "orgtree_list_orgs" | "orgtree_list_tiers" | "orgtree_create_org" | "orgtree_invites" => assert!(org.is_null(), "{name}: {org}"),
                 // an organization of their own to filter by or to bind a token to
                 "orgtree_accounts" | "orgtree_client_tokens" | "orgtree_settings" => assert!(org.is_object() && !required.contains(&json!("org")), "{name}"),
                 _ => assert!(org["type"] == "string" && required.contains(&json!("org")), "{name}: {required:?}"),

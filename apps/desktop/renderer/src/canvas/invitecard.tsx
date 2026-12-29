@@ -14,6 +14,7 @@ import { downloadFile } from './filedownload'
 import { hubStatusText } from './hubstatus'
 import { openInviteFileDialog } from './invitefiledialog'
 import { useOrgHubs, useOwnHubAddresses } from './orghubs'
+import { isOrgtreeInviteFile, OrgtreeInviteCard } from './orgtreeinvitecard'
 
 type Read = { st: 'loading' | 'away' } | { st: 'ok'; preview: ParsedInvitePreview } | { st: 'bad'; why: string }
 interface Try { busy: boolean; error?: string; joined?: string }
@@ -26,7 +27,7 @@ const put = <T,>(map: Map<string, T>, key: string, value: T) => { map.set(key, v
 
 /** Named as an invite file, small enough to be one, and served by the engine's file route. */
 export const isInviteFile = (name: string | null | undefined, bytes: number | null | undefined, href: string): boolean =>
-  isInviteFileName(name) && (bytes == null || bytes <= INVITE_FILE_MAX_BYTES) && /^\/api\/orgs\/[^/]+\//.test(href)
+  isOrgtreeInviteFile(name, bytes, href) || isInviteFileName(name) && (bytes == null || bytes <= INVITE_FILE_MAX_BYTES) && /^\/api\/orgs\/[^/]+\//.test(href)
 
 /** Read the file and remember what the card shows of it. Its text goes to the caller only: it holds the invite code. */
 async function readInvite(href: string): Promise<string | null> {
@@ -78,8 +79,15 @@ export function inviteView(file: ParsedInvitePreview, hubs: readonly NetHub[] | 
   }
 }
 
-/** `fallback`: the file's ordinary card, with a note on why it isn't an invite's. */
-export function InviteCard({ href, name, note, fallback }: { href: string; name: string; note?: string | null; fallback: (note?: string) => ReactNode }) {
+interface CardProps { href: string; name: string; note?: string | null; fallback: (note?: string) => ReactNode }
+
+/** The card of an invite file: to a mail hub, or to another computer's Orgtree. `fallback`: the file's ordinary card,
+ *  with a note on why it isn't an invite's. */
+export function InviteCard(props: CardProps) {
+  return isOrgtreeInviteFile(props.name, null, props.href) ? <OrgtreeInviteCard {...props} /> : <HubInviteCard {...props} />
+}
+
+function HubInviteCard({ href, name, note, fallback }: CardProps) {
   const slug = decodeURIComponent(href.split('/')[3] ?? '')
   // an organization on another computer keeps its own hubs: that engine takes no invite from here
   const away = !!remoteOfOrg(useRemotes(), slug)

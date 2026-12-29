@@ -187,7 +187,7 @@ pub async fn probe(address: &Address, token: &Token, timing: &Timing, name: &str
 
 /// At most `cap` bytes of a response body.
 #[nolog]
-async fn read_capped(mut response: reqwest::Response, cap: usize) -> Result<Vec<u8>, ()> {
+pub async fn read_capped(mut response: reqwest::Response, cap: usize) -> Result<Vec<u8>, ()> {
     let mut out = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(|_| ())? {
         if out.len() + chunk.len() > cap {

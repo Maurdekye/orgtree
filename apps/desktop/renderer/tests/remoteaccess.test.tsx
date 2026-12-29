@@ -72,6 +72,8 @@ function world(t: TestContext, answer: (call: Call) => unknown) {
   globals.fetch = async (input: unknown, init?: RequestInit) => {
     const url = String(input)
     if (url === '/api/app/records') return new Response(JSON.stringify(copy))
+    // the open invite files have their own tests (orgtreeinvites.test.tsx)
+    if (url === '/api/remote-access/invites' && !init?.method) return new Response(JSON.stringify({ invites: [] }))
     const call = { url, method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined }
     calls.push(call)
     log.push(`${call.method} ${url}`)
@@ -216,7 +218,7 @@ test('the block: the switch and its hint; then the address, the computers and Re
   // the engine pushes what is so now
   await w.push({ remote_access: overview(true, door(), listed) })
   assert.equal(toggle().checked, true)
-  assert.deepEqual(labels(), ['Let other computers open this organization', 'Address', 'Computers', 'Let another computer in'])
+  assert.deepEqual(labels(), ['Let other computers open this organization', 'Address', 'Computers', 'Let another computer in', 'By hand'])
   const row = (label: string) => [...block().querySelectorAll('.set-row')].find((el) => el.querySelector('.set-label')!.textContent!.trim() === label) as HTMLElement
   const address = row('Address').querySelector('.chip')!
   assert.equal(address.textContent, URL)
@@ -224,8 +226,8 @@ test('the block: the switch and its hint; then the address, the computers and Re
   assert.match(row('Address').textContent!, /Tailscale/)
   const rows = () => [...block().querySelectorAll('.remote-computers li')]
   assert.equal(rows().length, 2)
-  assert.match(rows()[0]!.textContent!, /^Dana · Orgtree desktop \(LAPTOP\) · added .+ · connected since .+Revoke$/)
-  assert.match(rows()[1]!.textContent!, /^Orgtree desktop \(STUDIO\) · added .+ · last seen .+Revoke$/, 'a computer nobody renamed is named once')
+  assert.match(rows()[0]!.textContent!, /^Org access Dana · Orgtree desktop \(LAPTOP\) · added .+ · connected since .+Revoke$/)
+  assert.match(rows()[1]!.textContent!, /^Org access Orgtree desktop \(STUDIO\) · added .+ · last seen .+Revoke$/, 'a computer nobody renamed is named once')
   assert.equal(rows()[0]!.querySelector('[data-streamer-field="ip"]')!.textContent, 'Orgtree desktop (LAPTOP)', 'its own name is a host field')
   assert.equal(rows()[0]!.querySelector('[data-streamer-field="external"]')!.textContent, 'Dana')
   // Revoke asks first, and says what goes
@@ -343,7 +345,7 @@ test('Add a computer: the address, a code that is shown once, both in one line; 
   // a computer that already has another organization here: this one at once, with no code
   const list = () => [...dialog().querySelectorAll('.remote-computers li')]
   assert.equal(list().length, 1)
-  assert.match(list()[0]!.textContent!, /^Lee · Orgtree desktop \(STUDIO\) · added .+Give access$/)
+  assert.match(list()[0]!.textContent!, /^Org access Lee · Orgtree desktop \(STUDIO\) · added .+Give access$/)
   w.log.length = 0
   await inAct(() => { button('Give access', dialog()).click() })
   await inAct(() => flush(10))

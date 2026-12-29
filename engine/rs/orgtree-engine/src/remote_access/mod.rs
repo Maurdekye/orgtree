@@ -37,7 +37,7 @@ pub mod registry;
 pub mod shown;
 pub mod text;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -58,6 +58,8 @@ use registry::{Admitted, Registry};
 /// What a hosting desktop knows about who may come in.
 pub struct RemoteAccess {
     pub registry: Registry,
+    /// The invite files that were made (`invites/`).
+    pub invites: crate::invites::Register,
     /// Refused tokens, counted per address (`limiter.rs`).
     pub limiter: limiter::Limiter,
     /// Where the door stands now (`lifecycle.rs`).
@@ -69,7 +71,7 @@ pub struct RemoteAccess {
 #[nolog]
 impl RemoteAccess {
     pub fn open(root: &Path) -> RemoteAccess {
-        RemoteAccess { registry: Registry::open(root), limiter: limiter::Limiter::default(), doors: lifecycle::Doors::default(),
+        RemoteAccess { registry: Registry::open(root), invites: crate::invites::Register::open(root), limiter: limiter::Limiter::default(), doors: lifecycle::Doors::default(),
                        firewall: firewall::Firewall::default() }
     }
 
@@ -86,7 +88,8 @@ impl RemoteAccess {
     /// The switch of one organization (`Registry::set_open`). Turning it off ends every
     /// connection of the computers that have it, at once; their records stay.
     pub fn set_open(&self, org_uuid: &str, on: bool) -> ApiResult<()> {
-        self.registry.set_open(org_uuid, on).map(|_| ())
+        self.registry.set_open(org_uuid, on)?;
+        if on { Ok(()) } else { self.invites.unshare(&[org_uuid.to_string()], chrono::Utc::now()) }
     }
 }
 
@@ -121,7 +124,7 @@ pub fn record(engine: &Arc<Engine>, org_uuid: &str, what: &str, computer: Option
 /// again.
 #[nolog]
 pub fn org_deleted(engine: &Engine, org_uuid: &str) {
-    if let Err(error) = engine.access.registry.set_open(org_uuid, false) {
+    if let Err(error) = engine.access.set_open(org_uuid, false) {
         tracing::warn!(error = %error.detail, "remote access of a deleted organization could not be switched off");
     }
 }
@@ -173,6 +176,13 @@ fn token_required() -> Response {
 pub fn admit(engine: &Engine, req: &mut Request, connection: &Arc<Connection>) -> Result<Option<Origin>, Response> {
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    // the two requests of somebody who holds an invite file: no token, and their handlers count wrong tries
+    if crate::invites::api::stranger(&method, &path) {
+        req.headers_mut().remove(crate::http::TOKEN_HEADER);
+        req.headers_mut().remove(crate::remote::HEADER);
+        req.extensions_mut().insert(Scope::Stranger);
+        return Ok(None);
+    }
     // An address that was refused too often is answered nothing else for a minute, except to
     // a token the door knows (a computer's, or a one-time code). Behind a tunnel or a proxy
     // every caller has one address, 127.0.0.1, and behind a shared router too: somebody's
@@ -235,28 +245,45 @@ pub fn admit(engine: &Engine, req: &mut Request, connection: &Arc<Connection>) -
             req.extensions_mut().insert(Scope::Invitation { org });
             Ok(None)
         }
-        Some(Admitted::Member { client_id, orgs, origin }) => {
-            let standing = |slug: &str| match engine.orgs.get(slug) {
-                Some(org) if orgs.contains(&org.uuid) => if engine.access.is_open(&org.uuid) { Standing::Open } else { Standing::Shut },
-                _ => Standing::Foreign,
-            };
-            match member::verdict(&method, &path, &client_id, standing) {
-                Verdict::Allow => {
-                    tracing::debug!("{}", member::log_line(&client_id, &method, &path, "allowed"));
-                    req.extensions_mut().insert(Scope::Member { orgs, client_id });
-                    Ok(Some(origin))
-                }
-                Verdict::Shut => {
-                    tracing::info!("{}", member::log_line(&client_id, &method, &path, "refused (switched off)"));
-                    Err(refusal(StatusCode::FORBIDDEN, json!({ "detail": text::e16(&host_name(engine)), "code": text::E16 })))
-                }
-                Verdict::Refuse => {
-                    tracing::info!("{}", member::log_line(&client_id, &method, &path, "refused"));
-                    Err(refusal(StatusCode::FORBIDDEN, json!({ "detail": text::e17(&host_name(engine)), "code": text::E17 })))
-                }
-            }
+        Some(Admitted::Member { client_id, orgs, origin }) => member(engine, req, client_id, orgs, origin),
+    }
+}
+
+/// A request with a member's token, at the door or on a standalone engine: it goes on when the route table lets it
+/// (`member::verdict`), with its `Scope`.
+#[nolog]
+fn member(engine: &Engine, req: &mut Request, client_id: String, orgs: Vec<String>, origin: Origin) -> Result<Option<Origin>, Response> {
+    let (method, path) = (req.method().clone(), req.uri().path().to_string());
+    let standing = |slug: &str| match engine.orgs.get(slug) {
+        Some(org) if orgs.contains(&org.uuid) => if engine.access.is_open(&org.uuid) { Standing::Open } else { Standing::Shut },
+        _ => Standing::Foreign,
+    };
+    match member::verdict(&method, &path, &client_id, standing) {
+        Verdict::Allow => {
+            tracing::debug!("{}", member::log_line(&client_id, &method, &path, "allowed"));
+            req.extensions_mut().insert(Scope::Member { orgs, client_id });
+            Ok(Some(origin))
+        }
+        Verdict::Shut => {
+            tracing::info!("{}", member::log_line(&client_id, &method, &path, "refused (switched off)"));
+            Err(refusal(StatusCode::FORBIDDEN, json!({ "detail": text::e16(&host_name(engine)), "code": text::E16 })))
+        }
+        Verdict::Refuse => {
+            tracing::info!("{}", member::log_line(&client_id, &method, &path, "refused"));
+            Err(refusal(StatusCode::FORBIDDEN, json!({ "detail": text::e17(&host_name(engine)), "code": text::E17 })))
         }
     }
+}
+
+/// A standalone engine's guard for a token its own registry does not know: a member's, let in with an invite to
+/// single organizations. The same table holds as at a desktop's door. Nothing when it is no member's token.
+#[nolog]
+pub fn standalone_member(engine: &Engine, req: &mut Request, connection: &Arc<Connection>) -> Option<Result<Option<Origin>, Response>> {
+    let token = bearer(req.headers())?.to_string();
+    let Some(Admitted::Member { client_id, orgs, origin }) = engine.access.registry.authenticate(&token, connection) else { return None };
+    req.headers_mut().remove(crate::http::TOKEN_HEADER);
+    req.headers_mut().remove(crate::remote::HEADER);
+    Some(member(engine, req, client_id, orgs, origin))
 }
 
 /// A member's own client record as it reads it: its row, with the organizations it can open
