@@ -21,7 +21,7 @@ pub async fn identity(State(e): State<Arc<Engine>>) -> Json<Value> {
 
 #[logged]
 pub async fn alive(State(e): State<Arc<Engine>>) -> Json<Value> {
-    Json(json!({ "pid": e.boot.pid, "dataRootId": e.cfg.data_root_id, "alive": true }))
+    Json(json!({ "pid": e.boot.pid, "dataRootId": e.cfg.data_root_id, "installId": e.install, "alive": true }))
 }
 
 #[logged]

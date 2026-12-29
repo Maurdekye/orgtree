@@ -389,6 +389,7 @@ async fn connect(engine: &Arc<Engine>, remote: &Arc<Remote>, timing: &Timing) ->
     }
     let (version, transport) = (probe.version.clone(), probe.transport);
     remote.note_boot(&probe.boot_id);
+    remote.note_install(probe.install.as_deref());
     let conn = Arc::new(Conn { address, addrs: probe.addrs, http: probe.http });
     let (mut socket, boot) = wsdial::dial(&conn, &token, "/api/app/ws", APP_FRAME_MAX, timing.connect).await.map_err(|e| match e {
         DialError::Status(403, _) => Refusal::new(Kind::Auth, "E10", text::e10(&name)),

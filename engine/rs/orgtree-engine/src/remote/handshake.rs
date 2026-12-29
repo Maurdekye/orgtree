@@ -23,6 +23,8 @@ pub struct Probe {
     /// http pinned to the addresses the rule passed.
     pub http: reqwest::Client,
     pub data_root_id: String,
+    /// Which install it is (`install_id.rs`); an engine older than 4.20.0 does not say.
+    pub install: Option<String>,
     pub version: String,
     /// The remote process (`X-Orgtree-Instance`), empty when it sent none.
     pub boot_id: String,
@@ -145,9 +147,12 @@ pub async fn probe(address: &Address, token: &Token, timing: &Timing, name: &str
     };
     // 2. reach: an Orgtree engine that takes this token
     let (status, boot_id, body) = get("/api/desktop/alive").await.map_err(|_| unreachable())?;
-    let data_root_id = match status {
-        200 => serde_json::from_slice::<Value>(&body).ok().and_then(|v| v["dataRootId"].as_str().map(str::to_string)).filter(|id| !id.is_empty() && id.len() <= 200)
-            .ok_or_else(unreachable)?,
+    let (data_root_id, install) = match status {
+        200 => {
+            let alive = serde_json::from_slice::<Value>(&body).map_err(|_| unreachable())?;
+            let text = |key: &str| alive[key].as_str().filter(|id| !id.is_empty() && id.len() <= 200).map(str::to_string);
+            (text("dataRootId").ok_or_else(unreachable)?, text("installId"))
+        }
         403 => return Err(refusal_403(&detail(&body))),
         _ => return Err(unreachable()),
     };
@@ -177,7 +182,7 @@ pub async fn probe(address: &Address, token: &Token, timing: &Timing, name: &str
             _ => return Err(unreachable()),
         }
     }
-    Ok(Probe { address: address.clone(), addrs, transport, http, data_root_id, version, boot_id, mode, computer })
+    Ok(Probe { address: address.clone(), addrs, transport, http, data_root_id, install, version, boot_id, mode, computer })
 }
 
 /// At most `cap` bytes of a response body.

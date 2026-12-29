@@ -52,6 +52,7 @@ mod import30;
 mod import_dogmemo;
 mod import_failures;
 mod importer;
+mod install_id;
 mod install_stop;
 mod langserver;
 mod live_feed;
@@ -303,6 +304,7 @@ async fn run_with_cluster(
         custom_apps: Default::default(),
         elicitations: runtime::elicitation::Registry::default(),
         live_feed: Default::default(),
+        install: install_id::open(&cfg.data_root, &remote::computer_name(), cfg.standalone),
         remotes: remote::Remotes::open(&cfg.data_root),
         access: remote_access::RemoteAccess::open(&cfg.data_root),
         local_mcp: local_mcp::LocalMcp::open(&cfg.data_root),

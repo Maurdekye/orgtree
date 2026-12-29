@@ -87,7 +87,12 @@ nothing:
    IPv6 unique local) or Tailscale (100.64/10, `fd7a:115c:a1e0::/48`). The rule is asked again at every
    connect, and for plain http the client is pinned to the addresses it passed. Redirects are never
    followed; no proxy is used.
-2. **Reach.** `GET /api/desktop/alive` with the token. Its `dataRootId` identifies the engine.
+2. **Reach.** `GET /api/desktop/alive` with the token. Its `dataRootId` (the path of its
+   data folder) must stay the same for a saved connection. **Which engine is it:** the path alone does not
+   tell two engines apart (two PCs whose users have the same name, every Docker engine's `/data`). "This
+   computer's own" (E5b) is this very process, by `X-Orgtree-Instance`. "Already added" (E5c) needs the same
+   path and, from 4.20.0, the same `installId` (`install_id.rs`, `<data>/install.json`: random, made anew in a
+   copied or restored folder); for an older engine, the process that is connected now.
 3. **Version.** `GET /api/host`. Older than `REMOTE_MIN_ENGINE` (4.5.11) is refused; any other
    difference from this app's version connects and is shown.
 4. **Scope.** `GET /api/standalone/clients`: the standalone API with a token that may do everything.

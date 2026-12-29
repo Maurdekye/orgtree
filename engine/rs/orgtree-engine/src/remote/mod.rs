@@ -223,6 +223,8 @@ pub struct Remote {
     me: ArcSwapOption<Me>,
     /// The remote process last seen (`X-Orgtree-Instance`), empty before any.
     boot: ArcSwap<String>,
+    /// Which install it said it is, since this engine started (`install_id.rs`).
+    install: ArcSwapOption<String>,
     /// The rows last handed to the app feed.
     rows: ArcSwap<Vec<Row>>,
     pub inflight: Arc<Semaphore>,
@@ -250,6 +252,7 @@ impl Remote {
             conn: ArcSwapOption::empty(),
             me: ArcSwapOption::empty(),
             boot: ArcSwap::from_pointee(boot),
+            install: ArcSwapOption::empty(),
             rows: ArcSwap::from_pointee(Vec::new()),
             inflight: Arc::new(Semaphore::new(INFLIGHT_MAX)),
             failures: Mutex::new(Vec::new()),
@@ -331,6 +334,28 @@ impl Remote {
         }
         self.boot.store(Arc::new(id.to_string()));
         true
+    }
+    /// Which install answered at this connection.
+    #[nolog]
+    pub fn note_install(&self, install: Option<&str>) {
+        self.install.store(install.map(|id| Arc::new(id.to_string())));
+    }
+    #[nolog]
+    pub fn install(&self) -> Option<Arc<String>> {
+        self.install.load_full()
+    }
+    /// Is `probe` this connection's engine? Its data folder's path alone does not say it (two PCs
+    /// with the same user name, two containers): what it says of itself does; for an engine too old to
+    /// say, the process that answers while this connection is up. One that is away counts as the same.
+    #[nolog]
+    fn is_engine(&self, probe: &handshake::Probe) -> bool {
+        if self.saved().data_root_id != probe.data_root_id {
+            return false;
+        }
+        if let (Some(mine), Some(theirs)) = (self.install(), &probe.install) {
+            return *mine == *theirs;
+        }
+        !(self.phase() == Phase::Connected && !probe.boot_id.is_empty() && !self.boot().is_empty() && *self.boot() != probe.boot_id)
     }
     #[nolog]
     pub fn rows(&self) -> Arc<Vec<Row>> {
@@ -631,7 +656,8 @@ impl Remotes {
         let name = wanted.unwrap_or_else(|| address.host.clone());
         let timing = self.timing();
         let probe = handshake::probe(&address, &input.token, &timing, &name, true).await?;
-        if probe.data_root_id == engine.cfg.data_root_id {
+        // this very process answers, not one whose data folder has the same path
+        if if probe.boot_id.is_empty() { probe.data_root_id == engine.cfg.data_root_id } else { probe.boot_id == engine.boot.id } {
             return Err(Refusal::input("E5b", text::E5B));
         }
         // a hosting desktop is called by its computer's name unless the user chose one
@@ -642,7 +668,7 @@ impl Remotes {
         };
         let _write = self.write.lock().await;
         let dir = self.dir.load_full();
-        if let Some(existing) = dir.remotes.iter().find(|r| r.saved().data_root_id == probe.data_root_id) {
+        if let Some(existing) = dir.remotes.iter().find(|r| r.is_engine(&probe)) {
             return Err(Refusal::input("E5c", text::e5c(&existing.name())));
         }
         if dir.remotes.len() >= store::MAX_REMOTES {
@@ -684,6 +710,7 @@ impl Remotes {
             orgs: Vec::new(),
         };
         let remote = Remote::new(saved, token.clone(), Phase::Connecting);
+        remote.note_install(probe.install.as_deref());
         let mut all = dir.remotes.clone();
         all.push(remote.clone());
         if let Err(refusal) = self.commit(dir.with(all)) {
@@ -1040,7 +1067,7 @@ pub fn start(engine: &Arc<Engine>) {
 /// This computer's name as a client token's name carries it: printable, at
 /// most 60 characters.
 #[nolog]
-fn computer_name() -> String {
+pub(crate) fn computer_name() -> String {
     let raw = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
     let clean: String = raw.chars().filter(|c| !c.is_control()).take(60).collect();
     let clean = clean.trim().to_string();
