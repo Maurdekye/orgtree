@@ -52,6 +52,7 @@ export const PACKAGED_ENGINE_FILES = {
   'engine/orgtree-engine.exe': 'engine/rs/target/release/orgtree-engine.exe',
   'engine/orgtree-credential-broker.exe': 'engine/rs/target/release/orgtree-credential-broker.exe',
   'engine/orgtree-installer-relaunch.exe': 'engine/rs/target/release/orgtree-installer-relaunch.exe',
+  'engine/orgtree-backup.exe': 'engine/rs/target/release/orgtree-backup.exe',
   'engine/orgtree-mailhub.exe': 'engine/mailhub/target/release/orgtree-mailhub.exe',
   'engine/postgres-runtime-manifest.json': 'engine/postgres-runtime-manifest.json',
 }

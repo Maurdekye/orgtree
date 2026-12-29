@@ -5,6 +5,15 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use serde_json::{json, Value};
+use tokio_postgres::NoTls;
+
+use crate::config::Config;
+use crate::pg::{Cluster, ENGINE_DB};
+
+/// `ot.kv`: which version used this database last
+const VERSION_KEY: &str = "engine_version";
+/// `ot.kv`: why the last copy was not made; the settings show it
+pub const FAILED_KEY: &str = "before_update_copy_failed";
 
 /// in `<data>/pg`, on the same disk: putting it back is a rename
 pub const DIR: &str = "before-update";
@@ -80,6 +89,89 @@ pub fn take(data_dir: &Path, pg: &Path, was: &Value, free: impl Fn(&Path) -> Opt
         return Err(e);
     }
     Ok(Copy { dir, bytes })
+}
+
+/// What the database says of itself, when this version has migrations for it and
+/// the user has not switched the copy off. None: nothing to copy.
+#[logged]
+async fn owed(cluster: &Cluster) -> Result<Option<Value>> {
+    let (client, conn) = cluster.connect_config("postgres").connect(NoTls).await?;
+    let task = tokio::spawn(conn);
+    let there = client.query_opt("SELECT 1 FROM pg_database WHERE datname = $1", &[&ENGINE_DB]).await?.is_some();
+    drop(client);
+    task.abort();
+    if !there {
+        return Ok(None);
+    }
+    let (client, conn) = cluster.connect_config(ENGINE_DB).connect(NoTls).await?;
+    let task = tokio::spawn(conn);
+    let read = async {
+        if !client.query_one("SELECT to_regclass('public.ot_migrations') IS NOT NULL", &[]).await?.get::<_, bool>(0) {
+            return anyhow::Ok(None);
+        }
+        let have: Vec<String> = client.query("SELECT name FROM public.ot_migrations ORDER BY applied_at, name", &[]).await?.iter().map(|r| r.get(0)).collect();
+        if have.is_empty() || crate::migrate::MIGRATIONS.iter().all(|(n, _)| have.iter().any(|h| h == n)) {
+            return Ok(None);
+        }
+        let kv = |key: &'static str| { let client = &client; async move { anyhow::Ok(client.query_opt("SELECT value FROM ot.kv WHERE key = $1", &[&key]).await?.map(|r| r.get::<_, Value>(0))) } };
+        if kv(crate::settings::KEY).await?.is_some_and(|s| s.pointer("/backups/copy_before_update") == Some(&json!(false))) {
+            return Ok(None);
+        }
+        Ok(Some(json!({"version": kv(VERSION_KEY).await?, "migration": have.iter().max(), "for": env!("CARGO_PKG_VERSION")})))
+    }
+    .await;
+    drop(client);
+    task.abort();
+    read
+}
+
+/// Before the migrations of a new version: stop the cluster, copy it, start it
+/// again. Without room for the copy the update goes on (the desktop says so
+/// before it installs); the reason is kept for the settings.
+#[logged]
+pub async fn if_owed(cfg: &Config, cluster: &mut Cluster, progress: &dyn Fn(&str), cancelled: &tokio_util::sync::CancellationToken) -> Result<()> {
+    let was = match owed(cluster).await {
+        Ok(Some(w)) => w,
+        Ok(None) => return Ok(()),
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "whether the database needs a copy before this update could not be read");
+            return Ok(());
+        }
+    };
+    progress("database-copy-before-update");
+    let started = std::time::Instant::now();
+    cluster.stop().await;
+    let (data_dir, pg) = (cluster.data_dir.clone(), cfg.path("pg"));
+    let made = tokio::task::spawn_blocking(move || take(&data_dir, &pg, &was, crate::domain::docs::free_bytes)).await.map_err(anyhow::Error::from).and_then(|r| r);
+    *cluster = Cluster::start_observed(cfg, progress, cancelled).await?;
+    let failed = match &made {
+        Ok(c) => {
+            tracing::info!(dir = %c.dir.display(), bytes = c.bytes, ms = started.elapsed().as_millis() as u64, "the database was copied before this update changes it");
+            Value::Null
+        }
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "the database could not be copied before this update");
+            json!({"at": crate::util::now_iso(), "for": env!("CARGO_PKG_VERSION"), "why": format!("{e:#}")})
+        }
+    };
+    put(cluster, FAILED_KEY, &failed).await
+}
+
+/// After the migrations: this version is the one a later update can go back to.
+#[logged]
+pub async fn note_version(cluster: &Cluster) -> Result<()> {
+    put(cluster, VERSION_KEY, &json!(env!("CARGO_PKG_VERSION"))).await
+}
+
+#[logged]
+async fn put(cluster: &Cluster, key: &str, value: &Value) -> Result<()> {
+    let (client, conn) = cluster.connect_config(ENGINE_DB).connect(NoTls).await?;
+    let task = tokio::spawn(conn);
+    let r = client.execute("INSERT INTO ot.kv (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = now()", &[&key, value]).await;
+    drop(client);
+    task.abort();
+    r?;
+    Ok(())
 }
 
 /// The finished copies, newest first, with what `take` wrote about them.

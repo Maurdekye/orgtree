@@ -119,7 +119,7 @@ test('package.json ships exactly the engine files release verification checks, a
     'nothing else is packaged under resources/engine')
   assert.equal(JSON.stringify(resources).match(/runtime\/|backend|\.py\b|pg-custodian|pg_migrations/g), null)
   assert.deepEqual(PACKAGED_ENGINE_ENTRIES.sort(), [
-    'orgtree-credential-broker.exe', 'orgtree-engine.exe', 'orgtree-installer-relaunch.exe',
+    'orgtree-backup.exe', 'orgtree-credential-broker.exe', 'orgtree-engine.exe', 'orgtree-installer-relaunch.exe',
     'orgtree-mailhub.exe', 'postgres-runtime-manifest.json', 'postgresql'])
   assert.equal(pkg.scripts['postgres:provision'], 'node tools/provision-postgres.mjs')
   for (const name of Object.keys(pkg.scripts)) assert.doesNotMatch(pkg.scripts[name], /python|runtime:/i, name)

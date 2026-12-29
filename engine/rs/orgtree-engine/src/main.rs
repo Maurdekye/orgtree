@@ -208,6 +208,10 @@ async fn run(cfg: Config) -> Result<()> {
     let port = listener.local_addr()?.port();
 
     let mut cluster = pg::Cluster::start_observed(&cfg, &progress, &startup.cancelled).await?;
+    if let Err(e) = backup::before_update::if_owed(&cfg, &mut cluster, &progress, &startup.cancelled).await {
+        cluster.stop().await;
+        return Err(e);
+    }
     let result = run_with_cluster(cfg, &cluster, listener, port, &progress, &mut startup).await;
     progress("engine-stop-database");
     cluster.stop().await;
@@ -238,6 +242,7 @@ async fn run_with_cluster(
         let (mut client, conn) = cluster.connect_config(pg::ENGINE_DB).connect(NoTls).await?;
         let task = tokio::spawn(conn);
         migrate::run(&mut client, progress).await?;
+        backup::before_update::note_version(cluster).await?;
         drop(client);
         task.abort();
     }

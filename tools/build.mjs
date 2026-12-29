@@ -81,7 +81,7 @@ const files = ['dist/main/index.cjs', 'dist/preload/index.cjs', 'dist/renderer/i
   // The engine payload (package.json build.extraResources), recorded so the
   // release preflight refuses one rebuilt after this stamp.
   'engine/rs/target/release/orgtree-engine.exe', 'engine/rs/target/release/orgtree-credential-broker.exe',
-  'engine/rs/target/release/orgtree-installer-relaunch.exe',
+  'engine/rs/target/release/orgtree-installer-relaunch.exe', 'engine/rs/target/release/orgtree-backup.exe',
   'engine/mailhub/target/release/orgtree-mailhub.exe',
   'engine/postgres-runtime-manifest.json']
 // Every build starts as the release channel; `npm run package:dev` rewrites

@@ -22,6 +22,7 @@ COPY engine/rs/orgtree-engine engine/rs/orgtree-engine
 # A workspace member (the Windows relaunch helper, not built here): cargo
 # loads every member to build any one of them.
 COPY engine/rs/orgtree-installer-relaunch engine/rs/orgtree-installer-relaunch
+COPY engine/rs/orgtree-backup engine/rs/orgtree-backup
 # The Mail hub's routing crate, a path dependency in the engine/mailhub
 # submodule (fetch it with `git submodule update --init engine/mailhub`). Its
 # manifest inherits from the submodule's workspace manifest.
@@ -54,8 +55,8 @@ RUN --mount=type=cache,target=/src/engine/rs/target \
     CARGO_PROFILE_RELEASE_LTO="$CARGO_PROFILE_RELEASE_LTO" \
     CARGO_PROFILE_RELEASE_CODEGEN_UNITS="$CARGO_PROFILE_RELEASE_CODEGEN_UNITS" \
     cargo build --locked --release --jobs "$CARGO_BUILD_JOBS" \
-    --manifest-path engine/rs/Cargo.toml -p orgtree-engine --bin orgtree-engine \
- && cp engine/rs/target/release/orgtree-engine /orgtree-engine
+    --manifest-path engine/rs/Cargo.toml -p orgtree-engine --bin orgtree-engine -p orgtree-backup --bin orgtree-backup \
+ && cp engine/rs/target/release/orgtree-engine engine/rs/target/release/orgtree-backup /
 
 FROM ${ENGINE_STAGE} AS engine
 
@@ -67,7 +68,7 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/* \
  && useradd --create-home --shell /usr/sbin/nologin orgtree \
  && mkdir -p /data && chown orgtree:orgtree /data
-COPY --from=engine /orgtree-engine /usr/local/bin/orgtree-engine
+COPY --from=engine /orgtree-engine /orgtree-backup /usr/local/bin/
 ARG ORGTREE_IMAGE_REVISION=unknown
 ARG ORGTREE_IMAGE_VERSION=unknown
 # The source label links the GHCR package to the repository.

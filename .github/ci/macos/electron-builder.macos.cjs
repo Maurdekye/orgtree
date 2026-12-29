@@ -14,6 +14,7 @@ module.exports = {
   icon: 'apps/desktop/assets/orgtree-eye-1024.png',
   extraResources: [
     { from: 'engine/rs/target/release/orgtree-engine', to: 'engine/orgtree-engine' },
+    { from: 'engine/rs/target/release/orgtree-backup', to: 'engine/orgtree-backup' },
     { from: 'engine/mailhub/target/release/orgtree-mailhub', to: 'engine/orgtree-mailhub' },
     { from: 'engine/postgresql', to: 'engine/postgresql' },
     { from: 'dist/renderer', to: 'ui' },

@@ -25,6 +25,7 @@ module.exports = {
     // The Python 3.x engine, its runtime and the 3.x importer are Windows-only (no
     // Linux user has 3.x data to upgrade).
     { from: 'engine/rs/target/release/orgtree-engine', to: 'engine/orgtree-engine' },
+    { from: 'engine/rs/target/release/orgtree-backup', to: 'engine/orgtree-backup' },
     { from: 'engine/mailhub/target/release/orgtree-mailhub', to: 'engine/orgtree-mailhub' },
     { from: 'build/linux/postgresql', to: 'engine/postgresql' },
     { from: 'dist/renderer', to: 'ui' },

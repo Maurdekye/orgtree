@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The standalone engine's Linux archive:
 #   orgtree-engine-standalone-<v>-linux-x86_64.tar.gz
-#     orgtree-engine-standalone-<v>-linux-x86_64/{orgtree-engine,README.md,LICENSE,THIRD_PARTY_NOTICES.md}
+#     orgtree-engine-standalone-<v>-linux-x86_64/{orgtree-engine,orgtree-backup,README.md,LICENSE,THIRD_PARTY_NOTICES.md}
 # Usage: package.sh <engine binary> <version> <source checkout> <tools dir> <out dir>
 # The README comes from <tools dir>/standalone/RELEASE-README.md (the workflow's own
 # revision, so a backfill of an older tag still gets it); LICENSE and the notices come
@@ -13,6 +13,8 @@ name="orgtree-engine-standalone-$version-linux-x86_64"
 stage=$(mktemp -d)
 mkdir -p "$stage/$name" "$out"
 install -m 0755 "$bin" "$stage/$name/orgtree-engine"
+# the backup helper, built with it; the engine looks for it beside itself
+install -m 0755 "$(dirname "$bin")/orgtree-backup" "$stage/$name/orgtree-backup"
 # text files check out with CRLF (.gitattributes): ship them with Unix line ends
 sed "s/@VERSION@/$version/g" "$tools/standalone/RELEASE-README.md" | tr -d '\r' > "$stage/$name/README.md"
 tr -d '\r' < "$src/LICENSE" > "$stage/$name/LICENSE"
