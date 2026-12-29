@@ -206,7 +206,8 @@ pub async fn clear_off_elsewhere<C: tokio_postgres::GenericClient>(engine: &Engi
     for r in rows {
         let next = next_of(engine, &r.get::<_, String>(1), r.get::<_, Option<String>>(2).as_deref(), seat_pin(&r.get(3)).as_deref());
         if next.as_deref() != Some("opencode") {
-            client.execute("UPDATE ot.agents SET scope = scope - 'effort', row_version = row_version + 1 WHERE id = $1", &[&r.get::<_, i64>(0)]).await?;
+            client.execute("UPDATE ot.agents SET scope = scope - 'effort', row_version = row_version + 1
+                WHERE id = $1 AND scope->>'effort' = 'none'", &[&r.get::<_, i64>(0)]).await?;
         }
     }
     Ok(())

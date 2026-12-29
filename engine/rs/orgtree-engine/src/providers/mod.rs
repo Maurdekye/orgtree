@@ -3199,7 +3199,7 @@ mod codex_probe_fallback_tests {
 
         // Unknown Codex catalog (empty codex_efforts): never rewrites stored explicit effort.
         let mut unknown = json!({ "effort": "persistent" });
-        assert_eq!(clamp_explicit_effort_on(&engine, "astra", None, None, &mut unknown), None);
+        assert_eq!(clamp_explicit_effort_on(&engine, "astra", None, None, None, &mut unknown), None);
         assert_eq!(unknown["effort"], json!("persistent"));
 
         // Seed Codex efforts for Astra 6.3 / 6.2 and Sol 6.2.
@@ -3212,46 +3212,46 @@ mod codex_probe_fallback_tests {
 
         // Upper-bound clamps across providers and versions.
         let mut s = json!({ "effort": "persistent" });
-        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, &mut s), Some(("persistent".into(), "xhigh".into())));
+        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, None, &mut s), Some(("persistent".into(), "xhigh".into())));
         assert_eq!(s["effort"], json!("xhigh"));
 
         let mut s = json!({ "effort": "max" });
-        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, &mut s), Some(("max".into(), "xhigh".into())));
+        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, None, &mut s), Some(("max".into(), "xhigh".into())));
         assert_eq!(s["effort"], json!("xhigh"));
 
         let mut s = json!({ "effort": "persistent" });
-        assert_eq!(clamp_explicit_effort_on(&engine, "pro", None, None, &mut s), Some(("persistent".into(), "high".into())));
+        assert_eq!(clamp_explicit_effort_on(&engine, "pro", None, None, None, &mut s), Some(("persistent".into(), "high".into())));
         assert_eq!(s["effort"], json!("high"));
 
         let mut s = json!({ "effort": "persistent" });
-        assert_eq!(clamp_explicit_effort_on(&engine, "opus", None, None, &mut s), Some(("persistent".into(), "max".into())));
+        assert_eq!(clamp_explicit_effort_on(&engine, "opus", None, None, None, &mut s), Some(("persistent".into(), "max".into())));
         assert_eq!(s["effort"], json!("max"));
 
         let mut s = json!({ "effort": "persistent" });
-        assert_eq!(clamp_explicit_effort_on(&engine, "astra", Some("6.2"), None, &mut s), Some(("persistent".into(), "max".into())));
+        assert_eq!(clamp_explicit_effort_on(&engine, "astra", Some("6.2"), None, None, &mut s), Some(("persistent".into(), "max".into())));
         assert_eq!(s["effort"], json!("max"));
 
         // Lower-bound clamp (minimal -> low on tiers whose lowest is low).
         let mut s = json!({ "effort": "minimal" });
-        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, &mut s), Some(("minimal".into(), "low".into())));
+        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, None, &mut s), Some(("minimal".into(), "low".into())));
         assert_eq!(s["effort"], json!("low"));
 
         // Already supported: no clamp.
         let mut s = json!({ "effort": "persistent" });
-        assert_eq!(clamp_explicit_effort_on(&engine, "astra", None, None, &mut s), None);
+        assert_eq!(clamp_explicit_effort_on(&engine, "astra", None, None, None, &mut s), None);
         assert_eq!(s["effort"], json!("persistent"));
 
         let mut s = json!({ "effort": "high" });
-        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, &mut s), None);
+        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, None, &mut s), None);
         assert_eq!(s["effort"], json!("high"));
 
         // Inherited (absent or empty) stays untouched and is never rewritten to explicit.
         let mut inherited = json!({});
-        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, &mut inherited), None);
+        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, None, &mut inherited), None);
         assert!(inherited.get("effort").is_none());
 
         let mut empty = json!({ "effort": "" });
-        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, &mut empty), None);
+        assert_eq!(clamp_explicit_effort_on(&engine, "neon", None, None, None, &mut empty), None);
         assert_eq!(empty["effort"], json!(""));
     }
 }

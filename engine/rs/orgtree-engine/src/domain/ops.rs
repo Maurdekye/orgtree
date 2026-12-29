@@ -4277,7 +4277,8 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
                 let effort_adjusted = if clamp_effort {
                     let view = engine.accounts.view();
                     let acct = n.account.as_deref().and_then(|id| view.get(id));
-                    crate::providers::clamp_explicit_effort_on(engine, &tier, choice.as_deref(), acct, None, &mut next)
+                    let harness = crate::harnesses::next_of_seat(engine, tx, n.id, &tier, n.account.as_deref()).await?;
+                    crate::providers::clamp_explicit_effort_on(engine, &tier, choice.as_deref(), acct, harness.as_deref(), &mut next)
                 } else {
                     None
                 };
