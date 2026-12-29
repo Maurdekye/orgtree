@@ -3,6 +3,7 @@ import type { KnownEvent } from './project'
 import { projectNotice } from './projectnotice'
 import type { ScopeFolders, ScopeTools, SettingChange, TextDiff } from '../generated/events'
 import { ORGTREE_GROUPS, PERMISSION_OPTIONS, SESSION_OPTIONS, TOOL_LABELS, VIS_OPTIONS } from '../canvas/settinglabels'
+import { levelName } from '../canvas/effortlevels'
 
 // CHANGE NOTICES NAME WHAT CHANGED (USER 2026-10-30 mc5d2672d3cc9 "should show inline what exactly chsnged",
 // meeff02af965d "same for all similar update messages"). One table for every change kind: its card draws one line
@@ -47,6 +48,8 @@ const valueText = (key: SettingChange['key'], v: string | null): string => {
   if (key === 'org_visibility') return pairLabel(VIS_OPTIONS, v) ?? v
   if (key === 'permission_mode') return pairLabel(PERMISSION_OPTIONS, v) ?? v
   if (key === 'session') return pairLabel(SESSION_OPTIONS, v) ?? v
+  // the notice doesn't say which harness ran, so a `none` always reads as the level control's Off
+  if (key === 'effort') return levelName(v, true)
   return v
 }
 
