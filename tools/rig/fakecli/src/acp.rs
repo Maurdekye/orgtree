@@ -84,7 +84,23 @@ fn keep_session_folder(data:&std::path::Path,session:&str,folder:&str) {
     let _=db.execute("INSERT OR REPLACE INTO session_v2 (id, directory, version) VALUES (?1, ?2, '2.0.28')",[session,folder]);
 }
 
+/// A slow start, for the start check's proof: `acp-start-delay-ms` beside this executable holds the
+/// first answer back (the environment of an OpenCode is a fixed list, so no variable reaches here).
+/// Each start is written to `acp-starts.jsonl` there. `acp-version` replaces the version it reports.
+fn slow_start()->Option<String> {
+    let dir=std::env::current_exe().ok()?.parent()?.to_path_buf();
+    let read=|name:&str|std::fs::read_to_string(dir.join(name)).ok().map(|s|s.trim().to_string());
+    let delay=read("acp-start-delay-ms").and_then(|s|s.parse::<u64>().ok()).unwrap_or(0);
+    if let Ok(mut file)=std::fs::OpenOptions::new().create(true).append(true).open(dir.join("acp-starts.jsonl")) {
+        let _=writeln!(file,"{}",json!({"at":super::now_ms(),"pid":std::process::id(),"delay":delay,
+            "cwd":std::env::current_dir().unwrap_or_default().to_string_lossy()}));
+    }
+    std::thread::sleep(Duration::from_millis(delay));
+    read("acp-version")
+}
+
 pub fn run()->i32 {
+    let version=slow_start().unwrap_or_else(||"2.0.28".into());
     let peer=Arc::new(Peer{out:Mutex::new(std::io::stdout()),waiters:Mutex::new(HashMap::new()),next:AtomicU64::new(1),cancelled:AtomicBool::new(false)});
     let config:Value=std::env::var("OPENCODE_CONFIG_CONTENT").ok().and_then(|s|serde_json::from_str(&s).ok()).unwrap_or(Value::Null);
     let data=PathBuf::from(std::env::var("XDG_DATA_HOME").unwrap_or_default());
@@ -94,7 +110,7 @@ pub fn run()->i32 {
         let Ok(line)=line else{break}; let Ok(v)=serde_json::from_str::<Value>(&line) else{continue};
         let id=&v["id"]; let params=&v["params"];
         match v["method"].as_str() {
-            Some("initialize")=>peer.result(id,json!({"protocolVersion":1,"agentInfo":{"name":"OpenCode","version":"2.0.28"},"agentCapabilities":{"loadSession":true}})),
+            Some("initialize")=>peer.result(id,json!({"protocolVersion":1,"agentInfo":{"name":"OpenCode","version":version},"agentCapabilities":{"loadSession":true}})),
             Some("session/new")|Some("session/load")=>{
                 super::skills_probe::observe(&PathBuf::from(params["cwd"].as_str().unwrap_or(".")),
                     &config["skills"].as_array().into_iter().flatten().filter_map(Value::as_str).map(PathBuf::from).collect::<Vec<_>>());
