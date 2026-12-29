@@ -21,6 +21,8 @@ use crate::engine::Engine;
 const STATE: &str = "backup_state";
 /// `ot.kv`: folder sizes as last measured
 const SIZES: &str = "backup_sizes";
+/// `ot.kv`: which backups in a shared folder are this installation's
+const SERIES: &str = "backup_series";
 const TRY_AGAIN: chrono::Duration = chrono::Duration::hours(1);
 const OLD: chrono::Duration = chrono::Duration::days(3);
 const TEST_EVERY: chrono::Duration = chrono::Duration::days(30);
@@ -213,6 +215,14 @@ async fn keep_result(engine: &Engine, made: Result<Value>, stopped: bool) -> Res
     .await
 }
 
+/// This installation's own mark on its backups, made once.
+#[logged]
+async fn series(engine: &Engine) -> Result<String> {
+    let id = json!(crate::util::random_hex(8));
+    let r = engine.conn().await?.query_one("INSERT INTO ot.kv (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET key = excluded.key RETURNING value", &[&SERIES, &id]).await?;
+    Ok(r.get::<_, Value>(0).as_str().unwrap_or_default().to_string())
+}
+
 #[logged]
 async fn one(engine: &Arc<Engine>, folder: &Path, run: &str, by: &str, left_out: &BTreeSet<String>, stop: &CancellationToken) -> Result<Value> {
     if !folder.join("config").is_file() {
@@ -229,6 +239,7 @@ async fn one(engine: &Arc<Engine>, folder: &Path, run: &str, by: &str, left_out:
         cluster_data: engine.cfg.path("pg/cluster/data"),
         db,
         run: run.into(),
+        series: series(engine).await?,
         by: by.into(),
         left_out: rows.iter().map(|r| r.get(1)).collect(),
         left_out_files: super::left_out::files(engine, &ids).await?,
@@ -245,8 +256,8 @@ async fn one(engine: &Arc<Engine>, folder: &Path, run: &str, by: &str, left_out:
         bail!("stored backups are damaged: {}", sound["errors"][0].as_str().unwrap_or_default());
     }
     let s = settings(engine);
-    let have = runs(&h.call(json!({"cmd": "list"}), &mut |_| {}).await?);
-    h.call(json!({"cmd": "keep", "runs": super::keep(&have, s.daily, s.weekly)}), &mut |_| {}).await?;
+    let kept = keep_each(&h.call(json!({"cmd": "list"}), &mut |_| {}).await?, s.daily, s.weekly);
+    h.call(json!({"cmd": "keep", "runs": kept}), &mut |_| {}).await?;
     let state = kv(engine, STATE).await?;
     if time(&state["tested"]["at"]).is_none_or(|t| Utc::now() - t > TEST_EVERY) {
         note(engine, &json!({"part": "test"}));
@@ -257,6 +268,17 @@ async fn one(engine: &Arc<Engine>, folder: &Path, run: &str, by: &str, left_out:
 
 fn runs(list: &Value) -> Vec<(String, DateTime<Utc>)> {
     list["backups"].as_array().into_iter().flatten().filter_map(|b| Some((b["run"].as_str()?.to_string(), time(&b["finished"])?))).collect()
+}
+
+/// Each installation's backups on their own: two that share a folder must not
+/// count as one, or the later one's would push out the other's.
+#[logged]
+fn keep_each(list: &Value, daily: usize, weekly: usize) -> BTreeSet<String> {
+    let mut of: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
+    for b in list["backups"].as_array().into_iter().flatten() {
+        of.entry(b["info"]["series"].to_string()).or_default().push(b.clone());
+    }
+    of.into_values().flat_map(|l| super::keep(&runs(&json!({"backups": l})), daily, weekly)).collect()
 }
 
 /// Below a tenth of the disk free, the oldest backups go, never the last two.
@@ -434,12 +456,11 @@ pub async fn act(engine: &Arc<Engine>, run: &str, what: Act) -> Result<Value> {
             h.call(json!({"cmd": "restore", "parts": snapshots(&info), "to": to, "strip": "data", "only": paths}), &mut tell).await
         }
         Act::Restore { to } => {
-            must_be_empty(&to)?;
-            let need = info["bytes"].as_u64().unwrap_or(0) + (2 << 30);
-            if let Some(free) = free_bytes(to.parent().unwrap_or(&to)).filter(|f| *f < need) {
-                bail!("this restore needs {} GB and {} GB are free there", need >> 30, free >> 30);
-            }
+            restore::prepare(&to, &info)?;
             let done = restore::everything(&mut h, &engine.cfg, &info, &to, &mut tell).await?;
+            if let Some(k) = key::load(&engine.cfg.path("secrets")) {
+                key::store(&to.join("secrets"), &k)?;
+            }
             Ok(json!({"restored": to, "files": done["files"], "problems": done["problems"]}))
         }
         Act::RestoreDatabase => {
@@ -449,11 +470,11 @@ pub async fn act(engine: &Arc<Engine>, run: &str, what: Act) -> Result<Value> {
     }
 }
 
-fn snapshots(info: &Value) -> Vec<Value> {
+pub(super) fn snapshots(info: &Value) -> Vec<Value> {
     info["parts"].as_array().into_iter().flatten().map(|p| p["snapshot"].clone()).collect()
 }
 
-fn must_be_empty(to: &Path) -> Result<()> {
+pub(super) fn must_be_empty(to: &Path) -> Result<()> {
     if !to.is_absolute() {
         bail!("choose a folder with its full path");
     }
@@ -512,6 +533,14 @@ pub fn start_schedule(engine: &Arc<Engine>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_installations_in_one_folder_keep_their_own() {
+        let day = Local.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap().with_timezone(&Utc);
+        let b = |run: &str, series: &str, h: i64| json!({"run": run, "finished": crate::util::iso(day - chrono::Duration::hours(h)), "info": {"series": series}});
+        let l = json!({"backups": [b("a1", "A", 0), b("a2", "A", 1), b("a3", "A", 2), b("b1", "B", 3), b("b2", "B", 4), b("b3", "B", 5)]});
+        assert_eq!(keep_each(&l, 1, 0).into_iter().collect::<Vec<_>>(), ["a1", "a2", "b1", "b2"]);
+    }
 
     #[test]
     fn a_night_is_owed_once_and_a_failed_one_again_after_an_hour() {

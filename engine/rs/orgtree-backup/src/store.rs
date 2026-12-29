@@ -30,18 +30,30 @@ pub struct Store {
 const KEEP: usize = 12;
 /// in the repository's folder; restic does not look at it
 const UNFINISHED: &str = "unfinished";
+const LOCK: &str = "orgtree.lock";
 
 impl Store {
     pub fn new(dir: &Path) -> RusticResult<Self> {
-        let left = dir.join(UNFINISHED);
-        if left.exists() {
-            let _ = fs::remove_dir_all(left);
-        }
         Ok(Self { dir: dir.to_path_buf(), inner: rustic_backend::LocalBackend::new(dir.to_string_lossy(), std::iter::empty::<(String, String)>())?, notes: Arc::default() })
     }
 }
 
 impl Store {
+    /// The right to write here, for as long as the file is open. Reading needs
+    /// none: the list can be opened while a backup runs.
+    pub fn lock(&self) -> anyhow::Result<File> {
+        let f = File::options().create(true).truncate(false).write(true).open(self.dir.join(LOCK))?;
+        match f.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => anyhow::bail!("another Orgtree is using this backup folder"),
+            // some network folders cannot lock
+            Err(fs::TryLockError::Error(_)) => {}
+        }
+        // what a killed run left
+        let _ = fs::remove_dir_all(self.dir.join(UNFINISHED));
+        Ok(f)
+    }
+
     fn place(&self, tpe: FileType, id: &Id) -> PathBuf {
         let name = id.to_hex();
         match tpe {

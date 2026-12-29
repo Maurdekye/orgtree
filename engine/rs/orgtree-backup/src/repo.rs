@@ -30,6 +30,7 @@ pub struct Repo {
     base: Repository<OpenStatus>,
     ids: Option<Repository<IndexedIdsStatus>>,
     store: Arc<Store>,
+    lock: Option<std::fs::File>,
     pub made: bool,
 }
 
@@ -50,7 +51,14 @@ impl Repo {
         } else {
             bail!("there are no backups in {}", dir.display());
         };
-        Ok(Self { base, ids: None, store, made: !there })
+        Ok(Self { base, ids: None, store, lock: None, made: !there })
+    }
+
+    fn write_here(&mut self) -> Result<()> {
+        if self.lock.is_none() {
+            self.lock = Some(self.store.lock()?);
+        }
+        Ok(())
     }
 
     fn closed(store: &Arc<Store>) -> Result<Repository<()>> {
@@ -86,6 +94,7 @@ impl Repo {
     }
 
     pub fn part(&mut self, name: &str, run: &str, what: What, point_s: u64, watch: &Arc<Watch>) -> Result<Value> {
+        self.write_here()?;
         let what = Arc::new(what);
         let mut wait = Duration::from_secs(point_s.max(1));
         let mut stored = 0;
@@ -123,6 +132,7 @@ impl Repo {
     }
 
     pub fn finish(&mut self, run: &str, info: &Value) -> Result<Value> {
+        self.write_here()?;
         let ids = self.again()?.to_indexed_ids().map_err(lib)?;
         let src = Source { what: Arc::default(), watch: Arc::default(), until: None, stopped_early: Arc::default() };
         let opts = BackupOptions::default().no_scan(true).parent_opts(ParentOptions::default().force(true));
@@ -175,13 +185,14 @@ impl Repo {
     }
 
     pub fn keep(&mut self, runs: &[String]) -> Result<Value> {
+        self.write_here()?;
         self.ids = None;
         let all = self.base.get_all_snapshots().map_err(lib)?;
         let gone: Vec<_> = all.iter().filter(|s| !runs.iter().any(|r| s.tags.contains(r))).map(|s| s.id).collect();
         if !gone.is_empty() {
             self.base.delete_snapshots(&gone).map_err(lib)?;
         }
-        // one process uses the repository, so nothing has to wait for another
+        // one process writes to the repository, so nothing has to wait for another
         let opts = PruneOptions::default().instant_delete(true);
         let plan = self.base.prune_plan(&opts).map_err(lib)?;
         self.base.prune(&opts, plan).map_err(lib)?;

@@ -7,6 +7,7 @@
 //! The database is saved first and the folders after it: a file the database
 //! speaks of is then in the backup too.
 pub mod before_update;
+pub mod cli;
 pub mod database;
 mod disks;
 pub mod helper;
@@ -44,6 +45,8 @@ pub struct Plan {
     /// any database of the cluster
     pub db: tokio_postgres::Config,
     pub run: String,
+    /// one installation's backups, also after it was brought back
+    pub series: String,
     /// "schedule", "user" or an agent's `org/name`
     pub by: String,
     /// organizations whose folders and conversations are not saved, by their folder's name
@@ -113,7 +116,7 @@ pub async fn make(plan: &Plan, h: &mut helper::Helper, stop: &CancellationToken,
     let info = json!({
         "format": 1, "run": plan.run, "by": plan.by, "started": crate::util::iso(started), "ended": crate::util::now_iso(),
         "version": env!("CARGO_PKG_VERSION"), "migration": crate::migrate::MIGRATIONS.last().map(|m| m.0), "hub_schema": crate::hub_backup::HUB_SCHEMA,
-        "os": std::env::consts::OS, "data_root": plan.data_root, "orgs": saved, "left_out": left,
+        "os": std::env::consts::OS, "series": plan.series, "data_root": plan.data_root, "orgs": saved, "left_out": left,
         "files": sum("files"), "bytes": sum("bytes"), "stored": sum("stored"),
         "problem_count": problems.len(), "problems": problems.iter().take(NAMED_PROBLEMS).collect::<Vec<_>>(), "parts": parts,
     });

@@ -151,6 +151,25 @@ fn only_a_finished_run_is_a_backup_and_the_key_is_needed() {
 }
 
 #[test]
+fn one_writes_and_others_may_look() {
+    let d = dirs();
+    fs::write(d.src.join("a.txt"), "a").unwrap();
+    let mut h = Helper::start(&d.repo);
+    h.backup("r1", &d.src);
+    // what the first one is writing just now
+    fs::create_dir_all(d.repo.join("unfinished")).unwrap();
+    fs::write(d.repo.join("unfinished/x"), "half").unwrap();
+    let mut second = Helper::start(&d.repo);
+    assert_eq!(second.ok(json!({"cmd": "list"}))["backups"].as_array().unwrap().len(), 1);
+    let no = second.call(json!({"cmd": "keep", "runs": []}));
+    assert!(no["error"].as_str().unwrap().contains("another Orgtree"), "{no}");
+    assert!(d.repo.join("unfinished/x").exists());
+    drop(h);
+    second.ok(json!({"cmd": "keep", "runs": ["r1"]}));
+    assert!(!d.repo.join("unfinished/x").exists());
+}
+
+#[test]
 fn folders_that_programs_make_again_are_left_out() {
     let d = dirs();
     for (dir, file) in [("p/node_modules/m", "i.js"), ("p/target", "o.rlib"), ("p/made", "o.o"), ("p/__pycache__", "c.pyc")] {

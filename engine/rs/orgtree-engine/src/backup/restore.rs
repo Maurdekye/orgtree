@@ -24,6 +24,10 @@ const APPLIED: &str = "backup-restored.json";
 /// in `<data>/pg`: a database waiting to take the place of the one in use
 const SWAP: &str = "swap.json";
 const REPLACED: &str = "replaced";
+/// in a folder whose restore has not finished: which backup it is
+const UNFINISHED: &str = ".restoring.json";
+/// left free after a restore
+const SPARE: u64 = 2 << 30;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Restored {
@@ -69,11 +73,27 @@ fn parts(info: &Value, wanted: impl Fn(&str) -> bool) -> Vec<Value> {
     info["parts"].as_array().into_iter().flatten().filter(|p| p["part"].as_str().is_some_and(&wanted)).map(|p| p["snapshot"].clone()).collect()
 }
 
-/// Everything into `to`, a folder that is empty or holds an earlier try of the
-/// same restore. Files that did not come back are in the result, by name.
+/// `to` is empty, or holds an earlier try of the same restore, which goes on
+/// from there; and there is room.
+#[logged]
+pub fn prepare(to: &Path, info: &Value) -> Result<()> {
+    fits(info)?;
+    let note = to.join(UNFINISHED);
+    if std::fs::read(&note).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok()).is_some_and(|v| v["run"] == info["run"]) {
+        return Ok(());
+    }
+    super::service::must_be_empty(to)?;
+    std::fs::create_dir_all(to).with_context(|| format!("could not make {}", to.display()))?;
+    let need = info["bytes"].as_u64().unwrap_or(0) + SPARE;
+    if let Some(free) = crate::domain::docs::free_bytes(to).filter(|f| *f < need) {
+        bail!("this restore needs {} GB and {} GB are free there", need >> 30, free >> 30);
+    }
+    write(&note, &json!({"run": info["run"]}))
+}
+
+/// Everything into `to`, a folder that `prepare` accepted. Files that did not come back are in the result, by name.
 #[logged]
 pub async fn everything(h: &mut Helper, cfg: &Config, info: &Value, to: &Path, progress: &mut (dyn FnMut(&Value) + Send)) -> Result<Value> {
-    fits(info)?;
     let done = h.call(json!({"cmd": "restore", "parts": parts(info, |_| true), "to": to, "strip": "data"}), progress).await?;
     progress(&json!({"part": "check"}));
     prove(cfg, to).await?;
@@ -82,6 +102,7 @@ pub async fn everything(h: &mut Helper, cfg: &Config, info: &Value, to: &Path, p
     let now = crate::config::canonical(to)?;
     write(&to.join(crate::data_relocate::MOVED_MARKER_FILE), &json!({"version": 1, "fromRoot": was, "fromRootVariants": [was], "toRoot": now, "movedAt": crate::util::now_iso()}))?;
     write(&to.join(MARKER), &serde_json::to_value(describe(info, false))?)?;
+    let _ = std::fs::remove_file(to.join(UNFINISHED));
     Ok(done)
 }
 
@@ -168,6 +189,9 @@ async fn check_all(cluster: &Cluster) -> Result<()> {
 /// in use is kept beside it. A start that is interrupted here goes on next time.
 #[logged]
 pub fn swap_if_waiting(cfg: &Config) -> Result<()> {
+    if cfg.path(UNFINISHED).exists() {
+        bail!("a restore into {} has not finished: start it again", cfg.data_root.display());
+    }
     let pg = cfg.path("pg");
     let order = pg.join(SWAP);
     let Ok(text) = std::fs::read_to_string(&order) else { return Ok(()) };
@@ -190,6 +214,20 @@ pub fn swap_if_waiting(cfg: &Config) -> Result<()> {
         write(&cfg.path(MARKER), &v["restored"])?;
     }
     Ok(std::fs::remove_file(order)?)
+}
+
+/// Undoes an update: the copy made before it takes the place of the database.
+/// The engine is not running. Answers what the copy says of itself.
+#[logged]
+pub fn go_back(cfg: &Config) -> Result<Value> {
+    let pg = cfg.path("pg");
+    let Some((dir, info)) = super::before_update::list(&pg).into_iter().next() else { bail!("there is no copy from before an update") };
+    // like any older state: organizations start stopped, and the hub moves its numbers ahead
+    let restored = describe(&json!({"run": dir.file_name().map(|n| n.to_string_lossy()), "started": info["at"]}), true);
+    write(&pg.join(SWAP), &json!({"data": dir.join("data"), "restored": restored}))?;
+    swap_if_waiting(cfg)?;
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(info)
 }
 
 /// Databases a restore set aside, newest first.
@@ -287,6 +325,37 @@ mod tests {
         assert_eq!(std::fs::read_to_string(replaced(&cfg)[0].join("PG_VERSION")).unwrap(), "old");
         assert!(!pg.join(SWAP).exists() && t.join(MARKER).exists());
         swap_if_waiting(&cfg).unwrap();
+        std::fs::remove_dir_all(t).unwrap();
+    }
+
+    #[test]
+    fn an_update_is_undone_from_its_copy() {
+        let t = std::env::temp_dir().join(crate::util::uid("go-back-"));
+        let cfg = crate::engine::Engine::for_tests(t.clone()).cfg.clone();
+        let (pg, live) = (t.join("pg"), t.join("pg/cluster/data"));
+        std::fs::create_dir_all(&live).unwrap();
+        assert!(go_back(&cfg).unwrap_err().to_string().contains("no copy"));
+        std::fs::write(live.join("PG_VERSION"), "before").unwrap();
+        super::super::before_update::take(&live, &pg, &json!({"version": "4.20.0"}), |_| None).unwrap();
+        std::fs::write(live.join("PG_VERSION"), "after").unwrap();
+        assert_eq!(go_back(&cfg).unwrap()["version"], "4.20.0");
+        assert_eq!(std::fs::read_to_string(live.join("PG_VERSION")).unwrap(), "before");
+        assert_eq!(std::fs::read_to_string(replaced(&cfg)[0].join("PG_VERSION")).unwrap(), "after");
+        assert!(t.join(MARKER).exists() && super::super::before_update::list(&pg).is_empty());
+        std::fs::remove_dir_all(t).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_restore_goes_on_and_no_engine_starts_on_it() {
+        let t = std::env::temp_dir().join(crate::util::uid("restore-again-"));
+        let cfg = crate::engine::Engine::for_tests(t.clone()).cfg.clone();
+        let _ = std::fs::remove_dir_all(&t);
+        let of = |run: &str| json!({"format": 1, "run": run, "bytes": 1});
+        prepare(&t, &of("r1")).unwrap();
+        std::fs::write(t.join("half"), "x").unwrap();
+        prepare(&t, &of("r1")).unwrap();
+        assert!(prepare(&t, &of("r2")).unwrap_err().to_string().contains("not empty"));
+        assert!(swap_if_waiting(&cfg).unwrap_err().to_string().contains("not finished"));
         std::fs::remove_dir_all(t).unwrap();
     }
 

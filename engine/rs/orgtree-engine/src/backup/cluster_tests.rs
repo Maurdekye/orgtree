@@ -46,7 +46,7 @@ async fn a_backup_made_during_constant_writes_comes_back_whole() {
     });
     let (repo, token) = (top.join("repo"), CancellationToken::new());
     let mut h = helper::Helper::open(&helper::program(std::path::Path::new("")), &repo, "test-key", true, false, token.clone()).await.unwrap();
-    let mut plan = Plan { data_root: data.clone(), cluster_data: cluster.data_dir.clone(), db: cluster.connect_config("postgres"), run: String::new(), by: "user".into(),
+    let mut plan = Plan { data_root: data.clone(), cluster_data: cluster.data_dir.clone(), db: cluster.connect_config("postgres"), run: String::new(), series: "s".into(), by: "user".into(),
         left_out: BTreeSet::from(["two".to_string()]), left_out_files: vec![] };
     let mut made = json!(null);
     let mut before = 0i64;
@@ -107,13 +107,14 @@ async fn restored_data_starts_with_every_organization_stopped() {
     c.batch_execute("INSERT INTO ot.orgs (uuid, slug, name) VALUES (gen_random_uuid(), 'one', 'One'), (gen_random_uuid(), 'two', 'Two')").await.unwrap();
     let token = CancellationToken::new();
     let mut h = helper::Helper::open(&helper::program(std::path::Path::new("")), &top.join("repo"), "test-key", true, false, token.clone()).await.unwrap();
-    let plan = Plan { data_root: data.clone(), cluster_data: cluster.data_dir.clone(), db: cluster.connect_config("postgres"), run: "r1".into(), by: "user".into(),
+    let plan = Plan { data_root: data.clone(), cluster_data: cluster.data_dir.clone(), db: cluster.connect_config("postgres"), run: "r1".into(), series: "s".into(), by: "user".into(),
         left_out: BTreeSet::from(["two".to_string()]), left_out_files: vec![] };
     let info = make(&plan, &mut h, &token, &mut |_| {}).await.unwrap();
     // after the backup: gone from what comes back
     c.batch_execute("INSERT INTO ot.orgs (uuid, slug, name) VALUES (gen_random_uuid(), 'zz-later', 'Later')").await.unwrap();
 
     let back = top.join("back");
+    restore::prepare(&back, &info).unwrap();
     let done = restore::everything(&mut h, &here, &info, &back, &mut |_| {}).await.unwrap();
     assert_eq!(done["problems"], json!([]));
     let there = cfg(back.clone());
