@@ -62,27 +62,36 @@ pub struct HubName {
     pub slug: Option<String>,
     /// its earlier short names, the latest first
     pub former: Vec<String>,
+    /// its names were never known: it hasn't answered since the org added it. It may have any name (K18, 2026-12-29), so
+    /// it never counts as one without. A hub that is down or turned off keeps the last names it told.
+    pub unknown: bool,
 }
 
 impl HubName {
-    /// A hub known by its id alone.
+    /// A hub that announces no short name.
     #[nolog]
     pub fn id_only(hub_id: &str) -> HubName {
         HubName { hub_id: hub_id.to_string(), ..Default::default() }
     }
 
-    /// What a `/healthz` answer says; None when it reports no id. A secure hub tells its earlier names to admitted
+    /// A hub whose names were never known; `hub_id` is empty when its id wasn't either.
+    #[nolog]
+    pub fn unknown(hub_id: &str) -> HubName {
+        HubName { unknown: true, ..HubName::id_only(hub_id) }
+    }
+
+    /// What a `/healthz` answer says (a hub too old to report its id has an empty one). A secure hub tells its earlier names to admitted
     /// callers only, so an answer without them says nothing about them: `before`'s stay.
     #[nolog]
-    pub fn of_health(health: &Value, before: Option<&HubName>) -> Option<HubName> {
-        let hub_id = health["hub_id"].as_str().map(str::trim).filter(|s| !s.is_empty())?.to_string();
+    pub fn of_health(health: &Value, before: Option<&HubName>) -> HubName {
+        let hub_id = health["hub_id"].as_str().unwrap_or("").trim().to_string();
         let slug = health["slug"].as_str().filter(|s| valid_hub_slug(s)).map(str::to_string);
         let former = match health["former_slugs"].as_array() {
             _ if slug.is_none() => Vec::new(),
             Some(a) => a.iter().filter_map(Value::as_str).filter(|s| valid_hub_slug(s)).map(str::to_string).collect(),
             None => before.filter(|b| hub_key(&b.hub_id) == hub_key(&hub_id)).map(|b| b.former.clone()).unwrap_or_default(),
         };
-        Some(HubName { hub_id, slug, former })
+        HubName { hub_id, slug, former, unknown: false }
     }
 
     /// As `/healthz` words it (`of_health` reads it back).
@@ -108,7 +117,7 @@ impl HubName {
 
 /// The hub part a writer puts in a mention of a feed on `hub`, given the hubs it is connected to (`mine`, which may
 /// hold `hub` itself, also under two saved addresses): the short name, with 6 digits of the id, 4 more at a time, when
-/// another of them has or once had that name; without a short name 8 digits, 4 more at a time.
+/// another of them has or once had that name, or may have it (`unknown`); without a short name 8 digits, 4 more at a time.
 #[nolog]
 pub fn hub_part(mine: &[HubName], hub: &HubName) -> String {
     let id = hub_key(&hub.hub_id);
@@ -123,7 +132,7 @@ pub fn hub_part(mine: &[HubName], hub: &HubName) -> String {
     match hub.slug.as_deref() {
         None => digits(8, &others.map(|h| hub_key(&h.hub_id)).collect::<Vec<_>>()),
         Some(slug) => {
-            let same: Vec<String> = others.filter(|h| h.goes_by(slug)).map(|h| hub_key(&h.hub_id)).collect();
+            let same: Vec<String> = others.filter(|h| h.unknown || h.goes_by(slug)).map(|h| hub_key(&h.hub_id)).collect();
             if same.is_empty() { slug.to_string() } else { format!("{slug}_{}", digits(6, &same)) }
         }
     }
@@ -146,7 +155,8 @@ pub fn mention(mine: &[HubName], hub_id: &str, slug: &str) -> String {
 pub enum Writer<'a> {
     /// the org itself: every tool call, and its own text
     Me,
-    /// someone else: the org's hubs (indices) where the writer is known to be, and the one that carried the text
+    /// someone else: the org's hubs (indices) where the writer is known to be, and the one that carried the text. Of
+    /// forwarded text the writer is its original author, and the hub that carried the forward doesn't count.
     Other(&'a [usize]),
 }
 
@@ -159,6 +169,8 @@ pub enum MentionError {
     Missing,
     /// the reader is on a hub with this name, but its writer isn't known there
     Unproven,
+    /// one of the reader's hubs was never known by name, and it may be the one that is meant (`unsure`)
+    Unsure,
 }
 
 impl MentionError {
@@ -169,12 +181,20 @@ impl MentionError {
             MentionError::Ambiguous => "matches more than one of your hubs",
             MentionError::Missing => "no feed with that name on your hubs",
             MentionError::Unproven => "you're on a hub with this name, but the writer isn't, so this may be a different one",
+            MentionError::Unsure => "one of your hubs can't be asked for its name now, and it may be the one that is meant",
         }
     }
 }
 
-/// Which of the reader's hubs a written hub part names, as an index: never a guess. One hub under two saved addresses
-/// is one hub: its first entry.
+/// Those of `hubs` whose names were never known; one saved under two addresses and known by the other is known.
+#[nolog]
+pub fn unknown(hubs: &[HubName]) -> Vec<usize> {
+    let known = |id: &str| !id.is_empty() && hubs.iter().any(|h| !h.unknown && hub_key(&h.hub_id) == hub_key(id));
+    (0..hubs.len()).filter(|&i| hubs[i].unknown && !known(&hubs[i].hub_id)).collect()
+}
+
+/// Which of the reader's hubs a written hub part names, as an index: never a guess. `hubs` are ALL of them, also those
+/// that are down, turned off or `unknown`. One hub under two saved addresses is one hub: its first entry.
 #[nolog]
 pub fn resolve(hubs: &[HubName], part: HubPart<'_>, writer: Writer<'_>) -> Result<usize, MentionError> {
     let mut named: Vec<usize> = Vec::new();
@@ -183,13 +203,23 @@ pub fn resolve(hubs: &[HubName], part: HubPart<'_>, writer: Writer<'_>) -> Resul
             named.push(i);
         }
     }
-    if let (HubPart::Name(_), Writer::Other(on)) = (part, writer) {
-        // the writer adds digits when two of its own hubs share a name, so on the one hub with this name that it is
-        // on, the name alone means that hub
-        let known = !named.is_empty();
-        named.retain(|&i| on.iter().filter_map(|&o| hubs.get(o)).any(|h| hub_key(&h.hub_id) == hub_key(&hubs[i].hub_id)));
-        if known && named.is_empty() {
-            return Err(MentionError::Unproven);
+    if let HubPart::Name(_) = part {
+        let unknown = unknown(hubs);
+        match writer {
+            Writer::Me if named.len() < 2 && !unknown.is_empty() => return Err(MentionError::Unsure),
+            Writer::Me => {}
+            Writer::Other(on) => {
+                // the writer adds digits when two of its own hubs share a name, so on the one hub with this name that
+                // it is on, the name alone means that hub, whatever the unknown ones are called
+                let known = !named.is_empty();
+                named.retain(|&i| on.iter().filter_map(|&o| hubs.get(o)).any(|h| hub_key(&h.hub_id) == hub_key(&hubs[i].hub_id)));
+                if named.is_empty() && on.iter().any(|o| unknown.contains(o)) {
+                    return Err(MentionError::Unsure);
+                }
+                if named.is_empty() && known {
+                    return Err(MentionError::Unproven);
+                }
+            }
         }
     }
     match named[..] {
@@ -240,7 +270,7 @@ fn words(found: &[(String, Vec<String>)]) -> Option<String> {
 /// The line below someone else's `text` for an agent when a feed mention in it is `unproven` (K18, "Agents"): tools
 /// read what an agent types as the org's own text, so nothing else would warn it. `from`: the writer's hub address,
 /// `@net:<address>` or `@org:<slug>` of an org on this computer; `via`: the org's hub row that carried the text.
-/// Read from memory alone.
+/// An `unsure` one gets none: a tool refuses it and says why. Read from memory alone.
 #[nolog]
 pub fn note(engine: &Engine, org: i64, text: &str, from: &str, via: Option<&str>) -> Option<String> {
     if !text.contains("@feed:") {
@@ -252,7 +282,9 @@ pub fn note(engine: &Engine, org: i64, text: &str, from: &str, via: Option<&str>
     words(&unproven(&hubs, text, &on))
 }
 
-/// `note` for stored mail (`ot.mail.uid`): the notes of those of `uids` that have one.
+/// `note` for stored mail (`ot.mail.uid`): the notes of those of `uids` that have one. Forwarded text is judged by its
+/// original author, not by who forwarded it or how it came: the user's own forward by the authors it holds, one that
+/// arrived over a hub by the author its sender names.
 #[logged]
 pub async fn mail_notes<C: tokio_postgres::GenericClient + Sync>(engine: &Engine, c: &C, uids: &[String]) -> anyhow::Result<std::collections::HashMap<String, String>> {
     if uids.is_empty() {
@@ -262,26 +294,54 @@ pub async fn mail_notes<C: tokio_postgres::GenericClient + Sync>(engine: &Engine
         .query(
             "SELECT m.uid, m.org_id, m.sender, m.body,
                     coalesce(m.net_hub, (SELECT o.hub FROM ot.org_inbox o
-                                          WHERE o.org_id = m.org_id AND o.uid = coalesce(m.extra->>'org_inbox_source', m.extra->'org_inbox'->>'uid')))
+                                          WHERE o.org_id = m.org_id AND o.uid = coalesce(m.extra->>'org_inbox_source', m.extra->'org_inbox'->>'uid'))),
+                    m.extra->'forward'->'items'
                FROM ot.mail m
-              WHERE m.uid = ANY($1) AND (m.sender LIKE '@net:%' OR m.sender LIKE '@org:%') AND strpos(m.body, '@feed:') > 0",
+              WHERE m.uid = ANY($1) AND strpos(m.body, '@feed:') > 0
+                AND (m.sender LIKE '@net:%' OR m.sender LIKE '@org:%' OR m.extra ? 'forward')",
             &[&uids],
         )
         .await?;
-    Ok(rows
-        .iter()
-        .filter_map(|r| {
-            let via: Option<String> = r.get(4);
-            note(engine, r.get(1), &r.get::<_, String>(3), &r.get::<_, String>(2), via.as_deref()).map(|n| (r.get(0), n))
-        })
-        .collect())
+    let mut out = std::collections::HashMap::new();
+    for r in &rows {
+        let (org, sender, body): (i64, String, String) = (r.get(1), r.get(2), r.get(3));
+        let via: Option<String> = r.get(4);
+        let found: Vec<String> = match r.get::<_, Option<Value>>(5) {
+            Some(items) => items
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|i| i["from"].as_str().is_some_and(outside))
+                .filter_map(|i| note(engine, org, i["text"].as_str()?, i["from"].as_str()?, None))
+                .collect(),
+            None => match super::forward::original_author(&body, &sender) {
+                Some(author) => note(engine, org, &body, author.as_deref().unwrap_or(""), None),
+                None => note(engine, org, &body, &sender, via.as_deref()),
+            }
+            .into_iter()
+            .collect(),
+        };
+        let mut lines: Vec<&str> = found.iter().flat_map(|n| n.lines()).collect();
+        lines.dedup();
+        if !lines.is_empty() {
+            out.insert(r.get(0), lines.join("\n"));
+        }
+    }
+    Ok(out)
+}
+
+/// An outside party's address, over a hub or of another org on this computer.
+#[nolog]
+fn outside(from: &str) -> bool {
+    from.starts_with("@net:") || from.starts_with("@org:")
 }
 
 /// Adds the line to the outside mail an inbox read hands an agent (`items`: `id`, `from`), as `mention_note`.
 #[logged]
 pub async fn add_mail_notes<C: tokio_postgres::GenericClient + Sync>(engine: &Engine, c: &C, items: &mut [Value]) -> anyhow::Result<()> {
-    let outside = |i: &Value| i["from"].as_str().is_some_and(|f| f.starts_with("@net:") || f.starts_with("@org:"));
-    let uids: Vec<String> = items.iter().filter(|i| outside(i)).filter_map(|i| i["id"].as_str().map(str::to_string)).collect();
+    // the user's mail too: it may forward outside text
+    let asked = |i: &Value| i["from"].as_str().is_some_and(|f| f == "@user" || outside(f));
+    let uids: Vec<String> = items.iter().filter(|i| asked(i)).filter_map(|i| i["id"].as_str().map(str::to_string)).collect();
     let notes = mail_notes(engine, c, &uids).await?;
     for i in items {
         if let Some(n) = i["id"].as_str().and_then(|id| notes.get(id)) {

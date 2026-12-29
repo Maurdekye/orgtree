@@ -8,7 +8,7 @@ use crate::domain::hub_feeds::HubSupport;
 use serde_json::{json, Value};
 
 fn sup(hub: &str, hub_id: Option<&str>, feeds: Option<bool>, why: Option<&str>) -> HubSupport {
-    HubSupport { hub: hub.into(), hub_id: hub_id.map(str::to_string), short_name: None, former: vec![], feeds, max_feed_history: feeds.filter(|f| *f).map(|_| 256), why: why.map(str::to_string) }
+    HubSupport { hub: hub.into(), hub_id: hub_id.map(str::to_string), short_name: None, former: vec![], names_unknown: false, feeds, max_feed_history: feeds.filter(|f| *f).map(|_| 256), why: why.map(str::to_string) }
 }
 
 fn label(hub: &str) -> String {

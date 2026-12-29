@@ -644,7 +644,8 @@ fn note_key(uid: &str) -> String {
 pub async fn add_feed_notes(engine: &Engine, mails: &[Mail], rels: &mut HashMap<String, String>) -> Result<()> {
     let uids: Vec<String> = mails
         .iter()
-        .filter(|m| (m.sender.starts_with("@net:") || m.sender.starts_with("@org:")) && m.body.contains("@feed:"))
+        // the user's mail too: it may forward outside text
+        .filter(|m| (m.sender == "@user" || m.sender.starts_with("@net:") || m.sender.starts_with("@org:")) && m.body.contains("@feed:"))
         .map(|m| m.uid.clone())
         .collect();
     if !uids.is_empty() {

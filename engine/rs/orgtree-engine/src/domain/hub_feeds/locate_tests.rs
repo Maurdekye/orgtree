@@ -8,7 +8,7 @@ const OLD: &str = "c0ffee00-1111-4222-8333-0123456789ab";
 
 #[nolog]
 fn sup(hub: &str, hub_id: Option<&str>, feeds: Option<bool>) -> HubSupport {
-    HubSupport { hub: hub.into(), hub_id: hub_id.map(str::to_string), short_name: None, former: vec![], feeds, max_feed_history: feeds.filter(|f| *f).map(|_| 256), why: None }
+    HubSupport { hub: hub.into(), hub_id: hub_id.map(str::to_string), short_name: None, former: vec![], names_unknown: false, feeds, max_feed_history: feeds.filter(|f| *f).map(|_| 256), why: None }
 }
 
 /// h1 and h2 carry feeds, h3 is an older hub, h4 is h1 under a second saved address.
@@ -73,6 +73,14 @@ fn a_short_name_names_its_hub_and_never_one_of_two() {
         let t = refused(choose(&two, &label, Some("star-hub"), "build", false, &[]));
         assert!(t.contains("more than one of your hubs") && t.contains("@feed:star-hub_96f6f4/build or @feed:office/build"), "down: {down}: {t}");
     }
+    // a hub never known by name may be the one: refused with its name, and the exact form for the known one
+    let silent = HubSupport { names_unknown: true, why: Some("not connected".into()), ..sup("h9", None, None) };
+    let t = refused(choose(&[one[0].clone(), silent.clone()], &label, Some("star-hub"), "build", true, &[]));
+    assert!(t.contains("may be on mail hub h9") && t.contains("For the feed on mail hub h1, write @feed:star-hub_96f6f4/build"), "{t}");
+    let with_digits = choose(&[one[0].clone(), silent.clone()], &label, Some("star-hub_96f6f4"), "build", false, &[]);
+    assert_eq!(with_digits.unwrap(), feed("h1", A));
+    let t = refused(choose(&[silent], &label, Some("star-hub"), "build", false, &[]));
+    assert!(t.contains("may be on mail hub h9") && !t.contains("For the feed"), "{t}");
     let mut lone = vec![named("h1", A, "star-hub", &[])];
     lone[0].why = Some("not connected".into());
     let t = refused(choose(&lone, &label, Some("star-hub"), "build", false, &[]));

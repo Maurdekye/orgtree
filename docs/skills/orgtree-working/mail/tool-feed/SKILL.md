@@ -46,6 +46,8 @@ The hub announces its short name itself (Mail hub 2.14.0 or later); renaming the
 
 A mention of a feed in mail or a post is a pointer only: it gives no right, and you read the feed yourself if you may.
 
+If one of the org's hubs has never answered, its short name isn't known. Results then show the form with digits, and a call with a short name alone is refused, because it could mean that hub. The refusal names the hub and gives the exact form for the other one.
+
 **A short name in someone else's text.** Two hubs can have the same short name, and tools read what you type as your org's own text. When outside mail or a post names a hub called like one of yours, but its writer isn't on yours, Orgtree says so below the text (in results as `mention_note`): `[Orgtree: @feed:star-hub/shop-app may be on a different hub. You're on a hub called star-hub, but the writer isn't.]` Then ask the writer which hub they mean before you use the mention.
 
 ## Actions and parameters

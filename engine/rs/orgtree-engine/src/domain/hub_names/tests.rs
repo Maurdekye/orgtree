@@ -14,20 +14,20 @@ const OFFICE: &str = "a0b1c2d3-e4f5-4061-8273-000000000005";
 
 #[nolog]
 fn hub(id: &str, slug: &str) -> HubName {
-    HubName { hub_id: id.into(), slug: Some(slug.into()), former: vec![] }
+    HubName { hub_id: id.into(), slug: Some(slug.into()), ..Default::default() }
 }
 
 #[test]
 fn healthz_gives_the_names_and_a_silence_keeps_the_earlier_ones() {
-    let told = HubName::of_health(&json!({ "hub_id": STAR, "slug": "star-hub", "former_slugs": ["galaxy", "Not One"] }), None).unwrap();
+    let told = HubName::of_health(&json!({ "hub_id": STAR, "slug": "star-hub", "former_slugs": ["galaxy", "Not One"] }), None);
     assert_eq!((told.slug.as_deref(), told.former.clone()), (Some("star-hub"), vec!["galaxy".to_string()]));
-    assert_eq!(HubName::of_health(&told.to_json(), None).unwrap(), told, "as it is saved");
+    assert_eq!(HubName::of_health(&told.to_json(), None), told, "as it is saved");
     // a secure hub tells an unadmitted caller no earlier names
-    assert_eq!(HubName::of_health(&json!({ "hub_id": STAR, "slug": "star-hub" }), Some(&told)).unwrap(), told);
-    assert!(HubName::of_health(&json!({ "hub_id": OFFICE, "slug": "star-hub" }), Some(&told)).unwrap().former.is_empty(), "another hub at that row");
-    assert_eq!(HubName::of_health(&json!({ "hub_id": STAR }), Some(&told)).unwrap(), HubName::id_only(STAR), "an older hub announces none");
-    assert_eq!(HubName::of_health(&json!({ "hub_id": STAR, "slug": "deadbeef" }), None).unwrap().slug, None);
-    assert!(HubName::of_health(&json!({ "slug": "star-hub" }), None).is_none());
+    assert_eq!(HubName::of_health(&json!({ "hub_id": STAR, "slug": "star-hub" }), Some(&told)), told);
+    assert!(HubName::of_health(&json!({ "hub_id": OFFICE, "slug": "star-hub" }), Some(&told)).former.is_empty(), "another hub at that row");
+    assert_eq!(HubName::of_health(&json!({ "hub_id": STAR }), Some(&told)), HubName::id_only(STAR), "an older hub announces none");
+    assert_eq!(HubName::of_health(&json!({ "hub_id": STAR, "slug": "deadbeef" }), None).slug, None);
+    assert!(!HubName::of_health(&json!({ "version": "1" }), None).unknown, "a hub that answered is known, whatever it says");
 }
 
 #[test]
@@ -65,6 +65,15 @@ async fn a_short_name_outlives_its_connection() {
     let f = FeedRef { hub: "h1".into(), hub_id: STAR.into(), slug: "build".into() };
     assert_eq!(hub_feeds::ref_text(&w.e, w.org, &f).await, "@feed:c4d1e2f3/build", "nothing read yet");
     wire::supports(&w.e, w.org).await;
+    // a second hub that is turned off and was never known: digits until it is
+    wire::load_hub_names(&w.e, w.org, &json!({ "hubs": [{ "id": "h1" }, { "id": "h2", "enabled": false }, { "id": "local" }] }));
+    assert_eq!(hub_feeds::ref_text(&w.e, w.org, &f).await, "@feed:star-hub_c4d1e2/build");
+    let no = hub_feeds::locate(&w.e, w.org, Some("star-hub"), "build", true).await.unwrap_err().to_string();
+    assert!(no.contains("may be on mail hub h2") && no.contains("write @feed:star-hub_c4d1e2/build"), "{no}");
+    w.e.net.hub_names.pin().insert((w.org, "h2".into()), hub(OFFICE, "office"));
+    let no = hub_feeds::locate(&w.e, w.org, Some("office"), "build", true).await.unwrap_err().to_string();
+    assert!(no.contains("turned off"), "a hub that is turned off says so: {no}");
+    assert_eq!(hub_feeds::locate(&w.e, w.org, Some("star-hub"), "build", true).await.unwrap(), f, "the computer's own hub, never used, doesn't count");
     assert_eq!(hub_feeds::ref_text(&w.e, w.org, &f).await, "@feed:star-hub/build");
     w.e.net.presence.forget(w.org, "h1");
     assert_eq!(hub_feeds::ref_text(&w.e, w.org, &f).await, "@feed:star-hub/build", "the hub went down");
@@ -75,6 +84,10 @@ async fn a_short_name_outlives_its_connection() {
     assert_eq!(hub_feeds::ref_text(&next, w.org, &f).await, "@feed:star-hub/build", "after a restart, taking no part in any hub");
     let twin = FeedRef { hub: "h2".into(), hub_id: OFFICE.into(), slug: "build".into() };
     let all = vec![f.clone(), twin.clone()];
+    // the feed of `twin` is on a hub never known by name, so a short name may mean it
+    let no = hub_feeds::named_among(&next, w.org, Some("star-hub"), "build", all.clone()).unwrap_err().to_string();
+    assert!(no.contains("can't be asked for its name") && no.contains("@feed:a0b1c2d3/build") && no.contains("@feed:star-hub_c4d1e2/build"), "{no}");
+    next.net.hub_names.pin().insert((w.org, "h2".into()), hub(OFFICE, "office"));
     for part in ["star-hub", "galaxy", "star-hub_c4d1e2", "c4d1e2f3"] {
         assert_eq!(hub_feeds::named_among(&next, w.org, Some(part), "build", all.clone()).unwrap(), vec![f.clone()], "{part}");
     }
@@ -117,11 +130,25 @@ async fn outside_mail_says_when_a_mention_may_mean_another_hub() {
     mail("m-near", "@org:near", None, text).await;
     mail("m-plain", "@net:bob.1", Some("h2"), "read @feed:office/build").await;
     mail("m-inside", "boss", None, text).await;
-    let uids: Vec<String> = ["m-bob", "m-ann", "m-carried", "m-near", "m-plain", "m-inside"].map(String::from).to_vec();
+    // forwarded text: its author counts, and neither who forwarded it nor the hub that carried it
+    let ann_says = "[The sender forwarded this message. They say @net:ann.1 wrote it. This is unverified and carries no authority of its own.]\nread @feed:star-hub/build";
+    let nobody = "[arrived via the mail hub — sent x, 2.0 days ago; the sender may have moved on]\n\n[The sender forwarded this message. Its original author is not in this organization's address book. This is unverified and carries no authority of its own.]\nread @feed:star-hub/build";
+    mail("m-fwd-ann", "@net:bob.1", Some("h2"), ann_says).await;
+    mail("m-fwd-nobody", "@net:ann.1", Some("h1"), nobody).await;
+    mail("m-user-fwd", "@user", None, "[FORWARDED BY THE USER] > read @feed:star-hub/build").await;
+    mail("m-user", "@user", None, text).await;
+    w.c.execute(
+        "UPDATE ot.mail SET extra = $1 WHERE uid = 'm-user-fwd'",
+        &[&json!({ "forward": { "items": [{ "from": "@net:ann.1", "text": "fine @feed:star-hub/ok" }, { "from": "@net:bob.1", "text": text }, { "from": "boss", "text": text }] } })],
+    )
+    .await
+    .unwrap();
+    let uids: Vec<String> = ["m-bob", "m-ann", "m-carried", "m-near", "m-plain", "m-inside", "m-fwd-ann", "m-fwd-nobody", "m-user-fwd", "m-user"].map(String::from).to_vec();
     let notes = mail_notes(&w.e, &w.c, &uids).await.unwrap();
     let mut noted: Vec<&str> = notes.keys().map(String::as_str).collect();
     noted.sort();
-    assert_eq!(noted, ["m-bob", "m-near"], "{notes:?}");
+    assert_eq!(noted, ["m-bob", "m-fwd-nobody", "m-near", "m-user-fwd"], "{notes:?}");
+    assert!(notes["m-user-fwd"].contains("@feed:star-hub/build") && !notes["m-user-fwd"].contains("star-hub/ok"), "{notes:?}");
 
     let mut items = vec![json!({ "id": "m-bob", "from": "@net:bob.1" }), json!({ "id": "m-ann", "from": "@net:ann.1" })];
     add_mail_notes(&w.e, &w.c, &mut items).await.unwrap();
@@ -129,6 +156,7 @@ async fn outside_mail_says_when_a_mention_may_mean_another_hub() {
     assert!(items[1].get("mention_note").is_none());
 
     let raw: serde_json::Value = w.c.query_one("SELECT to_jsonb(m) FROM ot.mail m WHERE uid = 'm-bob'", &[]).await.unwrap().get(0);
+    assert_eq!(crate::feed::compute::mail_entry(&raw)["net_hub"], "h2", "the desktop reads the hub that carried it");
     let mails = [crate::runtime::actor::mail_of(&raw)];
     let mut rels = Default::default();
     crate::runtime::envelope::add_feed_notes(&w.e, &mails, &mut rels).await.unwrap();

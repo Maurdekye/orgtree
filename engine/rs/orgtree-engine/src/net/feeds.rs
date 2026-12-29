@@ -686,16 +686,22 @@ pub(crate) fn mark_read_body(s: Sel<'_>, feed: &str, op: &str, ids: &[String], t
 
 // ------------------------------------------------------------ calls
 
-/// The org's hubs as feed mentions name them (K18), by hub row: its enabled hubs whose id is known, or, while it takes
-/// no part (its org mailbox is closed), every hub it was on. A hub that is down keeps its last known names: a mention
-/// must not change with a connection, nor pass over a second hub with the same name. Read from memory alone.
+/// ALL the org's hubs as feed mentions name them (K18), by hub row: also those that are down or turned off, with their
+/// last known names, and those never known (`HubName::unknown`). A mention must not change with a connection, nor pass
+/// over a second hub with the same name. The computer's own hub counts once the org was on it: until then the desktop
+/// hides it, and no mention can mean it. Read from memory alone.
 #[nolog]
 pub(crate) fn org_hub_rows(engine: &Engine, org_id: i64) -> Vec<(String, HubName)> {
+    let mut rows: std::collections::BTreeMap<String, HubName> =
+        engine.net.hub_names.pin().iter().filter(|((o, _), _)| *o == org_id).map(|((_, id), n)| (id.clone(), n.clone())).collect();
     let parts = engine.net.parts.load_full();
-    match parts.iter().find(|p| p.org_id == org_id) {
-        Some(p) => p.hubs.iter().filter_map(|(id, _)| hub_name(engine, org_id, id).map(|n| (id.clone(), n))).collect(),
-        None => engine.net.hub_names.pin().iter().filter(|((o, _), _)| *o == org_id).map(|((_, id), n)| (id.clone(), n.clone())).collect(),
+    if let Some(p) = parts.iter().find(|p| p.org_id == org_id) {
+        for (id, _) in p.hubs.iter().filter(|(id, _)| id != super::LOCAL_HUB_ID || p.registered.contains(id) || rows.contains_key(id)).cloned().collect::<Vec<_>>() {
+            let name = hub_name(engine, org_id, &id);
+            rows.insert(id, name);
+        }
     }
+    rows.into_iter().collect()
 }
 
 /// `org_hub_rows` without the rows.
@@ -704,23 +710,24 @@ pub(crate) fn org_hubs(engine: &Engine, org_id: i64) -> Vec<HubName> {
     org_hub_rows(engine, org_id).into_iter().map(|(_, n)| n).collect()
 }
 
-/// The org's hub row `hub` as mentions name it, as last known; None: its id was never read.
+/// The org's hub row `hub` as mentions name it, as last known.
 #[nolog]
-pub(crate) fn hub_name(engine: &Engine, org_id: i64, hub: &str) -> Option<HubName> {
-    let kept = engine.net.hub_names.pin().get(&(org_id, hub.to_string())).cloned();
+pub(crate) fn hub_name(engine: &Engine, org_id: i64, hub: &str) -> HubName {
+    let kept = engine.net.hub_names.pin().get(&(org_id, hub.to_string())).cloned().unwrap_or_else(|| HubName::unknown(""));
     match engine.net.presence.hub_id_read(org_id, hub) {
-        Some(id) if kept.as_ref().is_none_or(|k| k.hub_id != id) => Some(HubName::id_only(&id)),
+        // another hub at this row's address now: what was kept is not its name
+        Some(id) if kept.hub_id != id => HubName::unknown(&id),
         _ => kept,
     }
 }
 
-/// The hub with this id as last known on any of the org's hub rows, else its id alone.
+/// The hub with this id as last known on any of the org's hub rows, else its id alone, its names unknown.
 #[nolog]
 pub(crate) fn known_hub(engine: &Engine, org_id: i64, hub_id: &str) -> HubName {
     let key = hub_key(hub_id);
     let names = engine.net.hub_names.pin();
-    let found = names.iter().find(|((o, _), n)| *o == org_id && hub_key(&n.hub_id) == key).map(|(_, n)| n.clone());
-    found.unwrap_or_else(|| HubName::id_only(hub_id))
+    let found = names.iter().find(|((o, _), n)| *o == org_id && !n.unknown && hub_key(&n.hub_id) == key).map(|(_, n)| n.clone());
+    found.unwrap_or_else(|| HubName::unknown(hub_id))
 }
 
 /// Keep what a hub's `/healthz` says of its names (`net.hub_names`, and `ot.orgs.net -> 'hub_names'` for the time after
@@ -729,7 +736,7 @@ pub(crate) fn known_hub(engine: &Engine, org_id: i64, hub_id: &str) -> HubName {
 pub(crate) async fn keep_hub_name(engine: &Engine, org_id: i64, hub: &str, health: &Value) -> bool {
     let key = (org_id, hub.to_string());
     let before = engine.net.hub_names.pin().get(&key).cloned();
-    let Some(now) = HubName::of_health(health, before.as_ref()) else { return false };
+    let now = HubName::of_health(health, before.as_ref());
     if before.as_ref() == Some(&now) {
         return false;
     }
@@ -750,17 +757,21 @@ pub(crate) async fn keep_hub_name(engine: &Engine, org_id: i64, hub: &str, healt
     true
 }
 
-/// The names kept before a restart, for hub rows nothing was read of yet; a row the org no longer has is left out.
+/// The org's hub rows as saved (`net`): the names kept before a restart for those nothing was read of yet, and
+/// `HubName::unknown` where none were. A row the org no longer has is left out.
 #[nolog]
 pub(crate) fn load_hub_names(engine: &Engine, org_id: i64, net: &Value) {
     let rows = |id: &str| net["hubs"].as_array().is_some_and(|a| a.iter().any(|h| h["id"] == id));
     let names = engine.net.hub_names.pin();
-    for (id, v) in net["hub_names"].as_object().into_iter().flatten().filter(|(id, _)| rows(id)) {
-        let key = (org_id, id.clone());
-        if !names.contains_key(&key) {
-            if let Some(n) = HubName::of_health(v, None) {
-                names.insert(key, n);
-            }
+    for id in net["hubs"].as_array().into_iter().flatten().filter_map(|h| h["id"].as_str()) {
+        let key = (org_id, id.to_string());
+        if names.get(&key).is_some_and(|n| !n.unknown) {
+            continue;
+        }
+        match net["hub_names"].get(id) {
+            Some(v) => { names.insert(key, HubName::of_health(v, None)); }
+            None if id == super::LOCAL_HUB_ID && !net["state"][id]["registered_at"].is_string() => {}
+            None => { names.insert(key, HubName::unknown("")); }
         }
     }
     let gone: Vec<(i64, String)> = names.iter().filter(|((o, id), _)| *o == org_id && !rows(id)).map(|(k, _)| k.clone()).collect();
@@ -769,7 +780,7 @@ pub(crate) fn load_hub_names(engine: &Engine, org_id: i64, net: &Value) {
     }
 }
 
-/// The hubs, by `hub_key`, where the org knows an outside writer to be: a contact (`@net:<address>`, or the address
+/// The hubs, by `hub_key` (empty: its id isn't known), where the org knows an outside writer to be: a contact (`@net:<address>`, or the address
 /// alone as a post names it) by its hubs' lists of people, another org on this computer (`@org:<slug>`) by the hubs
 /// that org is on.
 #[nolog]
@@ -784,8 +795,7 @@ pub(crate) fn writer_hubs(engine: &Engine, org_id: i64, from: &str) -> Vec<Strin
     p.hubs
         .iter()
         .filter(|(id, addr)| super::payload::routes::reaches(engine, p, id, addr, peer))
-        .filter_map(|(id, _)| hub_name(engine, org_id, id))
-        .map(|h| hub_key(&h.hub_id))
+        .map(|(id, _)| hub_key(&hub_name(engine, org_id, id).hub_id))
         .collect()
 }
 
@@ -796,7 +806,7 @@ pub(crate) fn label(engine: &Engine, org_id: i64, hub: &str) -> String {
     let addr = parts.iter().find(|p| p.org_id == org_id).and_then(|p| p.hubs.iter().find(|(h, _)| h == hub).map(|(_, a)| a.clone()));
     match addr {
         Some(a) => format!("mail hub {}", engine.net.names.pin().get(&a).cloned().unwrap_or(a)),
-        None => format!("mail hub {hub}"),
+        None => format!("mail hub {}", hub_name(engine, org_id, hub).slug.unwrap_or_else(|| hub.to_string())),
     }
 }
 
@@ -829,13 +839,38 @@ pub(crate) async fn supports(engine: &Engine, org_id: i64) -> Vec<HubSupport> {
         let name = hub_name(engine, org_id, hid);
         out.push(HubSupport {
             hub: hid.clone(),
-            hub_id: name.as_ref().map(|n| n.hub_id.clone()),
-            short_name: name.as_ref().and_then(|n| n.slug.clone()),
-            former: name.map(|n| n.former).unwrap_or_default(),
+            hub_id: Some(name.hub_id).filter(|s| !s.is_empty()),
+            short_name: name.slug,
+            former: name.former,
+            names_unknown: name.unknown && !(hid == super::LOCAL_HUB_ID && !p.registered.contains(hid)),
             feeds: f.as_ref().map(|f| f.feeds),
             max_feed_history: f.as_ref().and_then(|f| f.max_feed_history),
             why,
         });
+    }
+    out
+}
+
+/// `supports`, and the org's hubs that take no part now: a mention that means one of them says so, and no other hub with
+/// its short name is used instead (K18). Nothing for an org that takes no part at all.
+#[logged]
+pub(crate) async fn supports_all(engine: &Engine, org_id: i64) -> Vec<HubSupport> {
+    let mut out = supports(engine, org_id).await;
+    if !out.is_empty() {
+        for (hub, name) in org_hub_rows(engine, org_id) {
+            if !out.iter().any(|h| h.hub == hub) {
+                out.push(HubSupport {
+                    hub,
+                    hub_id: Some(name.hub_id).filter(|s| !s.is_empty()),
+                    short_name: name.slug,
+                    former: name.former,
+                    names_unknown: name.unknown,
+                    feeds: None,
+                    max_feed_history: None,
+                    why: Some("turned off for this organization now".to_string()),
+                });
+            }
+        }
     }
     out
 }

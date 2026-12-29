@@ -50,6 +50,10 @@ reported third-party route alone never establishes local custody.
   [decided: user 2026-12-29 m401ae3d69933, m647a62b60b8a]
 - **A hub that is down keeps its names** (`net.hub_names`, saved in `ot.orgs.net -> 'hub_names'`). Without that, a
   mention would change with a connection, and a name that two hubs share would silently mean the one that is up.
+  A hub that never answered is `unknown`, never "without a short name": our own mentions then carry digits, and a short
+  name alone is refused with that hub's name. Turned-off hubs count too. The computer's own hub counts once the
+  organization was on it.
+- **Forwarded text is judged by its original author**, not by who forwarded it or which hub carried it.
 - **A tool call is read as the org's own text.** So a short name in someone else's text whose writer isn't on that hub
   gets a line below it wherever an agent reads it: a delivery, a digest, an inbox read, a feed read
   (`hub_names::note`). The stored text is never changed, and the desktop does its own check.

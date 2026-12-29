@@ -2716,11 +2716,12 @@ pub async fn block(engine: &Engine, client: &tokio_postgres::Client, org: &Value
                 }
             }
             // the hub's own id and short names from its /healthz (K18 mentions, K19 links), as last known
-            if let Some(n) = feeds::hub_name(engine, org_id, &id) {
-                v["hub_id"] = json!(n.hub_id);
-                if let Some(s) = n.slug { v["hub_slug"] = json!(s); }
-                if !n.former.is_empty() { v["hub_former_slugs"] = json!(n.former); }
-            }
+            let n = feeds::hub_name(engine, org_id, &id);
+            if !n.hub_id.is_empty() { v["hub_id"] = json!(n.hub_id); }
+            if let Some(s) = n.slug { v["hub_slug"] = json!(s); }
+            if !n.former.is_empty() { v["hub_former_slugs"] = json!(n.former); }
+            // never known since it was added: the desktop must not take it for a hub without a short name
+            if n.unknown && v["hidden"] != true { v["hub_names_unknown"] = json!(true); }
             // whom the org blocks there and who blocks it there (Mail hub 2.6.0)
             if let Some((b, by)) = engine.net.blocks.pin().get(&(polled.clone(), own.clone())) {
                 v["blocks"] = json!(b);

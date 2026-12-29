@@ -511,6 +511,23 @@ pub fn inbound(meta: Option<&Value>, body: &str, sender: &str, known: &[String])
     Some(format!("{line}\n{rest}"))
 }
 
+/// Who wrote the text of an outside mail that `inbound` marked as a forward: None: it is no forward; Some(None): its
+/// author isn't in the address book. The author is the sender's claim, as the marked line says.
+#[nolog]
+pub fn original_author(body: &str, sender: &str) -> Option<Option<String>> {
+    // a late delivery's own line goes before the mark (`net::publish_inbound`)
+    let body = match body.strip_prefix("[arrived via the mail hub") {
+        Some(rest) => rest.split_once("\n\n")?.1,
+        None => body,
+    };
+    let mark = body.strip_prefix("[The sender forwarded this message")?.lines().next().unwrap_or("");
+    Some(if mark.contains("They say they wrote it themselves") {
+        Some(sender.to_string())
+    } else {
+        mark.split_once("They say @net:").and_then(|(_, r)| r.split_once(" wrote it")).map(|(a, _)| format!("@net:{a}"))
+    })
+}
+
 #[cfg(test)]
 #[path = "forward_tests.rs"]
 mod tests;

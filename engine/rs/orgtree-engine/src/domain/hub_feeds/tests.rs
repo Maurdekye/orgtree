@@ -21,12 +21,29 @@ fn hub_of(f: &Value, name: &str) -> HubName {
         hub_id: f["_hubs"][name].as_str().unwrap_or(name).to_string(),
         slug: n["slug"].as_str().map(str::to_string),
         former: n["former"].as_array().into_iter().flatten().map(|s| s.as_str().unwrap().to_string()).collect(),
+        unknown: false,
     }
 }
 
+/// A case's `hubs`; those in `unknown` by their id only.
 #[nolog]
-fn hubs_of(f: &Value, names: &Value) -> Vec<HubName> {
-    names.as_array().unwrap().iter().map(|h| hub_of(f, h.as_str().unwrap())).collect()
+fn hubs_of(f: &Value, case: &Value) -> Vec<HubName> {
+    let unknown = |h: &Value| case["unknown"].as_array().is_some_and(|u| u.contains(h));
+    case["hubs"].as_array().unwrap().iter().map(|h| (unknown(h), hub_of(f, h.as_str().unwrap()))).map(|(u, n)| if u { HubName::unknown(&n.hub_id) } else { n }).collect()
+}
+
+#[test]
+#[nolog]
+fn a_hub_known_through_its_other_address_is_known() {
+    let f = fixture();
+    let star = hub_of(&f, "F");
+    let twin = HubName::unknown(&star.hub_id.to_uppercase());
+    let name = HubPart::Name("star-hub");
+    assert_eq!(hub_names::resolve(&[twin.clone(), star.clone()], name, Writer::Me), Ok(1));
+    assert_eq!(hub_names::hub_part(&[twin, star.clone()], &star), "star-hub");
+    let silent = HubName::unknown("");
+    assert_eq!(hub_names::resolve(&[star.clone(), silent.clone()], name, Writer::Me), Err(MentionError::Unsure));
+    assert_eq!(hub_names::hub_part(&[star.clone(), silent], &star), "star-hub_c4d1e2");
 }
 
 #[test]
@@ -75,9 +92,9 @@ fn whole_mentions_parse_as_the_fixture_says() {
 fn a_writer_names_the_hub_as_the_fixture_says() {
     let f = fixture();
     let cases = f["write"].as_array().expect("write cases");
-    assert!(cases.len() >= 24, "only {} write cases were read", cases.len());
+    assert!(cases.len() >= 27, "only {} write cases were read", cases.len());
     for case in cases {
-        let hubs = hubs_of(&f, &case["hubs"]);
+        let hubs = hubs_of(&f, case);
         let hub = hub_of(&f, case["hub"].as_str().unwrap());
         let slug = case["slug"].as_str().unwrap();
         let mention = hub_names::mention(&hubs, &hub.hub_id, slug);
@@ -95,9 +112,9 @@ fn a_writer_names_the_hub_as_the_fixture_says() {
 fn a_reader_finds_the_hub_as_the_fixture_says() {
     let f = fixture();
     let cases = f["resolve"].as_array().expect("resolve cases");
-    assert!(cases.len() >= 40, "only {} resolve cases were read", cases.len());
+    assert!(cases.len() >= 51, "only {} resolve cases were read", cases.len());
     for case in cases {
-        let hubs = hubs_of(&f, &case["hubs"]);
+        let hubs = hubs_of(&f, case);
         let names: Vec<&str> = case["hubs"].as_array().unwrap().iter().map(|h| h.as_str().unwrap()).collect();
         let at = |name: &str| names.iter().position(|n| *n == name).expect("one of the hubs");
         let via = case["via"].as_str().map(at);
@@ -119,6 +136,7 @@ fn a_reader_finds_the_hub_as_the_fixture_says() {
                     "ambiguous" => MentionError::Ambiguous,
                     "missing" => MentionError::Missing,
                     "unproven" => MentionError::Unproven,
+                    "unsure" => MentionError::Unsure,
                     other => panic!("unknown error {other} in the fixture"),
                 };
                 assert_eq!(got, Err(want), "{case}");

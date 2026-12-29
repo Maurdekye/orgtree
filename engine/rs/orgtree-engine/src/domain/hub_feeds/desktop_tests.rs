@@ -107,7 +107,7 @@ async fn the_desktop_sees_each_used_feed_with_its_subscribers_and_sort_inputs() 
     let rows = desktop_rows(&c, org, &[HubName::id_only(hub), HubName::id_only(twin)]).await.unwrap();
     assert_eq!(rows[0]["ref"], "@feed:96f6f4261c2b/build", "another connected hub shares the first 8 digits");
     // a hub with a short name: that name, with digits only when another of the org's hubs has it too
-    let named = |id: &str, slug: &str| HubName { hub_id: id.into(), slug: Some(slug.into()), former: vec![] };
+    let named = |id: &str, slug: &str| HubName { hub_id: id.into(), slug: Some(slug.into()), ..Default::default() };
     let rows = desktop_rows(&c, org, &[named(hub, "star-hub"), named(twin, "office")]).await.unwrap();
     assert_eq!(rows[0]["ref"], "@feed:star-hub/build");
     let rows = desktop_rows(&c, org, &[named(hub, "star-hub"), named(twin, "star-hub")]).await.unwrap();

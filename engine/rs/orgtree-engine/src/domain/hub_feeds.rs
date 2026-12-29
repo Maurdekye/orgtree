@@ -87,21 +87,30 @@ pub fn resolve_mention(hubs: &[HubName], part: Option<&str>, writer: Writer<'_>,
 
 /// Those of the stored feeds `all` that a mention's parts name, with no hub asked. The hubs' names are the last known
 /// ones, so it works while a hub is down or the org mailbox is closed. A short name that another of the org's hubs has
-/// too is refused with the exact mentions, never a guess.
+/// too, or may have, is refused with the exact mentions, never a guess.
 #[nolog]
 pub(crate) fn named_among(e: &Engine, org: i64, part: Option<&str>, slug: &str, all: Vec<FeedRef>) -> Result<Vec<FeedRef>> {
-    let mine: Vec<HubName> = crate::net::feeds::org_hubs(e, org);
-    let found: Vec<FeedRef> = match part.map(HubPart::parse) {
-        None => all.into_iter().filter(|f| f.slug == slug).collect(),
-        Some(None) => Vec::new(),
-        Some(Some(p)) => all.into_iter().filter(|f| f.slug == slug && crate::net::feeds::known_hub(e, org, &f.hub_id).fits(p)).collect(),
-    };
-    if let (Some(first), Some(part), Some(p @ HubPart::Name(_))) = (found.first(), part, part.and_then(HubPart::parse)) {
-        if mine.iter().any(|h| h.fits(p) && hub_key(&h.hub_id) != hub_key(&first.hub_id)) {
-            let each: std::collections::BTreeSet<String> = found.iter().map(|f| hub_names::mention(&mine, &f.hub_id, &f.slug)).collect();
-            crate::refuse!(BadRequest, "@feed:{part}/{slug} matches more than one of your hubs: write {}", each.into_iter().collect::<Vec<_>>().join(" or "));
-        }
+    let mut found: Vec<FeedRef> = all.into_iter().filter(|f| f.slug == slug).collect();
+    let Some(raw) = part else { return Ok(found) };
+    let Some(part) = HubPart::parse(raw) else { return Ok(Vec::new()) };
+    let hub_of = |f: &FeedRef| crate::net::feeds::known_hub(e, org, &f.hub_id);
+    if let HubPart::Name(_) = part {
+        found.retain(|f| { let h = hub_of(f); h.unknown || h.fits(part) });
+        let Some(first) = found.first().map(|f| hub_key(&f.hub_id)) else { return Ok(found) };
+        // the org's hubs, and those of these feeds that it has no more: the exact mentions tell them all apart
+        let mut mine: Vec<HubName> = crate::net::feeds::org_hubs(e, org);
+        mine.extend(found.iter().map(&hub_of).filter(|h| h.unknown));
+        let why = if !hub_names::unknown(&mine).is_empty() {
+            MentionError::Unsure
+        } else if mine.iter().any(|h| h.fits(part) && hub_key(&h.hub_id) != first) {
+            MentionError::Ambiguous
+        } else {
+            return Ok(found);
+        };
+        let each: std::collections::BTreeSet<String> = found.iter().map(|f| hub_names::mention(&mine, &f.hub_id, &f.slug)).collect();
+        crate::refuse!(BadRequest, "@feed:{raw}/{slug}: {}. Write {}", why.reason(), each.into_iter().collect::<Vec<_>>().join(" or "));
     }
+    found.retain(|f| hub_of(f).fits(part));
     Ok(found)
 }
 
@@ -422,6 +431,8 @@ pub struct HubSupport {
     /// its short name and earlier ones, as last known (`hub_names`)
     pub short_name: Option<String>,
     pub former: Vec<String>,
+    /// its names were never known (`HubName::unknown`)
+    pub names_unknown: bool,
     /// None: the hub's features were not read yet
     pub feeds: Option<bool>,
     pub max_feed_history: Option<u32>,
@@ -429,10 +440,10 @@ pub struct HubSupport {
 }
 
 impl HubSupport {
-    /// The hub as mentions name it; None when its id was never read.
+    /// The hub as mentions name it.
     #[nolog]
-    pub fn name(&self) -> Option<HubName> {
-        self.hub_id.clone().map(|hub_id| HubName { hub_id, slug: self.short_name.clone(), former: self.former.clone() })
+    pub fn name(&self) -> HubName {
+        HubName { hub_id: self.hub_id.clone().unwrap_or_default(), slug: self.short_name.clone(), former: self.former.clone(), unknown: self.names_unknown }
     }
 }
 
@@ -692,15 +703,26 @@ pub(crate) fn choose(sup: &[HubSupport], label: &dyn Fn(&str) -> String, part: O
     if sup.is_empty() {
         crate::refuse!(Unprocessable, "no mail hub is connected for this organization (its org mailbox is closed, or no hub is enabled)");
     }
-    let all: Vec<HubName> = sup.iter().filter_map(HubSupport::name).collect();
+    let all: Vec<HubName> = sup.iter().map(HubSupport::name).collect();
     let refer = |h: &HubSupport| hub_names::mention(&all, h.hub_id.as_deref().unwrap_or_default(), slug);
     let feed_of = |h: &HubSupport| FeedRef { hub: h.hub.clone(), hub_id: h.hub_id.clone().unwrap_or_default(), slug: slug.to_string() };
     let labels = |hs: &[&HubSupport]| hs.iter().map(|h| label(&h.hub)).collect::<Vec<_>>().join(", ");
     let picked = distinct(sup, &|h: &HubSupport| match part {
-        Some(p) => HubPart::parse(p).is_some_and(|p| h.name().is_some_and(|n| n.fits(p))),
+        Some(p) => HubPart::parse(p).is_some_and(|p| h.name().fits(p)),
         None => usable(h),
     });
     if let Some(part) = part {
+        // a hub whose names were never known may be the one that is meant (K18 `unsure`): refused, and named
+        let unknown = hub_names::unknown(&all);
+        if matches!(HubPart::parse(part), Some(HubPart::Name(_))) && picked.len() < 2 && !unknown.is_empty() {
+            let which: Vec<&HubSupport> = unknown.iter().map(|&i| &sup[i]).collect();
+            let exact = picked.first().map(|h| format!(" For the feed on {}, write {}.", label(&h.hub), refer(h))).unwrap_or_default();
+            crate::refuse!(
+                Unprocessable,
+                "@feed:{part}/{slug} may be on {}, whose short name isn't known because it hasn't answered yet, so nothing was done.{exact}",
+                labels(&which)
+            );
+        }
         return match picked.as_slice() {
             [] => crate::refuse!(NotFound, "@feed:{part}/{slug} is not on a hub you're connected to"),
             [h] if usable(h) => Ok(feed_of(h)),
@@ -800,7 +822,7 @@ pub async fn locate(e: &Arc<Engine>, org: i64, hub: Option<&str>, slug: &str, cr
     if !valid_slug(slug) {
         crate::refuse!(BadRequest, "{SLUG_RULE}");
     }
-    let sup = crate::net::feeds::supports(e, org).await;
+    let sup = crate::net::feeds::supports_all(e, org).await;
     let mut found = Vec::new();
     if hub.is_none() && !create {
         for h in feeds_hubs(&sup) {
@@ -1527,7 +1549,7 @@ pub async fn lookup(e: &Arc<Engine>, org: i64, refs: &[String]) -> Result<Vec<Lo
     if refs.len() > 50 {
         crate::refuse!(BadRequest, "at most 50 mentions are looked up at once");
     }
-    let sup = crate::net::feeds::supports(e, org).await;
+    let sup = crate::net::feeds::supports_all(e, org).await;
     let mut out = Vec::with_capacity(refs.len());
     for r in refs {
         out.push(look(e, org, &sup, r).await?);
@@ -1543,7 +1565,7 @@ async fn look(e: &Arc<Engine>, org: i64, sup: &[HubSupport], r: &str) -> Result<
         Ok(p) => p,
         Err(err) => return Ok(unavailable("", &err.to_string())),
     };
-    let names: Vec<HubName> = sup.iter().map(|s| s.name().unwrap_or_default()).collect();
+    let names: Vec<HubName> = sup.iter().map(HubSupport::name).collect();
     // the hub row the mention names
     let hub_row: Option<String> = match &part {
         Some(p) => match resolve_mention(&names, Some(p), Writer::Me, None, &|_| false) {
