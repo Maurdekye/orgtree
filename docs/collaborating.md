@@ -286,7 +286,7 @@ Register-ScheduledTask 'Orgtree night' -Trigger (New-ScheduledTaskTrigger -Daily
 Register-ScheduledTask 'Orgtree day' -Trigger (New-ScheduledTaskTrigger -Daily -At 07:00) -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "$run 1")
 ```
 
-- **Agents at once** is a number from 1 to 64. Turns that are running finish, and a turn that is already waiting keeps the number it started waiting with.
+- **Agents at once** is a number from 1 to 64. A new number counts at once, also for turns that already wait. Turns that are running finish.
 - `{"enabled":false}` instead of `max_agents` turns the server off, `{"enabled":true}` on.
 - Use the port App settings > Remote access shows if it isn't 7431.
 

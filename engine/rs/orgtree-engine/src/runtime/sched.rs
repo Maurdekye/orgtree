@@ -7,7 +7,9 @@
 //! A turn on one of the user's language model servers also counts against that
 //! server's own agents-at-once cap (one GPU serves only a few agents): while
 //! the server is full the turn waits, and the turns queued behind it that
-//! the cap does not hold back go first.
+//! the cap does not hold back go first. The cap is read from the settings at
+//! each look at the queue, so a change of it (`recheck`) also counts for the
+//! turns that already wait; lowering it stops no running turn.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -27,7 +29,9 @@ pub struct Scheduler {
 /// The scheduler task's inbox, handed to `start` once.
 pub struct SchedInbox(mpsc::UnboundedReceiver<(Msg, tracing::Span)>);
 
-/// A per-resource cap a turn also needs room under: (key, cap).
+/// A per-resource cap a turn also needs room under: (key, cap). The cap is
+/// the one when the turn began to wait; it counts only when the settings have
+/// none for the key any more (the server was removed).
 pub type Lane = Option<(String, usize)>;
 
 enum Msg {
@@ -35,6 +39,8 @@ enum Msg {
     Cancel { agent: i64 },
     Released { lane: Option<String> },
     Limit(usize),
+    /// a cap may have changed: look at the queue again
+    Recheck,
     Stats(oneshot::Sender<SchedStats>),
     Parked(i64),
     Unparked(i64),
@@ -135,6 +141,11 @@ impl Scheduler {
         self.post(Msg::Limit(n.max(1)));
     }
 
+    /// A language model server was changed: turns that wait for it may start now.
+    pub fn recheck(&self) {
+        self.post(Msg::Recheck);
+    }
+
     pub async fn stats(&self) -> SchedStats {
         let (tx, rx) = oneshot::channel();
         if self.tx.send((Msg::Stats(tx), tracing::Span::current())).is_err() {
@@ -182,7 +193,7 @@ pub fn start(engine: &Arc<Engine>, inbox: SchedInbox) {
                         }
                     }
                 }
-                Msg::Limit(_) => {}
+                Msg::Limit(_) | Msg::Recheck => {}
                 Msg::Parked(agent) => {
                     parked.retain(|a| *a != agent);
                     parked.push_back(agent);
@@ -220,6 +231,7 @@ pub fn start(engine: &Arc<Engine>, inbox: SchedInbox) {
             // grant while there is room, round-robin across orgs; within an
             // org first come first served, except that a turn whose language
             // server is at its cap waits without holding up the ones behind it
+            let settings = engine.settings.get();
             loop {
                 if sched.held.load(Ordering::SeqCst) >= sched.limit.load(Ordering::SeqCst) {
                     break;
@@ -231,7 +243,7 @@ pub fn start(engine: &Arc<Engine>, inbox: SchedInbox) {
                     let Some(q) = queues.get_mut(&org) else { continue };
                     q.retain(|(_, _, reply, _)| !reply.is_closed());
                     let pos = q.iter().position(|(_, lane, _, _)| match lane {
-                        Some((k, cap)) => lanes.get(k).copied().unwrap_or(0) < (*cap).max(1),
+                        Some((k, cap)) => lanes.get(k).copied().unwrap_or(0) < crate::langserver::lane_cap(&settings, k).unwrap_or((*cap).max(1)),
                         None => true,
                     });
                     let entry = pos.and_then(|i| q.remove(i));
@@ -297,7 +309,7 @@ mod tests {
     /// The user saves another number.
     fn save(e: &Engine, agents_at_once: i64) {
         e.settings.publish_for_tests(settings(agents_at_once));
-        e.sched.set_limit(16);
+        e.sched.recheck();
     }
 
     async fn runs(turn: &mut oneshot::Receiver<Slot>) -> Slot {
