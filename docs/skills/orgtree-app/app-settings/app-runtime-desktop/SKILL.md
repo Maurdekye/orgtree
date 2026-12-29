@@ -117,7 +117,7 @@ With **Run on boot** on, Orgtree starts before anyone has signed in to Windows. 
 
 If the user has signed in but the sign-in helper doesn't connect, the wait ends after a minute. If Windows can't say whether anyone is signed in, opening the Orgtree app ends it. Signing out later stops nothing. If Orgtree's engine restarts while the user is signed out, the wait starts again.
 
-**Not checked:** Codex may look for saved sign-ins of remote MCP servers when it starts. If the user has set up such servers in Codex and loses saved sign-ins after a restart, that could be the cause.
+**Codex with remote MCP servers** left the saved sign-ins alone in a test (Codex 0.177.3). A server the user had already signed in to was not tested. If the user has one and loses saved sign-ins after a restart, that could be the cause.
 
 **If saved sign-ins are gone after a restart** (Google, GitHub or others ask again): sign in to each once more. Orgtree 4.18.4 and earlier caused this on Windows 11 build 26300 when it started before the user signed in; 4.18.5 fixes it. If it happens again with this version, tell the user to turn **Run on boot** off before the next restart and to open Orgtree after signing in, and report it with the time of the restart and of the sign-in.
 

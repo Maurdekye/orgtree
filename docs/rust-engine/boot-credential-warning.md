@@ -43,8 +43,29 @@ gone. Measured on their PC, from the DPAPI event log and the engine log
 
 The filter matched none of the entries, so one question about anything costs
 all of them: each entry gives one failed DPAPI read, and the entries are gone
-once the user has signed in. It made no difference whether the sign-in came
-seconds or a minute and a half after the question.
+once the user has signed in. `CredRead` of one name does the same, whether that
+name exists or not (one restart each). It made no difference whether the
+sign-in came seconds or a minute and a half after the question. Only the first
+question of a boot shows failed reads, so test one program per boot.
+
+**With the complete app** in the same VM (2026-12-29, silent all-users
+installation, Run on boot on, the engine ready before the sign-in): 4.18.4 lost
+all five entries at 2 of 2 restarts, 4.18.5 kept them at 4 of 4, with no failed
+read, and its gate opened within 15 s of the sign-in.
+
+**What other programs do before the sign-in** (same VM, no network, made-up
+tokens):
+
+| Program | Reads Credential Manager |
+| --- | --- |
+| `agy` 1.6.4 on an added account (`AGY_CLI_FORCE_FILE_TOKEN_STORAGE=true`, own folders), `agy models` | **yes, all entries gone** |
+| the same, a turn (`--print`) | **yes, all entries gone** |
+| the same, `--version` and `login --status` | no |
+| `codex` 0.177.3 with a remote MCP server: `exec`, `mcp list`, `app-server` with a thread | no |
+
+The made-up token may have sent `agy` looking for another sign-in; whether it
+also looks with a valid one is not measured. Codex was not tested with a remote
+server the user had signed in to before, or with a network.
 
 **Not settled.** On 2026-12-28 Windows also sealed a new master key with
 another key at the sign-in, so browsers lost their logins too. New master keys
@@ -75,8 +96,7 @@ are always open.
   the vault opens.
 - `agy_auth::held` keeps every start of `agy` back until then: a turn, the
   sign-in check, `--version`, the model list and the usage reading, on
-  registered accounts too. Whether `agy` with its own file sign-in looks into
-  Credential Manager is not measured, so it is treated as if it did.
+  registered accounts too, because those also read Credential Manager (above).
 - An agent's `gh` refuses with `[before-sign-in]` instead of falling back to its
   own sign-in. An explicit `GH_TOKEN` still works.
 - A CLI started before the sign-in gets an empty `credential.helper` after the
@@ -85,9 +105,8 @@ are always open.
 
 **Limits.** An engine restart while the user is signed out counts as "not
 signed in yet". A command that reads Credential Manager by itself (another
-tool, or `gh.exe` by its full path) is not stopped. Codex may keep sign-ins for
-remote MCP servers in Credential Manager and look for them when it starts; that
-is not checked, and Codex is not held.
+tool, or `gh.exe` by its full path) is not stopped. Codex is not held; the table
+above says what was tested.
 
 ## The warning stage (2026-10-07)
 
