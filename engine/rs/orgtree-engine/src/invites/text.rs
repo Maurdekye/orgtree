@@ -35,6 +35,12 @@ pub fn unreachable(name: &str, tailscale: bool, private: bool) -> String {
     format!("Couldn't reach {name}. Is it on, with Orgtree running?{hint} The invite was not used.")
 }
 
+/// The file claims to come from a computer this one is connected to, and what answers can't show that it is.
+#[nolog]
+pub fn unproven(name: &str) -> String {
+    format!("This invite says it comes from {name}, which you're connected to, but the computer that answered couldn't prove it. Nothing was changed and the invite was not used. If {name} was set up again, remove its connection here and open the invite again. If you didn't expect this file, delete it.")
+}
+
 #[nolog]
 pub fn someone_else(name: &str) -> String {
     format!("A different computer answers at that address, not {name}. The invite was not used.")

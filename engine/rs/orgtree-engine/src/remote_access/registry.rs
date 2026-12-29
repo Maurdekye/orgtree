@@ -76,7 +76,8 @@ struct Computer {
 }
 
 /// An older engine takes a record without an organization for a broken one, and then lets no computer in at all. So "none"
-/// is written as this id, which no organization has: such an engine reads the file and the computer opens nothing there.
+/// is written as this id, which no organization has: such an engine reads the file, and the computer opens no organization
+/// there. (It still reads the app-wide lists every computer that was let in reads there, like the names of accounts.)
 const NO_ORG: &str = "00000000-0000-0000-0000-000000000000";
 
 #[nolog]
@@ -648,6 +649,11 @@ impl Registry {
     pub fn row(&self, client_id: &str) -> Option<Value> {
         let state = self.state.lock().ok()?;
         state.saved.clients.iter().find(|record| record.id == client_id).map(|record| state.row(record))
+    }
+
+    /// The hash of a computer's token, for a proof that this engine knows it (`invites::knows`). It never leaves the engine.
+    pub fn hash_of(&self, client_id: &str) -> Option<String> {
+        self.state.lock().ok()?.saved.clients.iter().find(|record| record.id == client_id).map(|record| record.hash.clone())
     }
 
     /// The computers that have `org`, or all of them.

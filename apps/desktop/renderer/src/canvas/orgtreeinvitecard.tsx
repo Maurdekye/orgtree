@@ -20,8 +20,8 @@ export function inviteStatus(look: InviteLook): { text: string; dot: string } {
   if (look.own_state === 'revoked') return { text: 'Taken back', dot: '' }
   if (look.own_state === 'expired' || look.expired) return { text: `Run out (${inviteTime(look.expires_at)})`, dot: ' bad' }
   if (look.standing === 'own') return { text: 'Made on this computer', dot: '' }
-  if (look.remote && (look.remote.access === 'full' || look.access === 'org')) return { text: `Connected to ${look.remote.name}`, dot: look.remote.state === 'connected' ? ' ok' : ' mix' }
-  if (look.remote) return { text: `Connected to ${look.remote.name} with org access`, dot: ' ok' }
+  // whose file it is stands in the file: until that computer confirms it, this is what the file says and no more
+  if (look.remote) return { text: `Says it's from ${look.remote.name}, which you're connected to${look.remote.access === 'org' && look.access === 'full' ? ' with org access' : ''}`, dot: '' }
   return { text: 'Not connected', dot: '' }
 }
 

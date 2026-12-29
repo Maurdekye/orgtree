@@ -312,7 +312,8 @@ fn member(engine: &Engine, req: &mut Request, client_id: String, orgs: Vec<Strin
         Some(org) if orgs.contains(&org.uuid) => if engine.access.is_open(&org.uuid) { Standing::Open } else { Standing::Shut },
         _ => Standing::Foreign,
     };
-    match member::verdict(&method, &path, &client_id, standing) {
+    let verdict = if orgs.is_empty() { member::without_org(&method, &path, &client_id) } else { member::verdict(&method, &path, &client_id, standing) };
+    match verdict {
         Verdict::Allow => {
             tracing::debug!("{}", member::log_line(&client_id, &method, &path, "allowed"));
             req.extensions_mut().insert(Scope::Member { orgs, client_id, full: false });

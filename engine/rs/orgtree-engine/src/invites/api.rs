@@ -13,7 +13,7 @@ use axum::http::{header, HeaderMap, Method, StatusCode};
 use axum::{Extension, Json};
 use chrono::{Duration, Utc};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use super::file::{self, Doc};
 use super::{row, text, Access, Closed, Invite};
@@ -135,7 +135,7 @@ pub fn make(engine: &Arc<Engine>, ask: Ask) -> ApiResult<Value> {
         }
     }
     let now = Utc::now();
-    let (invite, code) = engine.access.invites.make(access, orgs.iter().map(|org| org.uuid.clone()).collect(), note.clone(), valid, now)?;
+    let (invite, code) = engine.access.invites.make(access, orgs.iter().map(|org| org.uuid.clone()).collect(), addresses.clone(), note.clone(), valid, now)?;
     for org in &orgs {
         record(engine, &org.uuid, "code", None, crate::caller::via());
     }
@@ -236,6 +236,12 @@ pub fn manage(engine: &Arc<Engine>, args: &Value) -> ApiResult<Value> {
 pub struct Hello {
     id: String,
     nonce: String,
+    /// The address the asker reached this engine at, and the ids it has here as a computer that was let in: it wants
+    /// proof that this engine knows them (`knows`).
+    #[serde(default)]
+    address: Option<String>,
+    #[serde(default)]
+    clients: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -283,12 +289,26 @@ fn reachable(engine: &Engine, invite: &Invite) -> Vec<Arc<OrgHandle>> {
     engine.orgs.all().into_iter().filter(|org| invite.orgs.contains(&org.uuid) && engine.access.is_open(&org.uuid)).collect()
 }
 
-/// `POST /api/orgtree-invite/hello {"id", "nonce"}`: did this engine make the invite, and how does it stand?
+/// Which of the computers that ask are let in here: a proof for each that only this engine can give. Only while the
+/// invite is open, and only for an address its owner put in it: any other is somebody else's, who passes this on.
+#[nolog]
+fn knows(engine: &Engine, invite: &Invite, body: &Hello) -> Map<String, Value> {
+    let Some(address) = body.address.as_deref().filter(|at| invite.addresses.iter().any(|a| Address::parse(a).is_ok_and(|a| a.base() == *at))) else { return Map::new() };
+    let hash_of = |client: &str| engine.access.registry.hash_of(client)
+        .or_else(|| engine.clients.as_ref().filter(|_| engine.cfg.standalone).and_then(|clients| clients.hash_of(client)));
+    body.clients.iter().filter_map(|client| Some((client.clone(), json!(super::knows(&hash_of(client)?, &body.id, &body.nonce, client, address))))).collect()
+}
+
+/// `POST /api/orgtree-invite/hello {"id", "nonce", "address"?, "clients"?}`: did this engine make the invite, how does it
+/// stand, and which of `clients` does it know?
 #[nolog]
 pub async fn hello(State(engine): State<Arc<Engine>>, peer: Peer, headers: HeaderMap, Json(body): Json<Hello>) -> ApiResult<Json<Value>> {
     no_page(&headers)?;
     if !(32..=128).contains(&body.nonce.len()) || !body.nonce.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(ApiError::bad_request("the nonce is 32 to 128 hex digits"));
+    }
+    if body.clients.len() > crate::remote::store::MAX_REMOTES {
+        return Err(ApiError::bad_request("too many clients"));
     }
     let (Some(proof), Some(invite)) = (engine.access.invites.prove(&body.id, &body.nonce), engine.access.invites.get(&body.id)) else {
         return Err(unknown(&engine, &peer));
@@ -299,7 +319,8 @@ pub async fn hello(State(engine): State<Arc<Engine>>, peer: Peer, headers: Heade
         state = "unshared";
     }
     let names: Vec<String> = if state == "open" { orgs.iter().map(|org| org.name.load_full().to_string()).collect() } else { Vec::new() };
-    Ok(Json(json!({ "proof": proof, "state": state, "access": invite.access.as_str(), "organizations": names, "install": engine.install,
+    let known = if state == "open" { knows(&engine, &invite, &body) } else { Map::new() };
+    Ok(Json(json!({ "proof": proof, "knows": known, "state": state, "access": invite.access.as_str(), "organizations": names, "install": engine.install,
                     "expires_at": crate::util::iso(invite.expires_at), "engine": format!("orgtree-engine {}", env!("CARGO_PKG_VERSION")) })))
 }
 

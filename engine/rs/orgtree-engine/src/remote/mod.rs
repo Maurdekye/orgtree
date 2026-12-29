@@ -701,16 +701,18 @@ impl Remotes {
                 (input.token.clone(), None, None)
             }
         };
-        self.save_new(engine, probe, token, client_id, client_name, name).await
+        self.save_new(engine, probe, token, client_id, client_name, name, false).await
     }
 
     /// Keep a new connection: the engine `probe` found, with the token this desktop has there. When it cannot be
-    /// kept the token is taken back.
+    /// kept the token is taken back. `known_apart`: it was asked about the connections there are and is none of them, so
+    /// a data folder with the same path says nothing.
     #[nolog]
-    pub(super) async fn save_new(&self, engine: &Arc<Engine>, probe: handshake::Probe, token: Token, client_id: Option<String>, client_name: Option<String>, name: String) -> Result<Arc<Remote>, Refusal> {
+    pub(super) async fn save_new(&self, engine: &Arc<Engine>, probe: handshake::Probe, token: Token, client_id: Option<String>, client_name: Option<String>, name: String, known_apart: bool) -> Result<Arc<Remote>, Refusal> {
         let _write = self.write.lock().await;
         let dir = self.dir.load_full();
-        if let Some(existing) = dir.remotes.iter().find(|r| r.is_engine(&probe)) {
+        let same = |r: &Remote| if known_apart { r.install().is_some_and(|install| Some(&*install) == probe.install.as_ref()) } else { r.is_engine(&probe) };
+        if let Some(existing) = dir.remotes.iter().find(|r| same(r)) {
             let taken = Refusal::input("E5c", text::e5c(&existing.name()));
             undo_mint(&probe, &token, &client_id).await;
             return Err(taken);

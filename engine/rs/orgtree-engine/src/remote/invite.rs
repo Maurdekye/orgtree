@@ -5,6 +5,10 @@
 //!   invite before the code goes anywhere, then uses the code once: for a new connection, for more organizations on
 //!   one that exists, or to raise that one to full access.
 //!
+//! Whoever made a file may write into it, and answer, that they are any computer: an install id and a process id are
+//! claims. So a connection's own token goes only to the address that connection has, or to an address that proved it
+//! knows the token (`identify`). Everybody else is a stranger, and one that claims to be a known computer is refused.
+//!
 //! The bodies hold a code: the wire log omits them (`http::quiet_body`, `/api/remotes/`), and nothing here is logged.
 
 use std::sync::Arc;
@@ -124,9 +128,7 @@ async fn ask(url: &str, doc: &Doc, wait: Duration, timing: &super::Timing) -> As
     }
     let Ok(http) = handshake::client(&address, &addrs, timing) else { return Asked::Silent };
     let base = address.base();
-    let mut bytes = [0u8; 32];
-    rand::rngs::OsRng.fill_bytes(&mut bytes);
-    let nonce = hex::encode(bytes);
+    let nonce = nonce();
     let Ok(response) = http.post(format!("{base}{}", crate::invites::api::HELLO)).timeout(wait).json(&json!({ "id": doc.id, "nonce": nonce })).send().await else {
         return Asked::Silent;
     };
@@ -141,8 +143,80 @@ async fn ask(url: &str, doc: &Doc, wait: Duration, timing: &super::Timing) -> As
     }
 }
 
+/// Who made the invite, as far as this computer's connections go.
+enum Who {
+    /// The engine of this connection: it answered at the connection's address, or it proved that it knows the token.
+    Ours(Arc<Remote>),
+    /// It says it is this connection's engine and did not show it.
+    Claims(Arc<Remote>),
+    Stranger,
+}
+
+#[nolog]
+fn at_its_address(remote: &Remote, maker: &Maker) -> bool {
+    Address::parse(&remote.saved().url).is_ok_and(|address| address.base() == maker.base)
+}
+
+/// The connections this maker shows it knows, asked at the address it answers at. No token is sent.
+#[nolog]
+async fn proved(maker: &Maker, doc: &Doc, asked: &[Arc<Remote>]) -> Option<Arc<Remote>> {
+    let ids: Vec<(String, &Arc<Remote>)> = asked.iter().filter(|r| !r.token().is_empty()).filter_map(|r| Some((r.saved().client_id.clone()?, r))).collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let nonce = nonce();
+    let clients: Vec<&str> = ids.iter().map(|(id, _)| id.as_str()).collect();
+    let response = maker.http.post(format!("{}{}", maker.base, crate::invites::api::HELLO)).timeout(Duration::from_secs(6))
+        .json(&json!({ "id": doc.id, "nonce": nonce, "address": maker.base, "clients": clients })).send().await.ok()?;
+    let said: Value = serde_json::from_slice(&handshake::read_capped(response, 64 * 1024).await.ok()?).ok()?;
+    ids.into_iter().find(|(id, remote)| {
+        let expected = crate::invites::knows(&crate::client_tokens::hash(remote.token().expose()), &doc.id, &nonce, id, &maker.base);
+        said["knows"][id].as_str().is_some_and(|given| crate::client_tokens::constant_eq(given.as_bytes(), expected.as_bytes()))
+    }).map(|(_, remote)| remote.clone())
+}
+
+#[nolog]
+fn nonce() -> String {
+    let mut bytes = [0u8; 32];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    hex::encode(bytes)
+}
+
 #[nolog]
 impl Remotes {
+    /// Whose engine is `maker`? What it says of itself only chooses whom to ask about.
+    async fn identify(&self, maker: &Maker, doc: &Doc) -> Who {
+        let said = maker.said["install"].as_str().unwrap_or(&doc.install);
+        let all = self.directory().remotes.clone();
+        let claimed = |r: &Remote| match r.install() {
+            Some(install) => *install == said || *install == doc.install,
+            None => !maker.boot.is_empty() && *r.boot() == maker.boot,
+        };
+        if let Some(remote) = all.iter().find(|r| at_its_address(r, maker) && (r.install().is_none() || claimed(r))) {
+            return Who::Ours(remote.clone());
+        }
+        // one that was not reached since this engine started did not say which install it is: it may be this one, moved
+        let asked: Vec<Arc<Remote>> = all.iter().filter(|r| claimed(r) || r.install().is_none()).cloned().collect();
+        if let Some(remote) = proved(maker, doc, &asked).await {
+            return Who::Ours(remote);
+        }
+        all.iter().find(|r| claimed(r)).map_or(Who::Stranger, |remote| Who::Claims(remote.clone()))
+    }
+
+    /// The engine of `remote` answered at another address and there is no new token to save with it: when nothing answers
+    /// at the old one, the connection goes there.
+    async fn follow(&self, engine: &Arc<Engine>, remote: &Arc<Remote>, maker: &Maker) {
+        if at_its_address(remote, maker) || remote.phase() == super::Phase::Connected {
+            return;
+        }
+        let token = (*remote.token()).clone();
+        if let Ok(probe) = handshake::probe(&maker.address, &token, &self.timing(), &remote.name(), false).await {
+            if probe.data_root_id == remote.saved().data_root_id {
+                let _ = self.settle(engine, &remote.id, None, Some(true), Some((token, None, None, probe)), false).await;
+            }
+        }
+    }
+
     /// The first address of the file that proves it made the invite: https before Tailscale before the rest.
     async fn maker(&self, doc: &Doc) -> Result<Box<Maker>, Refusal> {
         let timing = self.timing();
@@ -167,7 +241,7 @@ impl Remotes {
         if engine.access.invites.get(&doc.id).is_some() || doc.install == engine.install {
             return Err(Refusal::input("invite_own", text::OWN));
         }
-        let maker = self.maker(doc).await?;
+        let mut maker = self.maker(doc).await?;
         if maker.boot == engine.boot.id && !maker.boot.is_empty() {
             return Err(Refusal::input("invite_own", text::OWN));
         }
@@ -183,16 +257,25 @@ impl Remotes {
         if maker.said["access"].as_str() != Some(doc.access.as_str()) {
             return refused("invite_says_less", text::SAYS_LESS);
         }
+        let existing = match self.identify(&maker, doc).await {
+            Who::Ours(remote) => Some(remote),
+            Who::Stranger => None,
+            Who::Claims(remote) => match ask(&remote.saved().url, doc, Duration::from_secs(6).min(self.timing().request), &self.timing()).await {
+                // the connection's own address knows the invite: it goes there, and not to who answered first
+                Asked::Made(real) if real.said["state"] == "open" && real.said["access"].as_str() == Some(doc.access.as_str()) => {
+                    maker = real;
+                    Some(remote)
+                }
+                _ => return refused("invite_unproven", &text::unproven(&remote.name())),
+            },
+        };
         let given: Vec<String> = maker.said["organizations"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|n| crate::invites::file::clean(n, 120)).collect();
-        let existing = self.directory().remotes.iter().find(|r| match r.install() {
-            Some(install) => maker.said["install"].as_str() == Some(install.as_str()),
-            None => !maker.boot.is_empty() && *r.boot() == maker.boot,
-        }).cloned();
         if existing.is_none() && self.directory().remotes.len() >= super::store::MAX_REMOTES {
             return Err(Refusal::input("", remote_text::TOO_MANY));
         }
         // with full access there is nothing an invite to organizations could add
         if let Some(remote) = existing.as_ref().filter(|r| doc.access == Access::Org && r.access() == Access::Full && r.phase() != super::Phase::AuthFailed) {
+            self.follow(engine, remote, &maker).await;
             return Ok(Accepted { remote: remote.clone(), happened: "nothing", orgs: given });
         }
         // this computer must be able to keep a token before a code is spent on one
@@ -210,12 +293,14 @@ impl Remotes {
                         saved.mode = Some("host-full".into());
                         remote.saved.store(Arc::new(saved));
                     }
+                    self.follow(engine, &remote, &maker).await;
                     remote.wake.notify_one();
                     self.publish(engine);
                     Ok(Accepted { remote, happened, orgs: given })
                 }
                 (Some(remote), Some(added)) => {
                     let orgs: Vec<String> = added.iter().filter_map(Value::as_str).map(|n| crate::invites::file::clean(n, 120)).collect();
+                    self.follow(engine, &remote, &maker).await;
                     remote.wake.notify_one();
                     self.publish(engine);
                     Ok(Accepted { happened: if orgs.is_empty() { "nothing" } else { "more" }, orgs: if orgs.is_empty() { given } else { orgs }, remote })
@@ -245,7 +330,7 @@ impl Remotes {
                 let happened = if was.0 == Access::Org && doc.access == Access::Full && was.1 != super::Phase::AuthFailed { "upgraded" } else { "renewed" };
                 remote.map(|remote| Accepted { remote, happened, orgs: given })
             }
-            None => self.save_new(engine, probe, token, Some(client_id), Some(client_name), name).await
+            None => self.save_new(engine, probe, token, Some(client_id), Some(client_name), name, true).await
                 .map(|remote| Accepted { remote, happened: "added", orgs: given }),
         };
         if kept.is_err() {
@@ -256,7 +341,8 @@ impl Remotes {
     }
 }
 
-/// Send the code, once, to the engine that made it. A connection that exists shows its own token too.
+/// Send the code, once, to the engine that made it. A connection that exists shows its own token too: `own` is only ever
+/// the token of the connection this maker showed itself to be (`identify`).
 #[nolog]
 async fn redeem(maker: &Maker, doc: &Doc, name: &str, own: Option<Arc<Token>>) -> Result<Value, Refusal> {
     let mut request = maker.http.post(format!("{}{}", maker.base, crate::invites::api::REDEEM)).timeout(Duration::from_secs(15))

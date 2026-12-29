@@ -77,6 +77,9 @@ pub struct Invite {
     /// The organizations of an `org` invite, by uuid.
     #[serde(default)]
     pub orgs: Vec<String>,
+    /// The addresses in its file: this engine is reached there, its owner said so (`knows`).
+    #[serde(default)]
+    pub addresses: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
     pub created_at: DateTime<Utc>,
@@ -150,13 +153,13 @@ impl Register {
     }
 
     /// A new invite and its code, which is in this answer and nowhere else.
-    pub fn make(&self, access: Access, orgs: Vec<String>, note: Option<String>, valid: Duration, now: DateTime<Utc>) -> Result<(Invite, String), ApiError> {
+    pub fn make(&self, access: Access, orgs: Vec<String>, addresses: Vec<String>, note: Option<String>, valid: Duration, now: DateTime<Utc>) -> Result<(Invite, String), ApiError> {
         let mut state = self.lock()?;
         if state.iter().filter(|invite| invite.open(now)).count() >= MAX_OPEN {
             return Err(ApiError::conflict(text::TOO_MANY));
         }
         let code = new_code();
-        let invite = Invite { id: uuid::Uuid::new_v4().to_string(), hash: hash(&code), access, orgs, note, created_at: now, expires_at: now + valid,
+        let invite = Invite { id: uuid::Uuid::new_v4().to_string(), hash: hash(&code), access, orgs, addresses, note, created_at: now, expires_at: now + valid,
             state: Standing::Open, closed_at: None, used_by: None };
         let mut next = state.clone();
         next.push(invite.clone());
@@ -325,6 +328,14 @@ fn new_code() -> String {
 #[nolog]
 pub fn proof(code_hash: &str, id: &str, nonce: &str) -> String {
     hex::encode(hmac(code_hash.as_bytes(), format!("orgtree-invite-hello\n{id}\n{nonce}").as_bytes()))
+}
+
+/// What only an engine that let the computer `client` in, and that computer, can compute: HMAC-SHA256 with the hash of its
+/// token as the key. It names the address that was asked: an engine gives it only for an address its owner put in the
+/// invite, so somebody in between who passes the question on gets nothing for an address of their own.
+#[nolog]
+pub fn knows(token_hash: &str, id: &str, nonce: &str, client: &str, address: &str) -> String {
+    hex::encode(hmac(token_hash.as_bytes(), format!("orgtree-invite-knows\n{id}\n{nonce}\n{client}\n{address}").as_bytes()))
 }
 
 #[nolog]

@@ -65,8 +65,9 @@ export function OrgtreeInviteDialog({ request, close, toast }: { request: Orgtre
     <div className={'ls-add orgtree-invite' + (full ? ' full' : '')} role="group" aria-label={`Connect to ${where}`}>
       <SetBlock>
         <p className="orgtree-invite-gives"><AccessBadge access={look.access} /> {givesSentence(look)}</p>
-        {known && <p className="dim">{known.access === 'org' && full ? `You're already connected to ${known.name} with org access. This raises that connection to full access.`
-          : known.access === 'full' ? `You already have full access to ${known.name}.` : `You're already connected to ${known.name}. This adds the organizations you don't have there yet.`}</p>}
+        {known && <p className="dim">The file says it comes from {known.name}, which you're connected to. If {known.name} confirms that, {known.access === 'org' && full
+          ? 'this raises that connection from org access to full access.' : known.access === 'full' ? 'nothing changes: you already have full access there.' : 'this adds the organizations you don\'t have there yet.'} If
+          it doesn't, nothing is sent or changed.</p>}
       </SetBlock>
       <SetRow label={look.install.kind === 'headless' ? 'Orgtree engine' : 'Computer'}><b data-streamer-field="external">{where}</b></SetRow>
       {look.organizations.length > 0 && <SetRow label={full ? 'Organizations now' : 'Organizations'}><span>{look.organizations.join(', ')}</span></SetRow>}
