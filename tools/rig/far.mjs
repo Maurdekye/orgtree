@@ -24,9 +24,9 @@ const sleep = ms => new Promise(r => setTimeout(r, ms))
  * desktop token, a port it picks itself), it is called `computer`, and its
  * remote door stands on loopback (`ORGTREE_RIG_REMOTE_DOOR`, which only a rig
  * run of a debug build reads). `far.door` is a request at that door.
- * Nothing runs until `start()`. */
-export function farEngine(rig, { scenario, role, desktop = null }) {
-  const dir = path.join(rig.dir, 'far')
+ * `folder` is its folder in the run, for a run with more than one. Nothing runs until `start()`. */
+export function farEngine(rig, { scenario, role, desktop = null, folder = 'far' }) {
+  const dir = path.join(rig.dir, folder)
   const data = path.join(dir, 'data')
   assertSafeRoot(data)
   fs.mkdirSync(path.join(dir, 'tmp'), { recursive: true })
