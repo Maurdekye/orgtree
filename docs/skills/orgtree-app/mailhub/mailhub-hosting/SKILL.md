@@ -13,7 +13,8 @@ Hosting belongs to the installation: one computer hosts at most one bundled hub.
 
 | Control | Meaning and default |
 | --- | --- |
-| Hub name | Display name shown to connected clients and on the hub's operator page. Stored default is empty; the input's computer-name text is a placeholder. Save trims it and refuses newline/NUL characters. |
+| Hub name | Display name shown to connected clients and on the hub's operator page. Stored default is empty; the hub is then called like this computer. Save trims it and refuses newline/NUL characters. |
+| Short name | The hub's name in feed mentions, `@feed:<short name>/<feed>` (Mail hub 2.14.0). Empty by default: the hub makes one from its name, or from the computer's name while it has none, and uses `mail-hub` when the name has no Latin letters or digits. 1 to 32 lowercase letters and digits in groups joined by single hyphens, not 8 or more characters that are all hex digits. Renaming the hub doesn't change it, except that the first typed name replaces a short name made from the computer's name. Emptying the field keeps the current short name. Earlier short names keep working in mentions. Changing it restarts the hub. Stored as `slug`; the status shows the one in use as `hub_slug`. |
 | Maximum attachment size (MiB) | Default 1024 MiB, exactly 1 GiB. UI accepts positive whole MiB and stores bytes as `max_attachment_bytes`. The engine requires a positive safe integer number of bytes. |
 | Port | Main hub port, default 7370; integer 1–65535. |
 | Listen on | Default **This computer only** (`127.0.0.1`); **This computer and the local network** uses `0.0.0.0`. This is the main operator interface, distinct from the relay-only door. |

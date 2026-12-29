@@ -472,6 +472,7 @@ pub fn idle_runtime() -> Vec<(String, Value)> {
         ("fast_mode_current".into(), Value::Null),
         ("waiting".into(), json!(false)),
         ("sign_in_wait".into(), Value::Null),
+        ("harness_wait".into(), Value::Null),
         ("queued_for_slot".into(), Value::Null),
         ("loading_model".into(), Value::Null),
         ("responding".into(), json!(false)),

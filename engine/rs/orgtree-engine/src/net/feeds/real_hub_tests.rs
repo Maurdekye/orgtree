@@ -387,7 +387,7 @@ impl Scene {
         let us = connect(&w, &hub).await;
         let bob = Account::register(&hub, "bob").await;
         let front = caller(&w, "front");
-        let feed = format!("@feed:{}/{SLUG}", crate::domain::hub_feeds::hub_part(&[hub.hub_id.as_str()], &hub.hub_id));
+        let feed = crate::domain::hub_names::mention(&super::org_hubs(&w.e, w.org), &hub.hub_id, SLUG);
         Scene { hub, w, us, bob, front, feed }
     }
 

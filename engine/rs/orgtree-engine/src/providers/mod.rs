@@ -61,6 +61,9 @@ pub struct State {
     /// Completed OpenCode discovery requires ACP negotiation. Before that first
     /// result, admission may locate the binary; launch still negotiates ACP.
     pub opencode: CliStatus,
+    /// an OpenCode that was found but cannot be used now, and why
+    /// (`runtime::opencode_check`); `opencode` is then empty
+    pub opencode_fault: Option<(PathBuf, crate::runtime::opencode_check::Fault)>,
     /// what the last Muse metadata host reported (schema, sign-in, catalog)
     pub muse_probe: Option<MuseDiscovery>,
     pub muse_error: Option<String>,
@@ -88,6 +91,7 @@ impl Default for State {
             codex_efforts_error: None,
             muse: Default::default(),
             opencode: Default::default(),
+            opencode_fault: None,
             muse_probe: None,
             muse_error: None,
             probed: false,
@@ -105,6 +109,7 @@ pub struct MuseDiscovery {
 #[derive(Default)]
 pub struct Providers {
     status_read: status_refresh::Gate,
+    pub(crate) opencode_checks: crate::runtime::opencode_check::Checks,
     pub state: ArcSwap<State>,
     pub agy_auth: agy_auth::AuthGate,
     /// Installed harness user MCP definitions, re-read when sources change
@@ -626,11 +631,7 @@ async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
         }
     }
     if scope == Scope::All {
-        st.opencode = CliStatus::default();
-        if let Some((path, version)) = crate::runtime::opencode::discover(engine.cfg.path("profiles").join("opencode-discovery")).await {
-            st.opencode = CliStatus { installed:true, path:Some(path),version:Some(version),
-                source:"ACP initialize".into(), ..CliStatus::default() };
-        }
+        crate::runtime::opencode_check::on_provider_pass(engine).await;
         st.openrouter = openrouter_favorites(engine);
     }
     // the agy registry is read when it matters (start, and each opened model

@@ -73,7 +73,7 @@ import {
   fmtTokens, LANE_CARD_COLOR, monogram, probeFacts, startWindow, variantName, wantsVariant, windowMismatch,
 } from './lsmodels'
 import { SetRow, SetToggle } from './settingskit'
-import { HarnessOptions, HarnessesLink } from './harnesses'
+import { HarnessOptions, HarnessesLink, absentWhy } from './harnesses'
 
 export { fmtTokens, variantName, wantsVariant } from './lsmodels'
 
@@ -377,7 +377,7 @@ function AddServerForm({ doc, busy, toast, onCancel, onAdd }: {
               {/* every supported harness, installed first, the others greyed
                   out and disabled (user 2026-10-13 22:20Z) */}
               <HarnessOptions choices={(preset?.harnesses ?? []).map((h) => ({ id: h.id, installed: h.installed,
-                enabled: h.available, note: h.why || undefined,
+                enabled: h.available, note: h.why || undefined, problem: h.problem, problem_text: h.problem_text,
                 label: h.id === 'opencode' ? 'OpenAI Chat Completions (OpenCode)' : h.id === 'codex-cli' ? 'OpenAI Responses (Codex)' : 'Anthropic Messages (Claude Code)' }))} />
             </select>
           </SetRow>
@@ -389,7 +389,8 @@ function AddServerForm({ doc, busy, toast, onCancel, onAdd }: {
               {/* every supported harness, installed first, the others greyed
                   out and disabled (user 2026-10-13 22:20Z) */}
               <HarnessOptions choices={(preset?.harnesses ?? []).map((h) => ({ id: h.id, label: h.label,
-                installed: h.installed ?? h.available, enabled: h.available, note: 'unavailable', title: h.why || undefined }))} />
+                installed: h.installed ?? h.available, enabled: h.available, note: 'unavailable', title: h.why || undefined,
+                  problem: h.problem, problem_text: h.problem_text }))} />
             </select>
           </SetRow>}
       <HarnessesLink />
@@ -685,7 +686,8 @@ function ServerCard({ server: s, doc, busy, toast, run }: {
                 {' · '}{preset?.label ?? s.preset}{' · '}{HARNESS_LABEL[s.harness] ?? s.harness}
                 {/* a server's harness since uninstalled: its agents refuse, saying so */}
                 {preset?.harnesses.find((h) => h.id === s.harness)?.installed === false
-                  && <span className="ask-warn-inline"> (not installed)</span>}{' · '}
+                  && <span className="ask-warn-inline"> ({preset.harnesses.find((h) => h.id === s.harness)?.problem === 'broken'
+                    ? 'not working' : 'not installed'})</span>}{' · '}
                 <span className="mono">{s.base_url}</span>
               </span>
             </span>
@@ -752,7 +754,8 @@ function ServerCard({ server: s, doc, busy, toast, run }: {
               .filter(([h]) => openaiFamily(h) !== openaiFamily(draft.harness))
               .reduce((sum, [, n]) => sum + n, 0)
           : 0
-        const draftHarnessMissing = harnesses.find((h) => h.id === draft.harness)?.installed === false
+        const draftChoice = harnesses.find((h) => h.id === draft.harness)
+        const draftHarnessMissing = draftChoice?.installed === false
         const harnessHint = harnessChanged
           ? `Moves to ${HARNESS_LABEL[draft.harness] ?? draft.harness} at the next turn with a summary. ${seatCountLine(followingSeats, pinnedSeats)}`
           : (harnesses.find((h) => h.id === draft.harness && !h.available)?.why
@@ -782,12 +785,13 @@ function ServerCard({ server: s, doc, busy, toast, run }: {
                 }}>
                 <HarnessOptions choices={harnesses.map((h) => ({ id: h.id, label: h.label,
                   installed: h.installed ?? h.available, enabled: h.available,
-                  note: 'unavailable', title: h.why || undefined }))} />
+                  note: 'unavailable', title: h.why || undefined,
+                  problem: h.problem, problem_text: h.problem_text }))} />
               </select>
             </SetRow>
             {draftHarnessMissing && <div className="ask-warn-inline">
-              {HARNESS_LABEL[draft.harness] ?? draft.harness} is not installed on this computer: agents on this server
-              refuse to start until it is installed or another harness is chosen.</div>}
+              {absentWhy({ ...draftChoice, label: HARNESS_LABEL[draft.harness] ?? draft.harness })}: agents on this server
+              refuse to start until it is {draftChoice?.problem === 'broken' ? 'repaired' : 'installed'} or another harness is chosen.</div>}
             {pinnedOtherFamily > 0 && <div className="ask-warn-inline">
               {pinnedOtherFamily === 1
                 ? '1 pinned agent is on the other API family and will be refused at launch until re-pinned.'

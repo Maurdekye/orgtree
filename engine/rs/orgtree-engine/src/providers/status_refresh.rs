@@ -25,6 +25,7 @@ impl Scope {
 pub struct Gate(Mutex<Option<(Instant, Scope)>>);
 
 /// Keep unrelated live observations and the separately refreshed model registry.
+/// OpenCode's answer is stored by its own check (`runtime::opencode_check`).
 /// Not logged: the state contains account labels and identity metadata.
 #[nolog]
 pub(super) fn merge_status(current: &super::State, checked: &super::State, scope: Scope) -> super::State {
@@ -41,7 +42,7 @@ pub(super) fn merge_status(current: &super::State, checked: &super::State, scope
     if scope.includes(Scope::Muse) {
         next.muse = checked.muse.clone(); next.muse_probe = checked.muse_probe.clone(); next.muse_error = checked.muse_error.clone();
     }
-    if scope == Scope::All { next.opencode = checked.opencode.clone(); next.openrouter = checked.openrouter.clone(); next.probed = true; }
+    if scope == Scope::All { next.openrouter = checked.openrouter.clone(); next.probed = true; }
     next
 }
 

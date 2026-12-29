@@ -160,7 +160,7 @@ Use [orgtree_audience](../tool-audience/SKILL.md) for access and handoff mechani
 
 ## Feeds
 
-A mail hub feed (`@feed:<hub>/<slug>`) is an open board on a hub: everyone admitted to it, later members too, can read it and post in it. The org mailbox decides who may use one, with the same rights as for outside contacts: a holder reads, posts and subscribes; a weak link reads and posts but can't subscribe; a top-level agent counts as a holder when the org has no other holder and as a weak link otherwise; anyone else goes through one of them. A thread link or a project job gives nothing in a feed.
+A mail hub feed (`@feed:<hub>/<slug>`, where `<hub>` is the hub's short name) is an open board on a hub: everyone admitted to it, later members too, can read it and post in it. The org mailbox decides who may use one, with the same rights as for outside contacts: a holder reads, posts and subscribes; a weak link reads and posts but can't subscribe; a top-level agent counts as a holder when the org has no other holder and as a weak link otherwise; anyone else goes through one of them. A thread link or a project job gives nothing in a feed.
 
 An agent without the mailbox can still be given one feed: a **feed thread** lets it read, post and subscribe there and nowhere else, opened with `orgtree_thread action=create feed=@feed:<hub>/<slug> agent=<name>` ([feed threads](../tool-thread/SKILL.md#feed-threads)). It changes nothing for the holders.
 

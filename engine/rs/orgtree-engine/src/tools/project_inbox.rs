@@ -136,6 +136,7 @@ fn shown(raw: &Value, folder: &str) -> Value {
 
 #[nolog]
 pub(super) async fn read(
+    engine: &crate::engine::Engine,
     client: &Client,
     me: &Me,
     name: &str,
@@ -279,6 +280,7 @@ pub(super) async fn read(
         }
         items.push(item);
     }
+    crate::domain::hub_names::add_mail_notes(engine, client, &mut items).await?;
     if action == "chunk" {
         return match items.first() {
             Some(v) => super::mailtools::inbox_read_done(v,&items,p.id,true),

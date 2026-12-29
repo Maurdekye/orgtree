@@ -81,7 +81,7 @@ A link is made for a contact and a thread name, so it covers that thread on ever
 A **feed thread** gives one agent one mail hub feed (Orgtree 4.18.0): it reads, posts, reacts and subscribes there without holding the org mailbox, and has no other outside right from it. It uses `feed` and `agent` instead of `peer` and `thread`:
 
 ```json
-{"action":"create","feed":"@feed:96f6f426/shop-app","agent":"shop-dev"}
+{"action":"create","feed":"@feed:star-hub/shop-app","agent":"shop-dev"}
 ```
 
 | Call | What it does |

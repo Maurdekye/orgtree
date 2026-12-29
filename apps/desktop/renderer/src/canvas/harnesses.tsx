@@ -11,7 +11,7 @@
 
 import { useEffect, useState } from 'react'
 import { getHarnesses } from '../api'
-import type { HarnessesDoc } from '../types'
+import type { HarnessesDoc, HarnessProblem } from '../types'
 import { SetGroup, openAppSettings } from './settingskit'
 
 /** One entry of a harness picker. `enabled`: it can be chosen here (it is
@@ -24,6 +24,9 @@ export interface HarnessChoice {
   /** shown after the label when an installed one cannot be chosen */
   note?: string
   title?: string
+  /** the engine's word on one that was found but cannot run agents now */
+  problem?: HarnessProblem['problem']
+  problem_text?: string | null
 }
 
 /** The value of the picker's separator row: never a harness id. */
@@ -39,15 +42,19 @@ export function HarnessOptions({ choices }: { choices: HarnessChoice[] }) {
   const there = choices.filter((c) => c.installed)
   const absent = choices.filter((c) => !c.installed)
   return <>
-    {there.map((c) => <option key={c.id} value={c.id} disabled={!c.enabled} title={c.title}>
+    {there.map((c) => <option key={c.id} value={c.id} disabled={!c.enabled} title={c.title ?? c.problem_text ?? undefined}>
       {c.label}{c.enabled || !c.note ? '' : ` (${c.note})`}
     </option>)}
     {there.length > 0 && absent.length > 0
       && <option key={HARNESS_SEPARATOR} value={HARNESS_SEPARATOR} disabled className="harness-sep">──────────</option>}
     {absent.map((c) => <option key={c.id} value={c.id} disabled className="harness-absent"
-      title={`${c.label} is not installed on this computer`}>{c.label} (not installed)</option>)}
+      title={absentWhy(c)}>{c.label} ({c.problem === 'broken' ? 'not working' : 'not installed'})</option>)}
   </>
 }
+
+/** Why a harness that is not offered cannot run agents: not installed, or found but unusable. */
+export const absentWhy = (h: { label: string } & HarnessProblem): string =>
+  (h.problem === 'broken' && h.problem_text) || `${h.label} is not installed on this computer`
 
 export function HarnessesLink() {
   return <button type="button" className="link-btn harness-help-link"
@@ -77,7 +84,8 @@ export function HarnessesSection({ active }: { active: boolean }) {
         <div className="harness-head">
           <b>{h.name}</b>
           <span className={h.installed ? 'harness-installed' : 'dim'}>
-            {h.installed ? ' · installed' : ' · not installed'}</span>
+            {h.problem === 'slow' ? ' · installed, not answering yet' : h.installed ? ' · installed'
+              : h.problem === 'broken' ? ' · not working' : ' · not installed'}</span>
         </div>
         <span className="harness-tags">
           {h.selectable && (h.providers ?? []).some((p) => p.id === 'openrouter')
@@ -87,8 +95,9 @@ export function HarnessesSection({ active }: { active: boolean }) {
         </span>
         <span className="harness-detail">
           {h.installed ? <span className="dim harness-version">{h.version?.trim() || 'Version unknown'}</span>
-            : h.install_url && <a href={h.install_url} target="_blank" rel="noreferrer">How to install</a>}
+            : h.install_url && h.problem !== 'broken' && <a href={h.install_url} target="_blank" rel="noreferrer">How to install</a>}
         </span>
+        {h.problem_text && <span className="dim harness-problem">{h.problem_text}</span>}
       </div>)}
     </div>}
   </SetGroup>

@@ -29,6 +29,14 @@ impl Drop for FakeHub {
 
 #[nolog]
 pub(crate) async fn start(route: Route) -> FakeHub {
+    start_as(json!({ "hub_id": HUB_ID }), route).await
+}
+
+/// `start`, for a hub whose `/healthz` also says `health` (its id, its short names).
+#[nolog]
+pub(crate) async fn start_as(health: Value, route: Route) -> FakeHub {
+    let mut healthz = json!({ "ok": true, "features": ["feeds"], "max_feed_history": 256 });
+    healthz.as_object_mut().unwrap().extend(health.as_object().unwrap().clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let asked: Arc<Mutex<Vec<(String, String, Value)>>> = Arc::default();
@@ -38,6 +46,7 @@ pub(crate) async fn start(route: Route) -> FakeHub {
             let Ok((mut s, _)) = listener.accept().await else { return };
             let route = route.clone();
             let log = log.clone();
+            let healthz = healthz.clone();
             tokio::spawn(async move {
                 let mut got = Vec::new();
                 let mut buf = [0u8; 16384];
@@ -62,7 +71,7 @@ pub(crate) async fn start(route: Route) -> FakeHub {
                 let (method, path) = (first.next().unwrap_or("").to_string(), first.next().unwrap_or("").to_string());
                 let body: Value = serde_json::from_str(&body).unwrap_or(Value::Null);
                 let (status, answer) = if path == "/healthz" {
-                    (200, json!({ "ok": true, "features": ["feeds"], "hub_id": HUB_ID, "max_feed_history": 256 }))
+                    (200, healthz)
                 } else {
                     log.lock().unwrap().push((method.clone(), path.clone(), body.clone()));
                     route(&method, &path, &body)
@@ -79,6 +88,20 @@ pub(crate) async fn start(route: Route) -> FakeHub {
         }
     });
     FakeHub { url, asked, task }
+}
+
+/// An org on these hubs (row, address), registered nowhere: what the pass would have found.
+#[nolog]
+pub(crate) fn part(org: i64, slug: &str, hubs: &[(&str, &str)]) -> crate::net::Part {
+    crate::net::Part {
+        org_id: org,
+        slug: slug.into(),
+        name: slug.into(),
+        net_slug: format!("{slug}.9"),
+        secret: "s3cret".into(),
+        hubs: hubs.iter().map(|(h, a)| (h.to_string(), a.to_string())).collect(),
+        registered: Default::default(),
+    }
 }
 
 /// The org connected to the fake as its hub row `hub`, registered there under the address `address`.

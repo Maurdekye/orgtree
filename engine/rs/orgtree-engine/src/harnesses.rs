@@ -129,7 +129,7 @@ pub fn require_choice(engine: &Engine, provider: &str, id: &str) -> Result<()> {
         crate::refuse!(BadRequest, "the harness is one of {} for {} agents", known.join(", "), catalog::provider_label(provider));
     }
     if !installed(engine, id) {
-        crate::refuse!(BadRequest, "{}", not_installed(id));
+        crate::refuse!(BadRequest, "{}", unavailable(engine, id));
     }
     Ok(())
 }
@@ -139,6 +139,68 @@ pub fn require_choice(engine: &Engine, provider: &str, id: &str) -> Result<()> {
 #[nolog]
 pub fn not_installed(id: &str) -> String {
     format!("{} is not installed on this computer; install it, or choose an installed harness", label(id))
+}
+
+/// A harness that is installed did not answer in time: the agent's mail waits
+/// and nothing failed. OpenCode's checks (`runtime::opencode_check`) wake its
+/// agents; a Muse agent asks again itself. It holds the harness's short name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Waiting(pub &'static str);
+
+#[nolog]
+impl Waiting {
+    pub const OPENCODE: Waiting = Waiting("OpenCode");
+    pub const MUSE: Waiting = Waiting("Muse");
+}
+#[nolog]
+impl std::fmt::Display for Waiting {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = self.0;
+        write!(f, "{name} is installed, but it did not answer in time. Orgtree keeps checking it. \
+            The mail waits, and this agent starts by itself as soon as {name} answers")
+    }
+}
+impl std::error::Error for Waiting {}
+
+/// Why a harness that was found cannot be used now: `slow` (it did not answer
+/// in time and is checked again) or `broken`, and the sentence that says so.
+/// Only OpenCode has to answer before it counts as usable.
+#[nolog]
+pub fn problem(state: &crate::providers::State, id: &str) -> Option<(&'static str, String)> {
+    use crate::runtime::opencode_check::Fault;
+    if id != "opencode" {
+        return None;
+    }
+    let (_, fault) = state.opencode_fault.as_ref()?;
+    Some(match fault {
+        Fault::Slow => ("slow", format!("{} is installed, but it did not answer in time; Orgtree keeps checking it", label(id))),
+        Fault::Broken(why) => ("broken", format!("{} was found on this computer, but Orgtree cannot use it: {why}", label(id))),
+    })
+}
+
+/// The refusal for a harness that cannot run now: found but broken, else not
+/// installed.
+#[logged]
+pub fn unavailable(engine: &Engine, id: &str) -> String {
+    match problem(&engine.providers.state.load(), id) {
+        Some((_, why)) => format!("{why}; update or repair it, or choose another harness"),
+        None => not_installed(id),
+    }
+}
+
+/// Add `problem` and `problem_text` to a selector's options; a broken harness
+/// says so in `why` too, in place of "not installed".
+#[nolog]
+pub fn with_problems(state: &crate::providers::State, mut options: Vec<Value>) -> Vec<Value> {
+    for o in &mut options {
+        let Some((kind, text)) = o["id"].as_str().and_then(|id| problem(state, id)) else { continue };
+        if o["installed"] == json!(false) {
+            o["why"] = json!(text);
+        }
+        o["problem"] = json!(kind);
+        o["problem_text"] = json!(text);
+    }
+    options
 }
 
 /// A seat's own harness, if it has one (user 2026-10-29, the Model tab's
@@ -270,7 +332,8 @@ pub fn seat_refusal(tier: &str, server: Option<&Value>, id: &str, installed: &dy
 pub fn require_seat_choice(engine: &Engine, tier: &str, id: &str) -> Result<()> {
     let server = crate::langserver::route_of(engine, tier).map(|(s, _)| s);
     if let Some(why) = seat_refusal_in(&engine.catalog, tier, server.as_ref(), id, &|h| installed(engine, h)) {
-        crate::refuse!(BadRequest, "{why}");
+        // the rule knows installed or not; the refusal says which of the two it is
+        crate::refuse!(BadRequest, "{}", if why == not_installed(id) { unavailable(engine, id) } else { why });
     }
     Ok(())
 }
@@ -380,7 +443,7 @@ fn discovered_version<'a>(state: &'a crate::providers::State, id: &str) -> Optio
 /// only when installed.
 #[logged]
 pub fn options(engine: &Engine, provider: &str) -> Vec<Value> {
-    selectable_for(provider)
+    let options = selectable_for(provider)
         .into_iter()
         .map(|h| {
             let on = installed(engine, h.id);
@@ -388,7 +451,8 @@ pub fn options(engine: &Engine, provider: &str) -> Vec<Value> {
                     "state": if on { "available" } else { "missing" },
                     "why": if on { "installed".to_string() } else { format!("{} is not installed on this computer", h.name) } })
         })
-        .collect()
+        .collect();
+    with_problems(&engine.providers.state.load(), options)
 }
 
 /// `GET /api/harnesses`: every harness with what it is, whether it is
@@ -399,6 +463,7 @@ pub fn doc(engine: &Engine) -> Value {
     json!({ "harnesses": ALL.iter().map(|h| json!({
         "id": h.id, "name": h.name, "what": h.what, "installed": installed(engine, h.id), "selectable": h.selectable,
         "version": discovered_version(&state, h.id),
+        "problem": problem(&state, h.id).map(|p| p.0), "problem_text": problem(&state, h.id).map(|p| p.1),
         "providers": h.providers.iter().map(|p| json!({ "id": p, "label": catalog::provider_label(p) })).collect::<Vec<_>>(),
         "install_url": if h.install_url.is_empty() { Value::Null } else { json!(h.install_url) }, "install": h.install,
     })).collect::<Vec<_>>() })
@@ -429,6 +494,27 @@ mod tests {
         assert_eq!(discovered_version(&state, "muse"), None);
         state.codex.version = None;
         assert_eq!(discovered_version(&state, "codex-cli"), None);
+    }
+
+    #[test]
+    fn a_slow_or_broken_opencode_is_never_called_not_installed() {
+        use crate::runtime::opencode_check::Fault;
+        let exe = std::env::current_exe().unwrap();
+        let mut state = crate::providers::State::default();
+        assert_eq!(problem(&state, "opencode"), None);
+        for (fault, kind) in [(Fault::Slow, "slow"), (Fault::Broken("it is version 1".into()), "broken")] {
+            state.opencode_fault = Some((exe.clone(), fault));
+            let (got, text) = problem(&state, "opencode").unwrap();
+            assert_eq!(got, kind);
+            assert!(!text.contains("not installed"), "{text}");
+            assert_eq!(problem(&state, "codex-cli"), None);
+        }
+        let options = with_problems(&state, vec![json!({ "id": "opencode", "installed": false, "why": "x is not installed" }),
+            json!({ "id": "codex-cli", "installed": false, "why": "y is not installed" })]);
+        assert_eq!(options[0]["problem"], "broken");
+        assert!(options[0]["why"].as_str().unwrap().contains("it is version 1"));
+        assert_eq!(options[1]["why"], "y is not installed");
+        assert!(options[1].get("problem").is_none());
     }
 
     #[test]

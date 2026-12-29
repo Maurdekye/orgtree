@@ -230,6 +230,9 @@ export interface MailEntry {
   /** The hub thread outside mail lies in (a holder's copy or a project's job of mail in a thread). Absent for the
    *  main conversation, for mail that is not hub mail and from an older engine. */
   thread?: string
+  /** The hub row that brought this mail from outside: whose hub a feed mention in it may name (canvas/feedrefs.ts
+   *  `FeedText`). Absent for other mail and from an older engine. */
+  net_hub?: string | null
   /** One message of the user's inbox, from its by-id lookup: still pending (not read). Only that box keeps per-message read
    *  state, so no other box's lookup carries it (canvas/mailrefs.ts: an @mail: link's unread flare). */
   unread?: boolean
@@ -285,6 +288,8 @@ export interface OrgInboxEntry {
   id: string
   dir: 'in' | 'out'
   peer: string
+  /** the hub row that brought it (`dir` in) */
+  net_hub?: string | null
   body: string
   at: string
   by?: string
@@ -463,6 +468,8 @@ export interface NetPeer {
    *  no sha256) and the owner token pictures are bound to */
   picture?: { revision: string; sha256: string | null; width: number; height: number; bytes: number } | null
   picture_owner?: string
+  /** this address is the organization `<slug>` on this PC */
+  local_org?: string | null
   /** user spec 2026-08-05: which transports resolve this recipient —
    *  derived server-side from the same data the bare-name resolver uses */
   transports?: string[]
@@ -501,6 +508,12 @@ export interface NetHub {
   /** the hub's own id, full, as its `/healthz` reports it (Mail hub feeds, 4.14.0): feed mentions name a hub by it
    *  (`@feed:<first hex digits>/<slug>`) and Hubchat's feed link carries it. Absent until read, and on older engines. */
   hub_id?: string | null
+  /** the short name the hub announces, which stands for it in feed mentions (`@feed:star-hub/<slug>`), and its earlier
+   *  ones, which still work. Absent: it announces none, and mentions keep the id form. */
+  hub_slug?: string | null
+  hub_former_slugs?: string[] | null
+  /** the hub never answered, so its short names are not known: a mention is written with digits of the id beside it */
+  hub_names_unknown?: boolean
   /** the most posts a feed subscription may ask for on this hub, when it advertises it (Mail hub 2.11.0) */
   max_feed_history?: number | null
   /** Mail hub 2.10.0 access-token state (never carries raw tokens). */
@@ -677,6 +690,8 @@ export interface TreeNode {
   session_placement?: SessionPlacement | null
   /** Why the agent's mail waits for the Windows sign-in (engine sentence); null when it does not. */
   sign_in_wait?: string | null
+  /** The harness the agent's mail waits for, because it did not answer in time, and the engine's sentence on it. */
+  harness_wait?: { harness: string; why: string } | null
   /** Per-agent Antigravity transport override (`extra.antigravity_transport`); null/absent inherits app setting. */
   antigravity_transport?: AntigravityTransport | null
   /** Active Antigravity transport of the live CLI process (`acp` or `stream-json`); null when stopped. */
@@ -2059,16 +2074,22 @@ export interface NodeHarness {
   /** what its session runs on now */
   current: string | null
   /** every harness it may choose, as the key dialog lists them */
-  options: { id: string; label: string; installed: boolean; available: boolean; why: string }[]
+  options: ({ id: string; label: string; installed: boolean; available: boolean; why: string } & HarnessProblem)[]
   /** the tab's model change takes it to another lane or server: its
    *  harness is chosen after that change is saved */
   moves?: boolean
 }
 /** GET /api/harnesses: the engine's one harness registry (harnesses.rs) */
+/** Why a harness that was found on this computer cannot run agents now: it did not answer in time and is
+ *  checked again (`slow`), or it cannot be used (`broken`). Absent on older engines. */
+export interface HarnessProblem {
+  problem?: 'slow' | 'broken' | null
+  problem_text?: string | null
+}
 export interface HarnessesDoc {
   harnesses: HarnessInfo[]
 }
-export interface HarnessInfo {
+export interface HarnessInfo extends HarnessProblem {
   id: string
   name: string
   what: string
@@ -2087,7 +2108,7 @@ export interface HarnessInfo {
  *  `unauthenticated` · `unsupported` · `available`): the four failures need
  *  four different next actions from the person reading them, and `why`
  *  carries the sentence that says which. */
-export interface OpenRouterHarnessOption {
+export interface OpenRouterHarnessOption extends HarnessProblem {
   id: string
   label: string
   state: string
@@ -2129,7 +2150,7 @@ export interface LangServerDoc {
   default_context: number
   user_enabled: boolean
 }
-export interface LangServerHarness {
+export interface LangServerHarness extends HarnessProblem {
   id: 'claude-code' | 'codex-cli' | 'opencode'
   label: string
   available: boolean

@@ -77,6 +77,9 @@ a reason say **Runs in Windows Session 0**. A known placement time appears as
 as an accessible label. `orgtree_session` already reports placement to agents.
 **Waiting for sign-in** appears in the same places while a Google agent waits for the user's first Windows sign-in after a restart; the
 tooltip says what to do. Its mail is kept and it starts by itself.
+**Waiting for OpenCode** appears there while an agent on OpenCode waits because OpenCode is installed but did not
+answer in time. Orgtree checks it again by itself; the mail is kept and the agent starts as soon as OpenCode answers.
+**Waiting for Muse** is the same for a Muse agent whose model list could not be read in time.
 
 Other card furniture keeps its specific name: lifecycle/pinned/remote markers
 can be zoom-only; retired-count badges are plain labels rather than turn

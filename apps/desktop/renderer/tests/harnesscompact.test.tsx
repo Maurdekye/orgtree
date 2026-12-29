@@ -70,3 +70,15 @@ test('blank or absent versions stay unknown and absent install URLs add no dead 
     assert.equal(view.el.querySelectorAll('a').length, 0)
   } finally { await view.unmount(); delete g.fetch }
 })
+test('an OpenCode that is slow or unusable says so with the reason, never "not installed"', async () => {
+  for (const [problem, installed, state] of [['slow', true, 'installed, not answering yet'], ['broken', false, 'not working']] as const) {
+    const why = `the engine's reason: ${problem}`
+    const view = await mount([row('opencode', { name: 'OpenCode (ACP)', installed, version: null, problem, problem_text: why })])
+    try {
+      const el = view.el.querySelector('[data-harness="opencode"]')!
+      assert.equal(el.querySelector('.harness-head')?.textContent, `OpenCode (ACP) · ${state}`)
+      assert.equal(el.querySelector('.harness-problem')?.textContent, why)
+      assert.doesNotMatch(el.textContent ?? '', /not installed|How to install/)
+    } finally { await view.unmount(); delete g.fetch }
+  }
+})

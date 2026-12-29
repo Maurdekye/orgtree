@@ -26,7 +26,7 @@ import { AutorenewIcon, DeleteIcon, EditIcon } from '../icons'
 import type { OpenRouterDoc, OpenRouterHarness, OpenRouterHarnessOption, OpenRouterKey } from '../types'
 import { ProviderDialog } from './providerdialog'
 import { SetToggle } from './settingskit'
-import { HarnessOptions, HarnessesLink } from './harnesses'
+import { HarnessOptions, HarnessesLink, absentWhy } from './harnesses'
 
 type Run = (p: Promise<OpenRouterDoc>, ok: string) => void
 
@@ -101,7 +101,8 @@ export function OpenRouterKeyDialog({ title, keyRequired, initialName, harness, 
   // others greyed out and disabled (user 2026-10-13 22:20Z); a saved one no
   // longer installed stays the value, saying so, until another is picked
   const live = (harness?.options ?? []).filter((o) => o.available).length > 1
-  const missing = !!harness && !harness.options.find((o) => o.id === picked)?.available
+  const chosen = harness?.options.find((o) => o.id === picked)
+  const missing = !!harness && !chosen?.available
   const changed = !keyRequired && !!harness && picked !== harness.value
   return <ProviderDialog title={title} busy={busy} close={close}>
     <div className="provider-key-form">
@@ -115,11 +116,12 @@ export function OpenRouterKeyDialog({ title, keyRequired, initialName, harness, 
         <select id="openrouter-key-harness" aria-label="OpenRouter key harness" value={picked ?? ''}
           disabled={busy || !harness.options.some((o) => o.available)}
           onChange={(e) => setPicked(e.target.value)}>
-          <HarnessOptions choices={harness.options.map((o) => ({ id: o.id, label: o.label, installed: o.installed ?? o.available, enabled: o.available }))} />
+          <HarnessOptions choices={harness.options.map((o) => ({ id: o.id, label: o.label, installed: o.installed ?? o.available, enabled: o.available,
+            problem: o.problem, problem_text: o.problem_text }))} />
         </select>
         {missing && <div className="ask-warn-inline">
-          {harnessName(harness.options, picked)} is not installed on this computer: agents on this key
-          refuse to start until it is installed or another harness is chosen.</div>}
+          {absentWhy({ ...chosen, label: harnessName(harness.options, picked) })}: agents on this key
+          refuse to start until it is {chosen?.problem === 'broken' ? 'repaired' : 'installed'} or another harness is chosen.</div>}
         <div className="dim account-note">
           {!live && harness.explain ? `${harness.explain} ` : ''}
           {keyRequired

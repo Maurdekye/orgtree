@@ -51,6 +51,9 @@ pub struct DigestPost {
     /// its reactions as stored when the digest was written (the read form shows them, as `read` would have)
     #[serde(default)]
     pub reactions: Vec<DigestReaction>,
+    /// what Orgtree says of a feed mention in it that may name another hub (`hub_names::note`)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mention_note: Option<String>,
 }
 
 /// Why a post is a reference for the org (K55; interface 8.3's `Reference`): it names the org's address, or it
@@ -107,9 +110,9 @@ pub struct Selection {
     pub counted: u64,
 }
 
-/// The longest `@feed:<hub>/<slug>` (32 hex digits, a 64-character slug): `select` measures each post with it, so
+/// The longest `@feed:<hub>/<slug>` (a short name with a whole id, a 64-character slug): `select` measures each post with it, so
 /// the rendered digest never exceeds `MAX_BYTES` whatever its feed is called.
-const LONGEST_REF: usize = "@feed:".len() + 32 + 1 + 64;
+const LONGEST_REF: usize = "@feed:".len() + crate::domain::hub_names::HUB_PART_MAX + 1 + 64;
 
 /// Choose what a digest shows from its pending posts, NEWEST FIRST (`total` of them in all, only the first of which
 /// may be loaded): the newest run that fits `MAX_POSTS` and `MAX_BYTES`, each text cut at `POST_MAX`, returned oldest
@@ -180,6 +183,9 @@ fn post_block(feed: &str, p: &DigestPost) -> String {
         head.push_str(" · mentions your org");
     }
     let mut out = format!("{head}\n{}", p.body.trim_end());
+    if let Some(note) = &p.mention_note {
+        out.push_str(&format!("\n{note}"));
+    }
     if let Some(all) = p.body_bytes {
         out.push_str(&format!("\n[long post, {all} bytes in all: orgtree_feed action=fetch feed={feed} post={} saves its whole text]", p.id));
     } else if p.cut {
@@ -244,6 +250,7 @@ fn digest_post(p: &crate::domain::hub_feeds::Post, reference: Option<DigestRef>)
         ours: p.ours,
         agent: p.agent.clone(),
         cut: false,
+        mention_note: None,
         reference,
         reactions: p.reactions.iter().map(|r| DigestReaction { emoji: r.emoji.clone(), count: r.count, actors: r.actors.clone() }).collect(),
     }
@@ -265,6 +272,9 @@ pub fn read_post_json(feed: &str, p: &DigestPost) -> serde_json::Value {
         o.insert("reply_to".into(), json!(r));
     }
     o.insert("body".into(), json!(p.body));
+    if let Some(note) = &p.mention_note {
+        o.insert("mention_note".into(), json!(note));
+    }
     if let Some(all) = p.body_bytes {
         o.insert("body_bytes".into(), json!(all));
         o.insert("whole".into(), json!(format!("orgtree_feed action=fetch feed={feed} post={} saves the whole text", p.id)));
@@ -532,7 +542,13 @@ async fn digest_agent(engine: &std::sync::Arc<crate::engine::Engine>, org: i64, 
         // newest first: the new posts, then those the waiting digest already shows; each says why it is a reference
         let mut newest_first: Vec<DigestPost> = kept
             .iter()
-            .map(|d| digest_post(&d.post, d.reference.as_ref().map(|r| DigestRef { mention: r.mention, reply_to: r.reply_to.clone() })))
+            .map(|d| {
+                let mut p = digest_post(&d.post, d.reference.as_ref().map(|r| DigestRef { mention: r.mention, reply_to: r.reply_to.clone() }));
+                if !p.ours {
+                    p.mention_note = crate::domain::hub_names::note(engine, org, &p.body, &p.from, Some(&pf.feed.hub));
+                }
+                p
+            })
             .collect();
         let (mut total, mut notice) = (new_total, !wakes);
         if let Some(w) = &waiting {
@@ -838,7 +854,7 @@ mod render_tests {
     fn post(seq: u64, body: &str) -> DigestPost {
         DigestPost {
             id: format!("p{seq}"), seq, from: "team.123abc".into(), at: format!("2026-12-17T11:{:02}:00Z", seq % 60),
-            body: body.into(), body_bytes: None, reply_to: None, files: vec![], ours: false, agent: None, cut: false,
+            body: body.into(), body_bytes: None, reply_to: None, files: vec![], ours: false, agent: None, mention_note: None, cut: false,
             reference: None, reactions: vec![],
         }
     }

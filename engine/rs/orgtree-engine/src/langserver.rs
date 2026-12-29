@@ -297,7 +297,7 @@ pub fn seat_choices(server: &Value, installed: &dyn Fn(&str) -> bool) -> Vec<Val
 /// `seat_choices` with what is installed on this computer.
 #[logged]
 pub fn seat_options(engine: &Engine, server: &Value) -> Vec<Value> {
-    seat_choices(server, &|h: &str| crate::harnesses::installed(engine, h))
+    crate::harnesses::with_problems(&engine.providers.state.load(), seat_choices(server, &|h: &str| crate::harnesses::installed(engine, h)))
 }
 
 /// A server's seat price: the user's figure, else DEFAULT_SEAT (servers
@@ -392,7 +392,7 @@ async fn set_key(engine: &Engine, server: &str, key: Option<&str>) -> Result<()>
 /// Which installed harnesses can drive a server of this preset.
 #[logged]
 pub fn harnesses(engine: &Engine, preset_id: &str) -> Vec<Value> {
-    harnesses_with(preset_id, &|h| crate::harnesses::installed(engine, h))
+    crate::harnesses::with_problems(&engine.providers.state.load(), harnesses_with(preset_id, &|h| crate::harnesses::installed(engine, h)))
 }
 
 #[nolog]
@@ -1198,9 +1198,9 @@ pub async fn route(engine: &Engine, tier: &str, harness: &str) -> Result<Route> 
     let label = s["label"].as_str().unwrap_or(&id).to_string();
     if !crate::harnesses::installed(engine, harness) {
         if harness == own {
-            anyhow::bail!("{} (the harness of the language model server {label})", crate::harnesses::not_installed(harness));
+            anyhow::bail!("{} (the harness of the language model server {label})", crate::harnesses::unavailable(engine, harness));
         }
-        anyhow::bail!("{} (this agent's own harness; choose another in its Model tab)", crate::harnesses::not_installed(harness));
+        anyhow::bail!("{} (this agent's own harness; choose another in its Model tab)", crate::harnesses::unavailable(engine, harness));
     }
     // a seat's own harness the server cannot carry (a custom server's other
     // API family) refuses too, rather than reaching a wrong path

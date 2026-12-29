@@ -136,7 +136,7 @@ fn hub_json(h: &HubSupport) -> Value {
 pub async fn list(State(e): State<Arc<Engine>>, Path(slug): Path<String>) -> ApiResult<Json<Value>> {
     let o = org(&e, &slug)?;
     orginbox::require_enabled(&e, o.id).await?;
-    let hubs = crate::net::feeds::org_hub_ids(&e, o.id);
+    let hubs = crate::net::feeds::org_hubs(&e, o.id);
     let feeds = {
         let c = e.db.get().await?;
         hub_feeds::desktop_rows_upto(&**c, o.id, &hubs, 2000).await?

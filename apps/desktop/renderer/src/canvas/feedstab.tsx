@@ -35,11 +35,11 @@ import { RefMark } from './refmarks'
 import { CloseIcon } from '../icons'
 import { BELL_OFF_PATH, BELL_PATH, FeedHex, feedInitials } from './feedmarks'
 import { feedSubscriptionWords } from './connectionlist'
-import { closeFeedThreadWords, feedHubWord, feedRefAnswer, sameFeed, sendFeedThread } from './feedrefs'
+import { closeFeedThreadWords, feedHubWord, feedRefAnswer, openResolvedFeed, sameFeed, sendFeedThread } from './feedrefs'
 import { RefMdBody } from './refmd'
 import { md } from './shared'
+import { worldWrittenBy } from './reflinks'
 import type { RefWorld, ResolvedRef } from './reflinks'
-import { openFeedRef } from './feedrefs'
 import { fmtShort } from '../timefmt'
 
 type FeedsInbox = { feeds?: HubFeed[]; may_subscribe?: string[]; feed_threads?: HubFeedThread[] } | null | undefined
@@ -250,8 +250,8 @@ function FeedView({ org, feed, hubName, tierOf, onFocusAgent }: {
     feedSubscribersPage(org, feed.hub, feed.slug, subs.next).then(s => setSubs(was => ({ ...s, items: [...(was?.items ?? []), ...s.items] })), () => {})
   }
   // a mention inside a post: a feed opens (on this post's hub for the bare form); other kinds are not opened here
-  const world = useMemo<RefWorld>(() => ({ org, feed: ref => feedRefAnswer(org, ref, feed.hub), handles: new Set(['feed']) }), [org, feed.hub])
-  const onOpen = (r: ResolvedRef) => { if (r.ref.kind === 'feed') openFeedRef(org, r.ref) }
+  const world = useMemo<RefWorld>(() => ({ org, feed: (ref, text) => feedRefAnswer(org, ref, { via: feed.hub, ...text }), handles: new Set(['feed']) }), [org, feed.hub])
+  const onOpen = (r: ResolvedRef) => { if (r.ref.kind === 'feed') openResolvedFeed(org, r) }
   return (
     <div className="org-feed-view" role="region" aria-label={`Posts of #${feed.slug}`}>
       <div className="org-feed-posts" ref={list}>
@@ -307,7 +307,7 @@ function FeedPostRow({ org, feed, post: p, tierOf, onFocusAgent, world, onOpen }
       {p.reply_to && <div className="org-feed-reply">{p.reply_to.quote ?? 'a post that is not available'}</div>}
       {p.removed
         ? <div className="org-feed-removed dim">Post removed</div>
-        : <div className="org-feed-body"><RefMdBody className="md" html={md(whole ?? p.body)} world={world} onOpen={onOpen} /></div>}
+        : <div className="org-feed-body"><RefMdBody className="md" html={md(whole ?? p.body)} world={p.ours ? world : worldWrittenBy(world, { from: '@net:' + p.sender, via: feed.hub })} onOpen={onOpen} /></div>}
       {!p.removed && p.body_bytes && whole === null && (
         <button type="button" className="link org-feed-whole" disabled={loading} onClick={showWhole}>
           {loading ? 'Loading…' : `Show the whole post (${size(p.body_bytes)})`}</button>

@@ -219,6 +219,16 @@ pub fn parse_catalog(result: &Value) -> MuseCatalog {
     MuseCatalog { source: result["source"].as_str().unwrap_or("").to_string(), models }
 }
 
+/// What a read that got no answer in time says.
+const TIMED_OUT: &str = "Muse capability discovery timed out";
+
+/// Whether a read failed (as its error says, kept as text) because Muse did
+/// not answer in time, which says nothing about the sign-in or the models.
+#[nolog]
+pub fn timed_out(error: &str) -> bool {
+    error.contains(TIMED_OUT)
+}
+
 /// One metadata read of the login whose config and data roots `env` names
 /// (none: the user's own). Zero inference; the host is ended by closing its
 /// input, and only terminated when it outlives the grace.
@@ -280,7 +290,7 @@ pub async fn probe(exe: &Path, env: &[(String, String)], cwd: &Path) -> Result<M
     };
     crate::runtime::stop_gracefully(&mut child, job.as_ref(), "Muse capability discovery", reason, grace).await;
     drop(job);
-    result.map_err(|_| anyhow!("Muse capability discovery timed out"))?
+    result.map_err(|_| anyhow!(TIMED_OUT))?
 }
 
 #[cfg(test)]

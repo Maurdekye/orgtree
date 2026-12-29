@@ -30,10 +30,10 @@
 // ⚠ A FEED IS NAMED BY ITS HUB, NOT BY AN ORG (4.14.0; feeds design rev 14 section 5.5, clarification K18):
 // `@feed:<hub>/<slug>`. A feed belongs to one mail hub and to no org, so this is the one token that carries no org:
 // a DELIBERATE exception to "every token carries its org" below (lead @threads-fable 2026-12-17). Its `org` is ''.
-// The hub part is the hub's id (the UUID from /healthz) in lowercase hex without hyphens, cut to 8 characters and
-// grown 4 at a time while two of the writer's hubs share it, so a reader accepts 8 to 32 hex digits and resolves
-// them as a prefix of one of ITS OWN hubs' ids (canvas/feedrefs.ts); no match or two matches is unavailable, never
-// a guess. `@feed:<slug>` alone is accepted as typed by hand. The slug is the thread grammar. A mention only points
+// The hub part is the hub's announced short name (`star-hub`), that name with an underscore and 6 to 32 hex digits of
+// the hub's id when another of the writer's hubs shares it (`star-hub_c4d1e2`), or 8 to 32 hex digits of the id
+// alone (written before short names, 2026-12-29, and for a hub that announces none). A reader resolves it among ITS
+// OWN hubs (canvas/feedrefs.ts); no match or two matches is unavailable, never a guess. `@feed:<slug>` alone is accepted as typed by hand. The slug is the thread grammar. A mention only points
 // at a feed: it never creates, subscribes or posts. Every parser (Hubchat, the engine, the hubtool, this one)
 // tests against one shared fixture, the feeds team's mention-fixture.json.
 export type RefKind = 'item' | 'doc' | 'agent' | 'mail' | 'app' | 'panel' | 'thread' | 'feed'
@@ -54,7 +54,8 @@ export interface TypedRef {
   node?: string
   /** thread only: the contact's hub address, bare (no `@net:`) */
   contact?: string
-  /** feed only: the hub part as written (8 to 32 lowercase hex digits); absent in the hand-typed `@feed:<slug>` */
+  /** feed only: the hub part as written (a short name, a short name with id digits, or id digits); absent in the
+   *  hand-typed `@feed:<slug>` */
   hub?: string
 }
 
@@ -72,8 +73,9 @@ const ADDRESS = '[a-z0-9][a-z0-9._-]{0,127}'
 /** A THREAD'S NAME: lowercase letters and digits in groups joined by single hyphens, 1 to 64 characters. The
  *  lookahead is the length bound: a longer run of name characters is not a name cut short, it is not a name. */
 const THREAD = '(?=[a-z0-9-]{1,64}(?![a-z0-9-]))[a-z0-9]+(?:-[a-z0-9]+)*'
-/** A FEED'S HUB PART (K18): 8 to 32 lowercase hex digits, always followed by the slug. */
-const FEED_HUB = '[0-9a-f]{8,32}'
+/** A FEED'S HUB PART (K18, the shared fixture's pattern), always followed by the slug: 8 to 32 lowercase hex digits; or
+ *  a short name of 1 to 32 characters that is never 8 or more hex digits, with `_` and 6 to 32 hex digits or without. */
+const FEED_HUB = '(?:[0-9a-f]{8,32}|(?=[a-z0-9-]{1,32}[_/])(?![0-9a-f]{8,}[_/])[a-z0-9]+(?:-[a-z0-9]+)*(?:_[0-9a-f]{6,32})?)'
 
 /** ⚠ A TOKEN ENDS AT A BOUNDARY, or it is not a token. Without this a
  *  malformed token does not fail — it TRUNCATES, and the prefix that survives

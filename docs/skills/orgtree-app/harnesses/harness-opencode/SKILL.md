@@ -64,6 +64,8 @@ The custom model comes from the selected OpenRouter/local route with explicit co
 
 ## Gotchas and workarounds
 
+- **OpenCode is slow to answer:** right after the PC starts or after an OpenCode update, OpenCode can take longer than the start check waits. It still counts as installed. Its agents show **Waiting for OpenCode** and keep their mail; Orgtree checks again by itself and starts them as soon as it answers. An OpenCode that was found but can't be used shows as **not working** with the reason, not as "not installed".
+
 Source paths below use `engine/rs/orgtree-engine/src` at `72ea305`, unless a different source/date is named.
 
 - **Imported skills have a launch boundary and version contract:** at `de6d356`, private config supplies snapshot roots and exact skill-ID allow rules, replacing the old empty-root behavior. Refresh does not reload the current turn; use the next permitted launch boundary, or explicitly read an authorized file when needed. The checked loader is OpenCode 2.0.28; model selection of a skill and compatibility with every older version are not established. Native default/project discovery is not proved disabled. See [skills and instructions](../../providers/skills-and-instructions/SKILL.md). Source: `runtime/opencode.rs:255`, `runtime/actor.rs:2827`, `docs/rust-engine/shared-skills.md` at `de6d356`.

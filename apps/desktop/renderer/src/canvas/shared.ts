@@ -1551,6 +1551,7 @@ export interface CanvasNode {
   /** Normal tree-feed placement; never inferred from preference or runtime. */
   session_placement?: TreeNode['session_placement']
   sign_in_wait?: TreeNode['sign_in_wait']
+  harness_wait?: TreeNode['harness_wait']
   antigravity_transport?: TreeNode['antigravity_transport']
   agy_transport?: TreeNode['agy_transport']
   agy_transport_fallback_reason?: TreeNode['agy_transport_fallback_reason']
@@ -1706,6 +1707,7 @@ export type MailRow = MailEntry & {
   _wait?: boolean               // decorated inside MailList (pending group)
   _wait0?: boolean              // org-mailbox pre-split unread flag
   _by?: string                  // org-mailbox outbound attribution
+  _ours?: boolean               // org-mailbox Sent row: `from` is the peer, but the org wrote it
   _delivered?: string[]         // org-mailbox received: the agents it was delivered to
   /** the hub thread an org-mailbox row is in (4.9.0, the entry's `thread`); absent for the main conversation */
   _thread?: string

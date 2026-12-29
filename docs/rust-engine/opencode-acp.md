@@ -33,12 +33,37 @@ Code Mode scripts, nested tools and fetch are allowed. Bypass does not claim
 folder containment. Even bypass uses once-only ACP approvals; Orgtree never
 selects an always-allow option or saves an approval rule.
 
+## The start check
+
+`runtime/opencode_check.rs` keeps four answers of the start check apart: not found, found but no
+answer in time (`Fault::Slow`), found but unusable (`Fault::Broken`, with the reason) and ready.
+Only the first is "not installed". The provider pass waits 15 s for the answer. After a timeout
+OpenCode still counts as installed, and it is checked again by itself after 5, 15, 30, 60, 120 and
+then every 300 s, 60 s each, one check at a time. An agent that wants to start shortens a longer
+pause, never below 5 s. A timeout takes nothing away from an OpenCode that answered before from the
+same file.
+
+While it is slow, an agent on it keeps its mail unclaimed and the tree says why (`harness_wait`,
+`harnesses::Waiting`, the badge **Waiting for OpenCode**). A launch whose own `initialize` gets no answer in 30 s does the
+same, up to three times in a row (`SLOW_STARTS`); then it is reported as a failed start. The first
+other answer wakes every agent with waiting mail on the two lanes, also when that answer is
+"broken" or "not found": their start then fails with the true reason. Selectors and
+`/api/harnesses` carry `problem` (`slow` or `broken`) and `problem_text`.
+Proof: `proofs/opencode-slow-start.mjs`.
+
+The other CLIs do not have this fault. They count as installed when their file is there
+(`harnesses::installed`); a slow answer costs only the version, the levels or the sign-in reading.
+Muse needs its model list before a turn. When that list cannot be read in time (25 s), a Muse agent
+waits the same way (**Waiting for Muse**) and asks again itself after 5, 15, 30 and then every 60 s;
+one read serves every agent on the user's own login that asks at the same time. Any other failed
+read is still a failed start. Proof: `proofs/muse-slow-start.mjs`.
+
 ## Sessions and accounting
 
 Startup recovery does not wait for the first asynchronous provider discovery.
 Admission and launch share `runtime/opencode.rs::located`: before the first
 discovery result they may use the existing filesystem locator, but a completed
-negative result is not overridden. A missing file still refuses admission.
+negative result is not overridden; a timeout is no result. A missing file still refuses admission.
 Every process, including a pre-discovery launch, must negotiate the existing
 OpenCode 2.x / ACP 1 / session-load contract before a session or prompt is opened.
 The exact-version mail plugin still requires its separately verified version;

@@ -35,7 +35,7 @@ import { PhoneSettingsGroup, removePhoneRuleAfterOff } from './phonelink'
 import { buildInviteFileJson, downloadInviteFile, inviteFileName, validateHubUrlString } from '../lib/inviteFile'
 import { windowIdentity } from '../desktop'
 import { ConnectionList, toRecency, type Recency } from './connectionlist'
-import { hubFeedsVersion, screenOrgFeeds, subscribeHubFeeds } from './feedrefs'
+import { hubFeedsVersion, screenOrgFeeds, subscribeHubFeeds, validHubSlug } from './feedrefs'
 import { setLocalHubRoster } from './netmentions'
 import { LANGUAGES, languageName } from './languages'
 
@@ -73,6 +73,9 @@ export interface HubHosting {
   port: number
   bind: '127.0.0.1' | '0.0.0.0'
   name: string
+  /** the short name the user set for the hub, '' for none: it stands for the hub in feed mentions. Absent: an engine
+   *  without short names */
+  slug?: string
   retention_days: number | null
   org_retention_days: number
   max_attachment_bytes?: number
@@ -86,7 +89,7 @@ export interface HubHosting {
   /** who may reach the door: set by Connect your phone (tailnet / lan) */
   public_scope?: 'tailnet' | 'lan' | 'all'
   status: { running: boolean; healthy: boolean; address: string; exposed: boolean;
-    hub_name?: string | null; hub_version?: string | null; hub_id?: string | null; orgs?: number | null; queued?: number | null
+    hub_name?: string | null; hub_version?: string | null; hub_id?: string | null; hub_slug?: string | null; orgs?: number | null; queued?: number | null
     secure?: boolean; supports_secure_hubs?: boolean
     translation?: HubTranslationStatus | null }
   error?: string
@@ -97,6 +100,13 @@ export interface HubHosting {
   v2_import?: { orgs: number; messages: number; attachments: number; imported_at?: string; source?: string }
 }
 const route = '/api/desktop/hub'
+/** Why `typed` can't be the hub's short name; '' when it can, and when nothing is typed (the engine checks it too). */
+function hubSlugWhy(typed: string): string {
+  const s = typed.trim()
+  if (!s || validHubSlug(s)) return ''
+  return /^[0-9a-f]{8,32}$/.test(s) ? "A short name can't be 8 or more characters that are all digits or a to f: it would look like a hub ID."
+    : 'Use 1 to 32 lowercase letters and digits, with single hyphens between words.'
+}
 export const readHosting = (value: HubHosting): HubHosting => {
   if (value.version !== 2 || !Number.isInteger(value.port)
     || !['127.0.0.1', '0.0.0.0'].includes(value.bind) || typeof value.name !== 'string'
@@ -104,7 +114,7 @@ export const readHosting = (value: HubHosting): HubHosting => {
     || typeof value.public_listener !== 'boolean' || !value.status
     || typeof value.status.running !== 'boolean') throw Error('The mail hub configuration could not be read.')
   return {
-    version: 2, port: value.port, bind: value.bind, name: value.name,
+    version: 2, port: value.port, bind: value.bind, name: value.name, ...(typeof value.slug === 'string' ? { slug: value.slug } : {}),
     retention_days: value.retention_days, org_retention_days: value.org_retention_days,
     max_attachment_bytes: value.max_attachment_bytes ?? 1024 ** 3,
     secure: value.secure === true,
@@ -226,6 +236,7 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
     void load()
   }, [active])
   const exposed = config?.bind === '0.0.0.0'
+  const slugWhy = hubSlugWhy(config?.slug ?? '')
   const running = config?.status.running && config.status.healthy
   return <section className="host-hub">
     <SetGroup title="Mail hub">
@@ -245,11 +256,12 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
     </SetGroup>
     {phone}
     {config && <form onSubmit={async e => {
-      e.preventDefault(); setBusy(true); setError(''); setSaved(''); setFlip({})
+      e.preventDefault(); if (slugWhy) return
+      setBusy(true); setError(''); setSaved(''); setFlip({})
       try {
         const next = readHosting(await req<HubHosting>(route, { method: 'PUT', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ version: 2, port: config.port, bind: config.bind,
-            name: config.name.trim(), retention_days: config.retention_days,
+            name: config.name.trim(), ...(config.slug !== undefined ? { slug: config.slug.trim() } : {}), retention_days: config.retention_days,
             max_attachment_bytes: config.max_attachment_bytes,
             translation: config.translation ?? TRANSLATION_DEFAULT }) }))
         // the key alone, through its own route (its body is never logged)
@@ -269,6 +281,15 @@ export function HostHub({ active = true, phone }: { active?: boolean; phone?: Re
             <input data-stall-id="settings-field" aria-label="Mail hub name" value={config.name} placeholder="This computer's name"
               onChange={e => setConfig({ ...config, name: e.target.value })} />
           </SetRow>
+          {config.slug !== undefined && <SetRow label="Short name"
+            hint={config.status.hub_slug
+              ? `Stands for this hub in feed mentions, for example @feed:${config.status.hub_slug}/shop-app. Renaming the hub or emptying this field doesn't change it. Mentions with an earlier short name still work.`
+              : running ? 'This hub announces no short name yet, so feed mentions show characters of its ID.'
+                : 'Stands for this hub in feed mentions.'}>
+            <input aria-label="Mail hub short name" value={config.slug} placeholder={config.status.hub_slug ?? ''}
+              aria-invalid={!!slugWhy} onChange={e => setConfig({ ...config, slug: e.target.value })} />
+          </SetRow>}
+          {slugWhy && <SetBlock><p role="alert" className="ask-warn">{slugWhy}</p></SetBlock>}
           <SetRow label="Maximum attachment size (MiB)"
             hint="Defaults to 1024 MiB (1 GB). Changing only this limit applies to new uploads immediately, without restarting the hub.">
             <input aria-label="Maximum attachment size (MiB)" type="number" min="1" step="1" required

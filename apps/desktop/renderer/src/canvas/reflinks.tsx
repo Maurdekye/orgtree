@@ -44,7 +44,8 @@ import { threadRefAnswer } from './threadrefs'
 import type { ThreadRefAnswer } from './threadrefs'
 import { hubThreadsOf, hubThreadsVersion, subscribeHubThreads, threadKey, threadNeedsSeenTick } from './hubthreads'
 import { useRefNames } from './refnames'
-import { feedRefAnswer, hubFeedsVersion, openFeedRef, subscribeHubFeeds } from './feedrefs'
+import { feedRefAnswer, hubFeedsVersion, openResolvedFeed, subscribeHubFeeds } from './feedrefs'
+import type { FeedText } from './feedrefs'
 import type { FeedRefAnswer } from './feedrefs'
 import { FeedHex, feedInitials } from './feedmarks'
 import './feeds.css'
@@ -103,8 +104,9 @@ export interface RefWorld {
   thread?: (ref: TypedRef) => ThreadRefAnswer
   /** a Mail hub feed (`@feed:<hub>/<slug>`, 4.14.0), judged against the org's hubs and feeds (feedrefs.ts
    *  `feedRefAnswer`; `useFeedRefs` builds it). A feed names its hub, not an org, so it is never `foreign`.
-   *  Omitted means this surface cannot say: the chip stays a control labelled `#slug`. */
-  feed?: (ref: TypedRef) => FeedRefAnswer
+   *  Omitted means this surface cannot say: the chip stays a control labelled `#slug`. `text`: who wrote the text and
+   *  what carried it, when it is not the org's own (`worldWrittenBy`). */
+  feed?: (ref: TypedRef, text?: FeedText) => FeedRefAnswer
   /** THE AGENT WHOSE SURFACE THIS IS, when the surface has one.
    *
    *  A reference to the agent whose focused desk you are already reading is
@@ -475,11 +477,33 @@ export function useThreadRefs(org: string, refName?: (ref: TypedRef) => RefNameA
 
 /** A surface's verdict on feed references in `org` (`RefWorld.feed`). It changes identity whenever what the desktop
  *  knows of the org's feeds and hubs changes, or an org mailbox registers or closes, so the chips are decided again. */
-export function useFeedRefs(org: string): (ref: TypedRef) => FeedRefAnswer {
+export function useFeedRefs(org: string): (ref: TypedRef, text?: FeedText) => FeedRefAnswer {
   const feedsNow = useSyncExternalStore(subscribeHubFeeds, hubFeedsVersion)
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  return useMemo(() => (ref: TypedRef) => feedRefAnswer(org, ref), [org, feedsNow])
+  return useMemo(() => (ref: TypedRef, text?: FeedText) => feedRefAnswer(org, ref, text), [org, feedsNow])
 }
+
+const written = new WeakMap<RefWorld, Map<string, RefWorld>>()
+/** `world` as the text of `text.from` is read in it. Somebody outside the org (`@net:`, `@org:`, a feed) may name
+ *  another hub by a short name one of the org's hubs has too, so a feed mention is judged with its writer
+ *  (feedrefs.ts `FeedText`); the org's own agents, projects and user keep `world` itself. Within a text that quotes
+ *  another writer's, the inner writer counts alone. */
+export function worldWrittenBy<W extends RefWorld | null | undefined>(world: W, text: FeedText): W {
+  const feed = world?.feed
+  if (!world || !feed || !/^@(?:net|org|feed):/i.test((text.from ?? '').trim())) return world
+  const key = `${text.from}|${text.via ?? ''}`
+  let by = written.get(world)
+  if (!by) written.set(world, by = new Map())
+  let out = by.get(key)
+  if (!out) by.set(key, out = { ...world, feed: (ref, inner) => feed(ref, inner ?? text) })
+  return out as W
+}
+/** `world` for a mail's text: its sender, and the hub row that brought it (`net_hub`). A row of the org mailbox's
+ *  Sent folder names its peer in `from`, but the org wrote it (`_ours`). */
+export const worldOfMail = <W extends RefWorld | null | undefined>(world: W, m: { from?: string | null; net_hub?: string | null; _ours?: boolean }): W =>
+  m._ours ? world : worldWrittenBy(world, { from: m.from,
+    // a feed delivery is from the feed itself, which names its hub
+    via: m.net_hub ?? (/^@feed:/i.test(m.from ?? '') ? world?.feed?.(parseRef(m.from!) ?? { kind: 'feed', org: '', id: '' }).hub : null) })
 
 /** What clicking a hub thread reference does: this window's org mailbox, at that thread. It only navigates, and
  *  the window checks the thread itself each time it is opened. */
@@ -536,7 +560,7 @@ export function useRefRoutes(org: string, agents: ReadonlyMap<string, unknown> |
     // the canvas registered (agentmentions.tsx `openOrgInboxThread`). A window without one says so per chip
     // (`thread` below answers "not from here"), so the kind is never advertised by a surface that cannot open it.
     handles.add('thread')
-    // A FEED opens in Hubchat, or in the window's org mailbox at its Feeds tab (feedrefs.ts `openFeedRef`); the
+    // A FEED opens in Hubchat, or in the window's org mailbox at its Feeds tab (feedrefs.ts `openResolvedFeed`); the
     // chip itself says when neither can (`feed` below).
     handles.add('feed')
     return {
@@ -573,7 +597,7 @@ export function useRefRoutes(org: string, agents: ReadonlyMap<string, unknown> |
     else if (r.ref.kind === 'mail') onOpenMail?.(r.ref)
     else if (r.ref.kind === 'app' || r.ref.kind === 'panel') openAppRef(org, r.ref)
     else if (r.ref.kind === 'thread') openThreadRef(r.ref)
-    else if (r.ref.kind === 'feed') openFeedRef(org, r.ref)
+    else if (r.ref.kind === 'feed') openResolvedFeed(org, r)
   }, [org, onOpenItem, onFocusAgent, onOpenDoc, onOpenMail, chat])
   // ⚠ CALLERS PASS INLINE ARROWS, so `routes` is a fresh object each render
   // and this memo recomputes with it. Downstream compares by rendered

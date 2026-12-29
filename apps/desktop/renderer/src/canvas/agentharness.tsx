@@ -18,7 +18,7 @@
 import { useEffect, useState } from 'react'
 import { getHireHarness, getNodeHarness } from '../api'
 import type { NodeHarness } from '../types'
-import { HarnessOptions, HarnessesLink } from './harnesses'
+import { HarnessOptions, HarnessesLink, absentWhy } from './harnesses'
 import { SetRow } from './settingskit'
 import { providerOf } from './shared'
 
@@ -77,7 +77,8 @@ export function AgentHarnessRow({ row, value, onChange, draft = false }: {
   // what it runs on after its next turn boundary
   const target = value || row.follow?.id || ''
   const changed = value !== (row.pin ?? '')
-  const missing = !!value && !row.options.find((o) => o.id === value)?.installed
+  const own = row.options.find((o) => o.id === value)
+  const missing = !!value && !own?.installed
   const held = !!row.moves
   const by = `its ${whose}${row.follow?.name ? ` (${row.follow.name})` : ''}`
   const hint = draft
@@ -100,12 +101,12 @@ export function AgentHarnessRow({ row, value, onChange, draft = false }: {
         <option value="">{`Follow ${whose} (${followName})`}</option>
         <HarnessOptions choices={row.options.map((o) => ({ id: o.id, label: o.label, installed: o.installed,
           enabled: o.available, note: o.installed && !o.available ? 'unavailable' : undefined,
-          title: o.installed && !o.available ? o.why : undefined }))} />
+          title: o.installed && !o.available ? o.why : undefined, problem: o.problem, problem_text: o.problem_text }))} />
       </select>
     </SetRow>
     {missing && !held && <div className="ask-warn-inline">
-      {name(value)} is not installed on this computer: this agent refuses to start until it is installed or another
-      harness is chosen.</div>}
+      {absentWhy({ ...own, label: name(value) })}: this agent refuses to start until it is {own?.problem === 'broken'
+        ? 'repaired' : 'installed'} or another harness is chosen.</div>}
     <HarnessesLink />
   </>
 }

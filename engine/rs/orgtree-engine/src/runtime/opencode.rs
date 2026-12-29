@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, ensure, Result};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use super::{acp, acp_scope, opencode_mail};
+use super::{acp, acp_scope, opencode_check, opencode_mail};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -430,22 +430,33 @@ pub fn compatible(initialize: &Value) -> Result<()> {
 
 /// Read the real ACP entrypoint during ordinary CLI discovery. No model or
 /// session is opened, and the user's OpenCode roots and authentication stay out.
+/// `opencode_check` runs it, one at a time, and keeps what it found.
 #[nolog]
-pub async fn discover(profile: PathBuf) -> Option<(PathBuf, String)> {
-    let exe = locate()?;
+pub async fn check(profile: PathBuf, limit: Duration) -> opencode_check::Outcome {
+    use opencode_check::Outcome;
+    let Some(exe) = locate() else { return Outcome::Missing };
+    match negotiate(profile, &exe, limit).await {
+        Ok(version) => Outcome::Ready(exe, version),
+        Err(e) if acp::TimedOut::on(&e, "initialize") => Outcome::Slow(exe),
+        Err(e) => Outcome::Broken(exe, format!("{e:#}")),
+    }
+}
+
+#[nolog]
+async fn negotiate(profile: PathBuf, exe: &Path, limit: Duration) -> Result<String> {
     let policy = acp_scope::Policy { cwd:profile.clone(),read:vec![],write:vec![],
         may_write:false,may_shell:false,may_web:false,bypass:false,mcp_tools:vec![],mcp_prefixes:vec![] };
-    let mut launch = Launch::prepare(Spec { exe:exe.clone(),cwd:profile.clone(),profile,
+    let mut launch = Launch::prepare(Spec { exe:exe.to_path_buf(),cwd:profile.clone(),profile,
         skills_roots:vec![],skill_names:vec![],
         base_url:"http://127.0.0.1:9/v1".into(),key:"unused-discovery".into(),model:"discovery".into(),
-        context:1024,output:1,thinking:Map::new(),identity:String::new(),policy,servers:Map::new(),who:"OpenCode ACP discovery".into(),host:None }).ok()?;
-    let (mut child, _events) = acp::Process::spawn(launch.take_spec().ok()?).await.ok()?;
+        context:1024,output:1,thinking:Map::new(),identity:String::new(),policy,servers:Map::new(),who:"OpenCode ACP discovery".into(),host:None })?;
+    let (mut child, _events) = acp::Process::spawn(launch.take_spec()?).await?;
     let result = child.client.request("initialize",json!({"protocolVersion":1,"clientCapabilities":{},
-        "clientInfo":{"name":"Orgtree discovery","version":env!("CARGO_PKG_VERSION")}}),Duration::from_secs(15)).await;
+        "clientInfo":{"name":"Orgtree discovery","version":env!("CARGO_PKG_VERSION")}}),limit).await;
     child.close().await;
-    let result = result.ok()?;
-    compatible(&result).ok()?;
-    Some((exe,result["agentInfo"]["version"].as_str()?.to_string()))
+    let result = result?;
+    compatible(&result)?;
+    Ok(result["agentInfo"]["version"].as_str().unwrap_or_default().to_string())
 }
 
 /// Recognize a native entrypoint, never execute an npm .cmd file directly.
@@ -490,6 +501,8 @@ fn packaged_cli_for(exe: &Path) -> Option<PathBuf> {
 /// Admission and process startup use the same snapshot. Before the first
 /// discovery completes, a filesystem candidate may launch and negotiate ACP
 /// itself. Once discovery has answered, its failed negotiation is authoritative.
+/// A discovery that ran out of time has no answer: OpenCode is installed, and
+/// its agents wait (`opencode_check::held`).
 #[nolog]
 pub fn located(state: &crate::providers::State) -> Option<PathBuf> {
     located_with(state, locate)
@@ -501,6 +514,9 @@ fn located_with(state: &crate::providers::State, fallback: impl FnOnce() -> Opti
         if let Some(path) = state.opencode.path.as_ref().filter(|p| p.is_file()) {
             return Some(path.clone());
         }
+    }
+    if let Some((path, opencode_check::Fault::Slow)) = &state.opencode_fault {
+        return Some(path.clone()).filter(|p| p.is_file());
     }
     if state.probed { return None; }
     fallback().filter(|p| p.is_file())
