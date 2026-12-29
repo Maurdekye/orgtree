@@ -8,13 +8,18 @@
 //
 // As mentionsearch.ts does: ONE READ PER ORG AT A TIME (a query typed while one is out waits and runs next, only the
 // latest); answers are kept briefly per org and query, and while the exact one is on its way the nearest shorter
-// query's answer stands in, which the list's own match narrows. A failed read keeps nothing.
+// query's answer stands in, which the list's own match narrows. A failed read keeps what was read before it.
+//
+// ONE PAGE IS ONE HUB's: the engine reads the hubs one after another, so the feeds of the second hub are on a later page
+// (its `next`). Every page is read, up to MAX_PAGES, each shown as it comes; a newer query ends the reading.
 import { useEffect, useState } from 'react'
 import { searchOrgFeeds } from '../api'
 import type { FeedSearchItem } from '../api'
 
 /** an answer this young is not asked again */
 const FRESH_MS = 5_000
+/** pages read for one query: at least one per hub, more for a hub with many matches */
+const MAX_PAGES = 12
 /** queries kept per org */
 const PER_ORG = 24
 
@@ -24,19 +29,35 @@ const running = new Map<string, string>()
 const waiting = new Map<string, string>()
 const listeners = new Set<() => void>()
 
-function store(org: string, q: string, items: FeedSearchItem[]): void {
+function store(org: string, q: string, items: FeedSearchItem[], whole: boolean): void {
   let byQ = answers.get(org)
   if (!byQ) answers.set(org, byQ = new Map())
   byQ.delete(q)
-  byQ.set(q, { items, at: Date.now() })
+  // an answer still being read, or cut short, is asked again when it is wanted again
+  byQ.set(q, { items, at: whole ? Date.now() : 0 })
   while (byQ.size > PER_ORG) byQ.delete(byQ.keys().next().value!)
   for (const fn of listeners) fn()
+}
+
+async function readAll(org: string, q: string): Promise<void> {
+  const items: FeedSearchItem[] = []
+  let cursor: string | null = null
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const got: Awaited<ReturnType<typeof searchOrgFeeds>> | null = await searchOrgFeeds(org, q, cursor).catch(() => null)
+    if (!got) return
+    items.push(...(got.items ?? []))
+    cursor = got.next ?? null
+    const whole = !cursor || page === MAX_PAGES - 1
+    // read again: the earlier, fuller answer stays until this one is whole
+    if (whole || items.length >= (answers.get(org)?.get(q)?.items.length ?? 0)) store(org, q, [...items], whole)
+    if (!cursor || waiting.has(org)) return
+  }
 }
 
 function run(org: string, q: string): void {
   if (running.has(org)) { waiting.set(org, q); return }
   running.set(org, q)
-  void searchOrgFeeds(org, q).then(page => store(org, q, page.items ?? []), () => {}).finally(() => {
+  void readAll(org, q).finally(() => {
     running.delete(org)
     const next = waiting.get(org)
     waiting.delete(org)

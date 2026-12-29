@@ -34,7 +34,7 @@ const ON_HUBS = [  // in slug order, as the hub lists them
   { hub: 'h2', hub_id: HUB_B, slug: 'shopping-list', ref: '@feed:5a5b5c5d/shopping-list', name: 'Shopping list', picture: null },
 ]
 
-function engine(t: TestContext) {
+function engine(t: TestContext, byHub = false) {
   resetMentionSearchForTests()
   resetFeedSearchForTests()
   resetHubFeeds()
@@ -48,8 +48,12 @@ function engine(t: TestContext) {
     const url = new URL(String(raw), 'http://local')
     if (url.pathname === '/api/orgs/acme/org_inbox/feeds/search') {
       const q = (url.searchParams.get('q') ?? '').toLowerCase()
-      asked.push(q)
-      return json({ items: ON_HUBS.filter(f => f.slug.startsWith(q) || (f.name ?? '').toLowerCase().startsWith(q)), next: null })
+      const found = ON_HUBS.filter(f => f.slug.startsWith(q) || (f.name ?? '').toLowerCase().startsWith(q))
+      if (!byHub) { asked.push(q); return json({ items: found, next: null }) }
+      // as the real engine pages: one hub's feeds, then a cursor for the next hub's
+      const cursor = url.searchParams.get('cursor')
+      asked.push(q + (cursor ? ` ${cursor}` : ''))
+      return json(cursor ? { items: found.filter(f => f.hub === 'h2'), next: null } : { items: found.filter(f => f.hub === 'h1'), next: 'm1.1.' })
     }
     if (url.pathname.endsWith('/net/recent')) return json({ recent: {}, orgs: {} })
     if (url.pathname.endsWith('/mention-candidates')) return json({ items: [], next_cursor: null })
@@ -164,4 +168,12 @@ test('§5 plain @ lists the org\'s own feeds among everything else', async (t: T
   const names = ranked()
   assert.ok(names.includes('Shop app') && names.includes('#release-notes') && names.includes('@scout'), JSON.stringify(names))
   assert.ok(!names.includes('Build bot'), 'only the org\'s own feeds in the plain list; @feed: or # finds the rest')
+})
+
+test("§6 the engine answers one hub per page: the list has every hub's feeds", async (t: TestContext) => {
+  const { asked } = engine(t, true)
+  const box = await mount(t)
+  await typeInto(box, '#shop')
+  assert.deepEqual(ranked(), ['Shop app', 'Shopping list'], 'the second is on the second hub')
+  assert.deepEqual(asked, ['shop', 'shop m1.1.'], 'each page asked once, with the cursor as given')
 })
