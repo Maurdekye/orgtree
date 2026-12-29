@@ -169,3 +169,42 @@ test('requiring access tokens, on or off, keeps unsaved edits', async () => {
   assert.equal(box('Require access tokens (secure hub)').checked, false)
   assert.equal(name().value, 'half typed')
 })
+
+test('the Short name row, below Hub name: shows the name in use, takes a new one, says why one is not allowed', async () => {
+  const status = { ...HUB.status, hub_slug: 'star-hub' }
+  const { hub, view, save, text } = await page({ slug: '', status })
+  const field = () => view.el.querySelector<HTMLInputElement>('input[aria-label="Mail hub short name"]')!
+  const type = (v: string) => inAct(() => {
+    Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!.set!.call(field(), v)
+    field().dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  const labels = [...view.el.querySelectorAll('input')].map(i => i.getAttribute('aria-label'))
+  assert.equal(labels.indexOf('Mail hub short name'), labels.indexOf('Mail hub name') + 1, 'right below Hub name')
+  assert.equal(field().value, '')
+  assert.equal(field().placeholder, 'star-hub', 'the name the hub uses now')
+  assert.match(text(), /@feed:star-hub\/shop-app/)
+  await type('Star Hub')
+  assert.match(text(), /Use 1 to 32 lowercase letters and digits, with single hyphens between words\./)
+  await save()
+  assert.deepEqual(hub.puts, [], 'nothing is saved while it is not allowed')
+  await type('deadbeef')
+  assert.match(text(), /can't be 8 or more characters that are all digits or a to f/)
+  await type(' moon-hub ')
+  assert.ok(!view.el.querySelector('[role="alert"]'))
+  await save()
+  await flush()
+  assert.equal(hub.puts.length, 1)
+  assert.equal(hub.puts[0].slug, 'moon-hub')
+})
+
+test('a hub that announces no short name says so, and the form sends no short name to an engine without them', async () => {
+  const { hub, view, save, text } = await page()
+  assert.equal(view.el.querySelector('input[aria-label="Mail hub short name"]'), null, 'an older engine: no row')
+  await save()
+  await flush()
+  assert.ok(!('slug' in hub.puts[0]))
+  await mounted!.unmount()
+  await page({ slug: '', status: { ...HUB.status, hub_slug: null } })
+  assert.match(document.body.textContent ?? '', /announces no short name yet/)
+  void text
+})

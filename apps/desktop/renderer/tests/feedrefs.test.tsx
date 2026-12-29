@@ -18,13 +18,15 @@ import test from 'node:test'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { findRefs, parseRef, scanRefs } from '../../../../packages/contracts/reference-tokens'
-import { RefChip, refToken, resolveRef } from '../src/canvas/reflinks'
+import { RefChip, refToken, resolveRef, worldWrittenBy } from '../src/canvas/reflinks'
 import { linkifyRefs, RefMdBody } from '../src/canvas/refmd'
+import { MailMessageBody } from '../src/canvas/mail'
+import { MailMessage } from '../src/events/segments'
 import { md } from '../src/canvas/shared'
 import type { RefWorld } from '../src/canvas/reflinks'
 import {
   feedHubPart, feedMention, feedMenuEntries, feedRefAnswer, hubchatFeedLink, matchFeedHashQuery, openFeedRef, resetHubFeeds, resolveFeedHub,
-  resolveFeedMention, setHubFeeds,
+  openResolvedFeed, resolveFeedMention, setHubFeeds, validHubSlug,
 } from '../src/canvas/feedrefs'
 import { feedInitials } from '../src/canvas/feedmarks'
 import { ORG_INBOX_CLOSED_TOOLTIP, registerOrgInboxOpener, setHubchatInstalled } from '../src/canvas/agentmentions'
@@ -35,10 +37,12 @@ import type { MenuItem } from '../src/canvas/contextmenu'
 declare const __SRC_DIR__: string
 const FIXTURE = JSON.parse(readFileSync(path.join(__SRC_DIR__, '..', 'tests', 'feed-mention-fixture.json'), 'utf8')) as {
   _hubs: Record<string, string>
+  _names: Record<string, { slug: string; former: string[] }>
+  hub_slug: Record<string, boolean>
   parse: Record<string, Record<string, string> | null>
   prose: Record<string, [string, string][]>
   write: { hubs: string[]; hub: string; slug: string; mention: string }[]
-  resolve: { hubs: string[]; mention: string; via?: string; feeds?: Record<string, string[]>; result: { hub?: string; error?: string } }[]
+  resolve: { hubs: string[]; mention: string; via?: string; writer?: string[]; feeds?: Record<string, string[]>; result: { hub?: string; error?: string } }[]
   hash_trigger: { text: string; caret?: number; open: boolean; query?: string }[]
 }
 const HUB_A = '96f6f426-0b1c-4d2e-8f30-123456789abc'
@@ -59,8 +63,8 @@ test('§1 the grammar: hub part 8 to 32 lowercase hex, a thread-style slug, the 
   // a reader is lenient about the length (the writer emits 8, 12, ... 32)
   assert.equal(parseRef('@feed:96f6f4260/x1')?.hub, '96f6f4260')
   for (const bad of [
-    '@feed:', '@feed:/shop-app', '@feed:96f6f42/shop-app', '@feed:96f6f4260b1c4d2e8f30123456789abcd/x',
-    '@feed:96F6F426/shop-app', '@feed:96f6f426-0b1c-4d2e-8f30-123456789abc/shop-app', '@feed:96f6f42g/shop-app',
+    '@feed:', '@feed:/shop-app', '@feed:star-hub.c4d1e2/shop-app', '@feed:96f6f4260b1c4d2e8f30123456789abcd/x',
+    '@feed:96F6F426/shop-app', '@feed:96f6f426-0b1c-4d2e-8f30-123456789abc/shop-app', '@feed:star-hub_c4d1e/shop-app',
     '@feed:96f6f426/', '@feed:96f6f426/shop-app/x', '@feed:96f6f426/Shop', '@feed:96f6f426/shop--app',
     '@feed:96f6f426/-shop', '@feed:96f6f426/shop-', '@feed:96f6f426/shop_app', '@feed:96f6f426/shop.app',
     '@feed:96f6f426/' + 'a'.repeat(65), '@feed:Shop', '@feed:shop@x', '@feeds:96f6f426/shop-app',
@@ -83,14 +87,16 @@ test('§1 the grammar in prose: boundaries on both sides, glued tokens survive, 
 })
 
 test('§2 the writer: 8 hex characters, 4 more at a time while another of the org\'s hubs shares them', () => {
-  assert.equal(feedHubPart(HUB_A, [HUB_A, HUB_B]), '96f6f426')
-  assert.equal(feedHubPart(HUB_A.toUpperCase(), []), '96f6f426')
-  assert.equal(feedHubPart(HUB_A, ['96f6f426-ffff-4000-8000-000000000000']), '96f6f4260b1c')
-  assert.equal(feedHubPart(HUB_A, ['96f6f426-0b1c-ffff-8000-000000000000']), '96f6f4260b1c4d2e')
-  assert.equal(feedHubPart(HUB_A, ['96f6f426-0b1c-4d2e-8f30-12345678ffff']), '96f6f4260b1c4d2e8f30123456789abc')
-  assert.equal(feedHubPart('not-a-hub-id', []), null, 'an id that is not 32 hex digits names no hub')
-  assert.equal(feedMention(HUB_A, 'shop-app', [HUB_B]), '@feed:96f6f426/shop-app')
-  assert.equal(feedMention('', 'shop-app', []), null)
+  const part = (id: string, others: string[]) => feedHubPart({ hub_id: id }, others.map(hub_id => ({ hub_id })))
+  assert.equal(part(HUB_A, [HUB_A, HUB_B]), '96f6f426')
+  assert.equal(part(HUB_A.toUpperCase(), []), '96f6f426')
+  assert.equal(part(HUB_A, ['96f6f426-ffff-4000-8000-000000000000']), '96f6f4260b1c')
+  assert.equal(part(HUB_A, ['96f6f426-0b1c-ffff-8000-000000000000']), '96f6f4260b1c4d2e')
+  assert.equal(part(HUB_A, ['96f6f426-0b1c-4d2e-8f30-12345678ffff']), '96f6f4260b1c4d2e8f30123456789abc')
+  assert.equal(part('not-a-hub-id', []), null, 'an id that is not 32 hex digits names no hub')
+  assert.equal(feedMention({ hub_id: HUB_A }, 'shop-app', [{ hub_id: HUB_B }]), '@feed:96f6f426/shop-app')
+  assert.equal(feedMention({ hub_id: '' }, 'shop-app', []), null)
+  assert.equal(feedMention({ hub_id: HUB_A, hub_slug: 'Not A Name' }, 'shop-app', []), '@feed:96f6f426/shop-app', 'a name that is no short name is never written')
 })
 
 test('§3 the reader: a prefix of one hub\'s hyphen-free id; none or several is unavailable', () => {
@@ -256,6 +262,8 @@ test('§7 the click: Hubchat gets the full hub id; without Hubchat the org mailb
 test('§8 the shared fixture: grammar, writer, reader and the # trigger agree with every other app', () => {
   // a row names a hub by its fixture letter, or gives the hub id itself (the capitals row)
   const H = (k: string): string => (FIXTURE._hubs as Record<string, string>)[k] ?? k
+  const named = (k: string) => ({ hub_id: H(k), hub_slug: FIXTURE._names[k]?.slug, hub_former_slugs: FIXTURE._names[k]?.former })
+  for (const [slug, ok] of Object.entries(FIXTURE.hub_slug)) assert.equal(validHubSlug(slug), ok, `hub_slug ${JSON.stringify(slug)}`)
   let parsed = 0
   for (const [token, want] of Object.entries(FIXTURE.parse)) {
     const got = parseRef(token)
@@ -269,13 +277,13 @@ test('§8 the shared fixture: grammar, writer, reader and the # trigger agree wi
   assert.ok(parsed >= 10 && Object.values(FIXTURE.parse).filter(v => v === null).length >= 10, 'both halves are really there')
   for (const [text, want] of Object.entries(FIXTURE.prose)) assert.deepEqual(findRefs(text), want, `prose ${JSON.stringify(text)}`)
   for (const w of FIXTURE.write) {
-    assert.equal(feedMention(H(w.hub), w.slug, w.hubs.map(H)), w.mention, `write ${JSON.stringify(w)}`)
+    assert.equal(feedMention(named(w.hub), w.slug, w.hubs.map(named)), w.mention, `write ${JSON.stringify(w)}`)
   }
   for (const r of FIXTURE.resolve) {
     // the reader's hubs as rows named by their fixture letter
-    const hubs = r.hubs.map(k => ({ id: k, hub_id: H(k) }))
+    const hubs = r.hubs.map(k => ({ id: k, ...named(k) }))
     const feeds = r.feeds && new Map(Object.entries(r.feeds).map(([k, slugs]) => [k, slugs]))
-    const got = resolveFeedMention(parseRef(r.mention)!, hubs, { via: r.via, feeds })
+    const got = resolveFeedMention(parseRef(r.mention)!, hubs, { via: r.via, feeds, writer: r.writer })
     const norm = (v: unknown) => (v && typeof v === 'object' && 'hub' in v) ? { hub: (v as { hub: { id: string } }).hub.id } : v
     assert.deepEqual(norm(got), r.result, `resolve ${JSON.stringify(r)}`)
   }
@@ -436,4 +444,156 @@ test('§12b a drawn feed chip takes the new name when the pushed record renames 
   await inAct(async () => { setHubFeeds('acme', { feeds: [feedRow({ name: 'Orgtree lab' })], hubs }) })
   await settle()
   assert.equal(view.el.querySelector('.ref-chip.ref-feed .feed-chip-name')?.textContent, 'Orgtree lab', 'the chip shows the current name')
+})
+
+// Hub short names (K18 as replaced 2026-12-29): the hub's announced short name stands in a mention, and a short name in
+// somebody else's text opens a feed only when its writer is on that hub too.
+const STAR = { id: 'h1', hub_id: HUB_A, name: 'Star hub', address: 'http://star.example:7370', features: ['feeds'], hub_slug: 'star-hub', hub_former_slugs: ['old-star'] }
+const STAR2 = { id: 'h2', hub_id: HUB_B, name: 'Star hub', address: 'http://other.example:7370', features: ['feeds'], hub_slug: 'star-hub' }
+const at = (...slugs: string[]) => ({ roster: slugs.map(slug => ({ slug })) })
+
+test('§13 a mention shows the hub\'s short name; the hover adds it with the address; earlier forms still open', (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  // the engine's `ref` for the org's own feed, and none: the window writes the same form
+  setHubFeeds('acme', { feeds: [feedRow({ ref: '@feed:star-hub/shop-app' })], hubs: [STAR] })
+  for (const token of ['@feed:star-hub/shop-app', '@feed:old-star/shop-app', '@feed:96f6f426/shop-app', '@feed:any-name_96f6f4/shop-app']) {
+    const a = feedRefAnswer('acme', parseRef(token)!)
+    assert.equal(a.outcome, 'ready', token)
+    assert.equal(a.full, '@feed:star-hub/shop-app', token)
+    assert.equal(a.title, '#shop-app · Star hub · Open feed\nstar-hub · http://star.example:7370', token)
+  }
+  assert.match(feedRefAnswer('acme', parseRef('@feed:moon-hub/shop-app')!).title ?? '', /not on a hub this org is connected to/)
+  setHubFeeds('acme', { feeds: [feedRow({ ref: '@feed:star-hub_96f6f4/shop-app' })], hubs: [STAR, STAR2] })
+  const two = feedRefAnswer('acme', parseRef('@feed:star-hub/shop-app')!)
+  assert.equal(two.outcome, 'absent')
+  assert.match(two.title ?? '', /matches more than one of this org's hubs/)
+  assert.equal(feedRefAnswer('acme', parseRef('@feed:96f6f426/shop-app')!).full, '@feed:star-hub_96f6f4/shop-app')
+  // a hub turned off here keeps its name: the mention still means it, and says that it is off (K18)
+  setHubFeeds('acme', { feeds: [feedRow({ ref: '@feed:star-hub/shop-app' })], hubs: [{ ...STAR, enabled: false }] })
+  assert.match(feedRefAnswer('acme', parseRef('@feed:star-hub/shop-app')!).title ?? '', /Star hub \(turned off\)/)
+  setHubFeeds('acme', { feeds: [], hubs: [{ ...STAR, enabled: false }, STAR2] })
+  assert.match(feedRefAnswer('acme', parseRef('@feed:star-hub/shop-app')!).title ?? '', /matches more than one/)
+})
+
+test('§14 somebody else\'s short mention opens only a hub its writer is on, and opens exactly that one', async (t: TestContext) => {
+  resetHubFeeds()
+  const tabs: string[] = []
+  const off = registerOrgInboxOpener({ closed: false, open: () => {}, openFeed: (hub: string, slug: string) => { tabs.push(`${hub}/${slug}`) } })
+  t.after(() => { off(); resetHubFeeds() })
+  const feeds = [feedRow({ ref: '@feed:star-hub_96f6f4/shop-app' }), feedRow({ hub: 'h2', name: 'Other shop', ref: '@feed:star-hub_5a5b5c/shop-app' })]
+  setHubFeeds('acme', { feeds, hubs: [{ ...STAR, ...at('ana.111111') }, { ...STAR2, ...at('bob.222222') }] })
+  const world: RefWorld = { org: 'acme', feed: (r, text) => feedRefAnswer('acme', r, text) }
+  const ref = parseRef('@feed:star-hub/shop-app')!
+  const by = (from: string, via?: string) => resolveRef(ref, worldWrittenBy(world, { from, via })!)
+  assert.equal(resolveRef(ref, world).outcome, 'absent', 'the org\'s own text: two hubs, nothing is guessed')
+  const bob = by('@net:bob.222222')
+  assert.equal(bob.label, 'Other shop')
+  assert.equal(openResolvedFeed('acme', bob), true)
+  assert.deepEqual(tabs, ['h2/shop-app'], 'the click opens the hub the chip shows, not the text read again')
+  const eve = by('@net:eve.333333')
+  assert.equal(eve.outcome, 'absent')
+  assert.equal(eve.why, "#shop-app: this org is on a hub with this name, but the writer isn't, so this may be a different one")
+  assert.equal(openResolvedFeed('acme', eve), false)
+  assert.equal(by('@net:eve.333333', 'h1').label, 'Shop app', 'the hub that carried the text counts')
+  assert.equal(resolveRef(parseRef('@feed:96f6f426/shop-app')!, worldWrittenBy(world, { from: '@net:eve.333333' })!).label, 'Shop app', 'with id digits the writer doesn\'t matter')
+  // an agent, the user or a project writes the org's own text
+  for (const own of ['@user', 'scout', '@system']) assert.equal(worldWrittenBy(world, { from: own }), world)
+  // the writer joins the hub: the drawn chip is decided again
+  const view = await mountView(<RefMdBody html={md('see @feed:star-hub/shop-app now')} world={worldWrittenBy(world, { from: '@net:eve.333333' })} onOpen={() => {}} />, (el) => el)
+  t.after(() => view.unmount())
+  await settle()
+  assert.ok(view.el.querySelector('.ref-chip.ref-feed.ref-absent'))
+  await inAct(async () => { setHubFeeds('acme', { feeds, hubs: [{ ...STAR, ...at('ana.111111', 'eve.333333') }, { ...STAR2, ...at('bob.222222') }] }) })
+  await settle()
+  assert.equal(view.el.querySelector('.ref-chip.ref-feed.ref-ready .feed-chip-name')?.textContent, 'Shop app')
+})
+
+test('§14 an organization on this PC is on the hubs whose people include it', (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  setHubFeeds('acme', { feeds: [feedRow({ ref: '@feed:star-hub/shop-app' })], hubs: [{ ...STAR, roster: [{ slug: 'beta.444444', local_org: 'beta' }] }] })
+  const world: RefWorld = { org: 'acme', feed: (r, text) => feedRefAnswer('acme', r, text) }
+  const from = (org: string) => resolveRef(parseRef('@feed:star-hub/shop-app')!, worldWrittenBy(world, { from: `@org:${org}` })!).outcome
+  assert.equal(from('beta'), 'ready')
+  assert.equal(from('gamma'), 'absent')
+})
+
+test('§14 the lookup gets the full form of the hub that was found, never the text as written', async (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  const asked = feedRoutes(t, { lookup: { '@feed:star-hub_5a5b5c/other': { outcome: 'ready', hub: 'h2', hub_id: HUB_B, slug: 'other', name: 'Other board', picture: null } } })
+  setHubFeeds('acme', { feeds: [], hubs: [{ ...STAR, ...at() }, { ...STAR2, ...at('bob.222222') }] })
+  const read = () => feedRefAnswer('acme', parseRef('@feed:star-hub/other')!, { from: '@net:bob.222222' })
+  assert.equal(read().outcome, 'pending')
+  await settle()
+  assert.deepEqual(asked.filter(u => u.pathname.endsWith('/feeds/lookup')).flatMap(u => u.searchParams.getAll('ref')), ['@feed:star-hub_5a5b5c/other'])
+  assert.equal(read().label, 'Other board')
+})
+
+test("§15 a mail body is read as its writer\'s text: outside mail is checked, the org\'s own sent mail is not", async (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  setHubFeeds('acme', { feeds: [feedRow({ ref: '@feed:star-hub/shop-app' })], hubs: [{ ...STAR, ...at('ana.111111') }] })
+  const world: RefWorld = { org: 'acme', feed: (r, text) => feedRefAnswer('acme', r, text) }
+  const row = (over: Record<string, unknown>) => ({ id: 'm1', at: '2026-12-29T12:00:00Z', kind: 'message', body: 'see @feed:star-hub/shop-app', from: '@net:eve.333333', ...over })
+  const outcome = async (over: Record<string, unknown>) => {
+    const view = await mountView(<MailMessageBody m={row(over) as never} org="acme" refs={{ world, onOpen: () => {} }} sender={(id) => id} />, (el) => el)
+    await settle()
+    const out = view.el.querySelector('.ref-chip.ref-feed')?.className.match(/ref-(ready|absent)/)?.[1]
+    await view.unmount()
+    return out
+  }
+  assert.equal(await outcome({}), 'absent')
+  assert.equal(await outcome({ from: '@net:ana.111111' }), 'ready')
+  assert.equal(await outcome({ net_hub: 'h1' }), 'ready', 'the hub that carried it')
+  assert.equal(await outcome({ from: 'scout' }), 'ready')
+  assert.equal(await outcome({ kind: 'reply', _ours: true }), 'ready', 'a sent row names the peer, but the org wrote it')
+})
+
+test("§15 a forwarded message is its first writer's text, whoever forwarded it and whatever hub carried it", async (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  setHubFeeds('acme', { feeds: [feedRow({ ref: '@feed:star-hub/shop-app' })], hubs: [{ ...STAR, ...at('ana.111111') }] })
+  const world: RefWorld = { org: 'acme', feed: (r, text) => feedRefAnswer('acme', r, text) }
+  const outcome = async (by: string, writer: string) => {
+    const forward = { note: '', items: [{ id: 'm0', from: writer, text: 'see @feed:star-hub/shop-app', at: '2026-12-29T11:00:00Z' }] }
+    const view = await mountView(<MailMessageBody m={{ id: 'm1', at: '2026-12-29T12:00:00Z', kind: 'message', body: 'x', from: by, net_hub: by.startsWith('@') ? 'h1' : undefined, forward } as never} org="acme" refs={{ world, onOpen: () => {} }} sender={(id) => id} />, (el) => el)
+    await settle()
+    const out = view.el.querySelector('.mail-forward-text .ref-chip.ref-feed')?.className.match(/ref-(ready|absent)/)?.[1]
+    await view.unmount()
+    return out
+  }
+  assert.equal(await outcome('@net:ana.111111', '@net:eve.333333'), 'absent')
+  assert.equal(await outcome('@net:eve.333333', '@net:ana.111111'), 'ready')
+  assert.equal(await outcome('@net:ana.111111', 'someone'), 'absent', 'a writer without an address is not known')
+  assert.equal(await outcome('user', '@net:eve.333333'), 'absent')
+  assert.equal(await outcome('user', 'scout'), 'ready', "the org's own message")
+})
+
+test("§15 a delivered post is read as its author\'s text, carried by that feed\'s hub; the org\'s own post as its own", async (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  const feeds = [feedRow({ ref: '@feed:star-hub_96f6f4/shop-app' }), feedRow({ hub: 'h2', name: 'Other shop', ref: '@feed:star-hub_5a5b5c/shop-app' }),
+    feedRow({ hub: 'h2', slug: 'news', name: 'News', ref: '@feed:star-hub_5a5b5c/news' })]
+  setHubFeeds('acme', { feeds, hubs: [{ ...STAR, ...at() }, { ...STAR2, ...at() }] })
+  const world: RefWorld = { org: 'acme', feed: (r, text) => feedRefAnswer('acme', r, text) }
+  const feed = '@feed:star-hub_5a5b5c/news'
+  const body = `Feed #news "News" (${feed}) · 2 new posts
+
+— id p1 · eve.333333 · 2026-12-29T12:00:00Z
+see @feed:star-hub/shop-app
+
+— id p2 · acme.123abc · by scout (your org) · 2026-12-29T12:01:00Z
+and @feed:star-hub/shop-app
+
+Older posts: orgtree_feed action=read feed=${feed} cursor=c1`
+  const view = await mountView(<MailMessage row={{ id: 'm1', from: feed, kind: 'feed', body, at: '2026-12-29T12:02:00Z' }} profile="operator" slug="acme" nid="scout" world={world} onOpen={() => {}} />, (el) => el)
+  t.after(() => view.unmount())
+  await settle()
+  const posts = [...view.el.querySelectorAll('.feed-digest-post')]
+  assert.equal(posts.length, 2)
+  assert.equal(posts[0]!.querySelector('.ref-feed.ref-ready .feed-chip-name')?.textContent, 'Other shop', 'the hub that carried the post')
+  assert.ok(posts[1]!.querySelector('.ref-feed.ref-absent'), 'the org\'s own text: two hubs have the name')
+  assert.equal(view.el.querySelector('.feed-digest-head .feed-chip-name')?.textContent, 'News')
 })

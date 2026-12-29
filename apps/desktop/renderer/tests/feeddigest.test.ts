@@ -41,7 +41,7 @@ test('the read form: files, reactions, the org\'s post, a reply reason, an unkno
   const obj = { feed: F, posts: [
     { id: 'p1', seq: 1, from: 'acme.1', at: '2026-12-19T10:00:00Z', by: 'scout', body: 'ours', files: [{ id: 'a1', name: 'a.png', mime: 'image/png', bytes: 10 }],
       reactions: [{ emoji: '👍', count: 2, actors: ['x', 'y'] }], read: false },
-    { id: 'p2', seq: 2, from: 'team.2', at: '2026-12-19T10:01:00Z', reply_to: 'p1', body: 'hi', read: false, reference: "reply to p1 (your org's post); mentions your org" },
+    { id: 'p2', seq: 2, from: 'team.2', at: '2026-12-19T10:01:00Z', reply_to: 'p1', body: 'hi', mention_note: 'Orgtree: @feed:star-hub/shop-app may be on a different hub.', read: false, reference: "reply to p1 (your org's post); mentions your org" },
   ], more_unread: null, before_cursor: 'c1' }
   const text = `${head('references only: 2 new posts up to the newest that references your org, as orgtree_feed action=read answers them:')}\n${JSON.stringify(obj, null, 2)}\n`
     + `An unread count of null is not known until you read that feed: orgtree_feed action=read feed=${F} unread_only=true`
