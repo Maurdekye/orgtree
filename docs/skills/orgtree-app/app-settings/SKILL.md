@@ -39,6 +39,7 @@ app-wide user preference for ordinary new agents and projects.
 - [orgtree-app-display-desk-and-chart](app-display-desk-and-chart/SKILL.md): Display > Desk: chart layout, desk text size, piles, retired agents, card shortcuts, pinned-panel behavior.
 - [orgtree-app-display-input-and-startup](app-display-input-and-startup/SKILL.md): Display > quick chat position, Enter key, and Startup behavior.
 - [orgtree-app-default-org-settings](app-default-org-settings/SKILL.md): Default org settings: values new organizations start with (also the standalone form).
+- [orgtree-app-backups](app-backups/SKILL.md): Backups: where they go, what is in them, restoring everything, the database or single files, and going back after an update.
 - [orgtree-app-remote-access](app-remote-access/SKILL.md): Remote access: letting other computers that run Orgtree open an organization of this desktop; the switch in Org settings > Connections, Add a computer, and App settings > Remote access.
 - [orgtree-app-other-programs](app-other-programs/SKILL.md): Other programs: letting Claude Code or another program on this computer control Orgtree over MCP; the key, the port and the limits.
 - [orgtree-app-developer](app-developer/SKILL.md): Developer: the engine debug view and verbose engine logging, and the logs folder.

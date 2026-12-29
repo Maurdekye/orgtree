@@ -180,6 +180,20 @@ The **Logo** picker accepts a static PNG/JPEG/WebP up to 5 MiB and 16 million pi
 
 **Hire defaults** sets future agents' folders, visibility, permission mode, native/Orgtree/MCP tools, account and supported fast-mode defaults. It is not a bulk rewrite of existing saved agent settings. Removing/downgrading org folder holdings does restrict existing effective grants; adding the holding back does not automatically restore revoked grants. Those changes commit when the folder/mode click completes; read returned warnings. Unrelated setting changes do not resend folder grants.
 
+### Backups
+
+**App settings > Backups** saves Orgtree's whole data folder every night to a folder you choose, while you and your agents keep working. Choose another disk than the one with your data. After the first backup, only what changed is stored again.
+
+1. Click **Use …** for the suggested disk, or **Choose a folder…**.
+2. Save the **recovery key** somewhere else than on this computer. Backups are encrypted, and nobody can open them on another computer without it.
+3. Click **Back up now…** for the first one. It can take hours; you can keep working.
+
+**Open…** on a saved backup lets you check it, copy single files out, or bring everything or only the database back. A restore never writes over the data in use, and all organizations start stopped afterwards. An organization's files can be left out; its chats, tickets and settings are always saved.
+
+Not in a backup: project folders outside Orgtree's data folder, and the sign-ins and conversations that a CLI keeps in your own user folder.
+
+Before an update that changes the database, Orgtree also copies the database, so that **Go back…** can undo the update.
+
 ### Less common policies
 
 - **Credit cost bubbling** is app-wide and controls your own hires separately from allocations/model upgrades. On raises intervening grants as needed within the top-level cap; Off requires the paying parent to have free capacity already. Agents remain bounded by their own allocation under their separate funding rules.

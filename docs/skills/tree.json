@@ -2301,7 +2301,7 @@
    "status": "fixed",
    "registered": false,
    "see_also": [
-    "halts-and-restarts"
+    "app-backups"
    ]
   },
   {
@@ -4518,6 +4518,7 @@
     "app-display-desk-and-chart",
     "app-display-input-and-startup",
     "app-default-org-settings",
+    "app-backups",
     "app-remote-access",
     "app-other-programs",
     "app-developer",
@@ -5761,6 +5762,98 @@
      "file": "apps/desktop/renderer/src/shell/defaults.tsx",
      "needles": [
       "reaction_wake"
+     ]
+    }
+   ]
+  },
+  {
+   "path": "orgtree-app/app-settings/app-backups",
+   "name": "orgtree-app-backups",
+   "level": 3,
+   "kind": "setting",
+   "registered": false,
+   "covers": [
+    "api:desktop/backups"
+   ],
+   "purpose": "Backups: where they go, what is in them, restoring everything, the database or single files, and going back after an update.",
+   "must_cover": [
+    "choosing a place and the recovery key",
+    "what is not in a backup",
+    "every organization starts stopped after a restore",
+    "going back after an update"
+   ],
+   "sources": [
+    "apps/desktop/renderer/src/canvas/backups.tsx",
+    "apps/desktop/renderer/src/backups.ts",
+    "docs/rust-engine/backups.md"
+   ],
+   "see_also": [
+    "app-runtime-desktop",
+    "tool-backup",
+    "standalone-engine"
+   ],
+   "writer": "data-move-opus",
+   "status": "fixed",
+   "ui_labels": [
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Place"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Last backup"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Not in a backup"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Check"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Single files and folders"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Everything"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "The database alone"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Delete"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Back up every night"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Organizations"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Keep"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Recovery key"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Copy the database before an update changes it"
+    }
+   ],
+   "key_sources": [
+    {
+     "key": "api:desktop/backups",
+     "file": "apps/desktop/renderer/src/backups.ts",
+     "needles": [
+      "/api/desktop/backups"
      ]
     }
    ]
