@@ -127,7 +127,7 @@ impl Client {
             Err(_) => {
                 // Expired requests cannot consume unbounded pending slots.
                 let _ = self.tx.try_send(Control::Forget(id));
-                Err(anyhow!("ACP {method} did not answer within {} seconds", wait.as_secs()))
+                Err(TimedOut { method: method.into(), seconds: wait.as_secs() }.into())
             }
         }
     }
@@ -419,6 +419,23 @@ fn bounded_detail(text: &str, max_bytes: usize) -> String {
     out.push('…');
     out
 }
+
+/// A request got no answer in time, as a type of its own: that says nothing about whether the program works.
+#[derive(Debug)]
+pub struct TimedOut { method: String, seconds: u64 }
+
+#[nolog]
+impl TimedOut {
+    /// Whether `e` is the timeout of `method`.
+    pub fn on(e: &anyhow::Error, method: &str) -> bool { e.downcast_ref::<Self>().is_some_and(|t| t.method == method) }
+}
+#[nolog]
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ACP {} did not answer within {} seconds", self.method, self.seconds)
+    }
+}
+impl std::error::Error for TimedOut {}
 
 /// The provider refused a request and named its thinking level: the numeric text as for any other error, and a type of
 /// its own so that a caller can say so in Orgtree's words. The provider's text stays out, it can contain keys.

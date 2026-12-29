@@ -24,6 +24,7 @@ use crate::runtime::agy::{self as agyrt, AgyProc, AgySpec};
 use crate::runtime::agy_acp::{self as agy_acprt, AgyAcpProc};
 use crate::runtime::muse::{self as musert, MuseProc, MuseSpec};
 use crate::runtime::opencode::{self as opencodert, OpenCodeProc};
+use crate::runtime::opencode_check;
 use crate::runtime::acp_scope;
 use crate::runtime::convo::{self, ConvoWriter};
 use crate::runtime::prompt::{self, Mail};
@@ -1308,6 +1309,9 @@ const ORG_NOTES_PART: &str = "org_notes";
 const STARTUP_RECHECK: Duration = Duration::from_secs(20);
 /// A refused admission retries after a quarter second, doubling to a minute
 /// while refusals repeat: never at once, so none can spin (decision 62).
+/// OpenCode starts in a row without an answer in time that keep an agent's mail
+/// waiting; the next one is reported as a failed start.
+const SLOW_STARTS: u32 = 3;
 const ADMIT_RETRY_FIRST: Duration = Duration::from_millis(250);
 const ADMIT_RETRY_MAX: Duration = Duration::from_secs(60);
 
@@ -1623,6 +1627,10 @@ struct Actor {
     /// The last start was held until the user signs in to Windows: what to
     /// tell them. No error; the mail waits and the sign-in wakes the agent.
     sign_in_wait: Option<String>,
+    /// why the mail waits for OpenCode (`opencode_check::Waiting`)
+    harness_wait: Option<String>,
+    /// this agent's OpenCode starts in a row that got no answer in time
+    slow_starts: u32,
     idle_since: Instant,
     keep_until: Option<Instant>,
     /// this actor's incarnation, the first half of `draft_epoch`
@@ -1834,6 +1842,8 @@ impl Actor {
             init: Value::Null,
             last_error: None,
             sign_in_wait: None,
+            harness_wait: None,
+            slow_starts: 0,
             idle_since: Instant::now(),
             keep_until: None,
             text_frames: 0,
@@ -3657,7 +3667,7 @@ impl Actor {
         for h in [ctx.harness_want.as_deref(), ctx.harness.as_deref()].into_iter().flatten() {
             if !crate::harnesses::installed(&self.engine, h) {
                 return Err(anyhow!("{} (this agent's OpenRouter harness: its own is chosen in its Model tab, its key's in App settings › Providers › OpenRouter)",
-                    crate::harnesses::not_installed(h)));
+                    crate::harnesses::unavailable(&self.engine, h)));
             }
         }
         let codex = ctx.harness.as_deref() == Some("codex-cli");
@@ -3673,7 +3683,7 @@ impl Actor {
         if let Some(w) = ctx.harness_want.as_deref()
             .filter(|w| ctx.harness.as_deref() != Some(*w) && !crate::harnesses::installed(&self.engine, w)) {
             let whose = if ctx.harness_pinned { "this agent's own harness; choose another in its Model tab" } else { "its language model server's harness" };
-            return Err(anyhow!("{} ({whose})", crate::harnesses::not_installed(w)));
+            return Err(anyhow!("{} ({whose})", crate::harnesses::unavailable(&self.engine, w)));
         }
         // the seat's harness: its own, else its server's (user 2026-10-29)
         let harness = ctx.harness.as_deref().unwrap_or("claude-code");
@@ -5000,9 +5010,14 @@ impl Actor {
             && !self.reconfigured { return Ok(()); }
         self.close_proc().await;
         self.reconfigured = false;
+        if opencode_check::held(&self.engine.providers.state.load()) {
+            opencode_check::recheck(&self.engine);
+            return Err(opencode_check::Waiting.into());
+        }
         let skill_use = self.skill_use(ctx, &plan).await?;
         let exe = opencodert::located(&self.engine.providers.state.load())
-            .ok_or_else(|| anyhow!("OpenCode with compatible ACP is not installed"))?;
+            .ok_or_else(|| anyhow!("{}", crate::harnesses::unavailable(&self.engine, "opencode")))?;
+        let started = exe.clone();
         std::fs::create_dir_all(&ctx.scratch)?;
         let tools = &ctx.effective["tools"];
         let on = |k: &str| tools.get(k).and_then(Value::as_bool).unwrap_or(true);
@@ -5060,7 +5075,18 @@ impl Actor {
             Some(id) => self.carried_session().await.as_deref()==Some(id.as_str()),
             None => false,
         };
-        let mut proc = OpenCodeProc::spawn(spec,self.engine.clone(),caller,resume.clone(),carried,emit).await?;
+        let mut proc = match OpenCodeProc::spawn(spec,self.engine.clone(),caller,resume.clone(),carried,emit).await {
+            Ok(proc) => proc,
+            // no answer in time is not a failed turn: the mail waits until a check gets one. An OpenCode
+            // that answers the checks but never this agent is reported after a few tries.
+            Err(e) if super::acp::TimedOut::on(&e, "initialize") && self.slow_starts < SLOW_STARTS => {
+                self.slow_starts += 1;
+                opencode_check::launch_timed_out(&self.engine, &started);
+                return Err(opencode_check::Waiting.into());
+            }
+            Err(e) => { self.slow_starts = 0; return Err(e); }
+        };
+        self.slow_starts = 0;
         if carried { self.settle_carried_session(proc.lost_session.then_some("its carried OpenCode session could not be loaded here")).await; }
         if resume.as_deref()!=Some(proc.session_id.as_str()) {
             let recorded: Result<()> = async {
@@ -6404,6 +6430,7 @@ impl Actor {
         boxed(|| self.settle_pending_opencode_mail()).await?;
         let admitted_at = Utc::now();
         self.sign_in_wait = None;
+        self.harness_wait = None;
         let mut ctx = boxed(|| self.load_ctx()).await?;
         if ctx.state != "live" || ctx.halted || ctx.frozen || ctx.killswitch {
             return Ok(false);
@@ -6428,6 +6455,15 @@ impl Actor {
                 boxed(|| self.close_proc()).await;
                 return Ok(false);
             }
+        }
+        // OpenCode did not answer in time: the mail waits unclaimed, and the
+        // check that gets an answer wakes this agent. A running one goes on.
+        if ctx.harness_want.as_deref().or(ctx.harness.as_deref()) == Some("opencode")
+            && opencode_check::held(&self.engine.providers.state.load())
+            && !self.proc.as_mut().is_some_and(|p| p.is_acp() && p.alive()) {
+            opencode_check::recheck(&self.engine);
+            self.harness_wait = Some(opencode_check::Waiting.to_string());
+            return Ok(false);
         }
         // a lane the org switched off serves no new turn: the agent moves to
         // one it allows (or freezes, saying none is left) before any mail is
@@ -6546,6 +6582,11 @@ impl Actor {
             if e.is::<crate::runtime::session_host::PlacementPending>() {
                 self.use_session = use_session;
                 self.retry_admission();
+                return Ok(false);
+            }
+            if e.is::<opencode_check::Waiting>() {
+                self.use_session = use_session;
+                self.harness_wait = Some(e.to_string());
                 return Ok(false);
             }
             return Err(e);
@@ -11042,6 +11083,7 @@ impl Actor {
             "helper_count": self.live_helpers.count(),
             "last_error": self.last_error,
             "sign_in_wait": self.sign_in_wait.as_ref().filter(|_| !crate::vault_gate::now(&self.engine).agents_may_read()),
+            "harness_wait": self.harness_wait.as_ref().filter(|_| opencode_check::held(&self.engine.providers.state.load())),
             "activity": activity,
             // a message call to the user is being written (Claude Code only; `net::typing::ToUser`)
             "writing_to_user": self.to_user.active(Instant::now()),
