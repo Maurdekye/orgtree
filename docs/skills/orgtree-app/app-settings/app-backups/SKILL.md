@@ -9,7 +9,7 @@ Up: [orgtree-app-settings](../SKILL.md)
 
 Orgtree saves its whole data folder to a folder the user chooses, once a night and on a button, while it and the agents keep working. After the first one, only what changed is stored again. Everything is encrypted. Nothing is saved until the user has chosen a place in App settings > **Backups**.
 
-Agents explain these controls; the user operates them. An agent with the Org-modifying tools can start a backup and read the state with [orgtree_backup](../../../orgtree-working/runtime/tool-backup/SKILL.md), and nothing more. The tab isn't there in a window of an organization on a remote engine.
+Agents explain these controls; the user operates them. An agent with the Org-modifying tools can start a backup and read the state with `orgtree_backup` (`orgtree-tool-backup`, orgtree-working › runtime), and nothing more. The tab isn't there in a window of an organization on a remote engine.
 
 ## Setting it up
 
@@ -59,4 +59,4 @@ A backup from a newer Orgtree can't be restored by an older one; the message nam
 
 ## Without the desktop
 
-`orgtree-engine backup help` lists the commands of the [standalone engine](../../../orgtree-working/runtime/standalone-engine/SKILL.md).
+`orgtree-engine backup help` lists the commands of the standalone engine (`orgtree-standalone-engine`, orgtree-working › runtime).
