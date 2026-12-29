@@ -11689,6 +11689,11 @@ button.remote-files-name:hover, button.remote-files-name:focus-visible { color: 
   display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px;
 }
 
+/* one style pass without animations, so that all start anew (slowmotion.ts) */
+html.motion-restart *,
+html.motion-restart *::before,
+html.motion-restart *::after { animation: none !important; }
+
 /* Pause CSS animations in natively hidden/minimized main windows (e.g. keepForPanels
    with backgroundThrottling=false) so off-screen windows stop driving compositor swaps
    while JS timers in hidden custom panels and popped-out windows remain awake. */

@@ -15,6 +15,7 @@ import { isMobile } from './mobile'
 import { initiatingDocument, keepWorking, noteActionDocument, openSurfaces, pendingRestart, registerWindow, reloadWindows, returnWindows, subscribeWindows, windowRevision } from './windowlife'
 import type { BorrowedSurface } from './windowlife'
 import { followRainbowWindow } from './rainbow'
+import { followSlowMotion } from './slowmotion'
 import { protectStreamerDocument } from './streamer'
 import { installSelectKeys } from './selectkeys'
 
@@ -835,6 +836,7 @@ export function MovableSurface({ kind, title, org = null, editable = true, child
       }
       syncStyles()
       cleanups.current.push(followRainbowWindow(w))
+      cleanups.current.push(followSlowMotion(w, () => !d.hidden))
       const observer = new MutationObserver(records => {
         if (transaction !== epoch.current) return
         try {

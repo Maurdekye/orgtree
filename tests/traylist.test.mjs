@@ -151,6 +151,8 @@ test('the active indicator reuses the spinning-arrows working icon and animation
   assert.match(html, /<svg class="spin"[^>]*><path d="M12 6v3/)
   assert.match(html, /\.spin\{display:inline-block;line-height:1;color:var\(--accent\);animation:actspin 1\.6s linear infinite;flex:none\}/)
   assert.match(html, /@keyframes actspin\{to\{transform:rotate\(360deg\)\}\}/)
+  assert.doesNotMatch(html, /steps\(/, 'smooth with a graphics card')
+  assert.match(trayListHtml(rows, null, true), /\.spin\{animation-timing-function:steps\(12,end\)\}/, 'in steps when the processor draws')
   assert.doesNotMatch(html, /border:\s*2px solid #4f8aef/)
 })
 

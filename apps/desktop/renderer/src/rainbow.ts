@@ -1,4 +1,5 @@
 import { desktop } from './desktop'
+import { STEP_MS, drawnBySoftware } from './slowmotion'
 import type { DesktopPreferences } from '../../../../packages/contracts'
 
 export type RainbowPreference = NonNullable<DesktopPreferences['rainbowTheme']>
@@ -127,7 +128,7 @@ export function applyRainbow(theme: string): void {
       view.document.documentElement.style.setProperty('--rainbow-accent', hslColor((h + elapsed / CYCLE_MS * 360) % 360, s, l))
     }
     const tick = (now: number) => {
-      if (now - last >= 1_000 / 30) { last = now; paint() }
+      if (now - last >= (drawnBySoftware() ? STEP_MS : 1_000 / 30)) { last = now; paint() }
       frame = view.requestAnimationFrame(tick)
     }
     const restart = () => { view.cancelAnimationFrame(frame); paint(); if (!motion.matches) frame = view.requestAnimationFrame(tick) }
