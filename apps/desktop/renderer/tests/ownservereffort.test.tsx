@@ -68,6 +68,8 @@ test('the card tag and the message after a change use the same words', async (t:
 test('which agents take only their own level, and which levels, follows the harness', () => {
   assert.deepEqual(seatEffortLevels('o', 'ls-mine-qwen', null, 'opencode'), ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'])
   assert.deepEqual(seatEffortLevels('o', 'ls-mine-qwen', null, 'claude-code'), [])
+  assert.deepEqual(seatEffortLevels('o', 'or-some-model', null, 'opencode'), ['none', 'low', 'medium', 'high', 'xhigh', 'max'])
+  assert.deepEqual(seatEffortLevels('o', 'or-some-model', null, 'claude-code'), ['low', 'medium', 'high', 'xhigh', 'max'], 'no off on another harness')
   assert.equal(ownEffort('o', 'ls-mine-qwen', 'claude-code'), true)
   assert.equal(ownEffort('o', 'or-some-model', 'opencode'), true)
   assert.equal(ownEffort('o', 'or-some-model', 'codex-cli'), false)

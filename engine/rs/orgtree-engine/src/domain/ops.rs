@@ -2662,8 +2662,9 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     let effort_adjusted = if req.get("effort").and_then(Value::as_str).is_none() {
         let view = engine.accounts.view();
         let acct = effective_account.as_deref().and_then(|id| view.get(id));
+        let harness = crate::harnesses::next_of_seat(engine, tx, n.id, &tier, effective_account.as_deref()).await?;
         crate::providers::clear_effort_for_own_server(&n.tier, &tier, &mut restored).or_else(||
-            crate::providers::clamp_explicit_effort_on(engine, &tier, version_owned.as_deref(), acct, &mut restored))
+            crate::providers::clamp_explicit_effort_on(engine, &tier, version_owned.as_deref(), acct, harness.as_deref(), &mut restored))
     } else {
         None
     };
@@ -2785,7 +2786,7 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
     let mut warnings = Vec::new();
     if let Some((from_e, to_e)) = &effort_adjusted {
         let model_id = engine.catalog.model_for(&tier, version_owned.as_deref());
-        warnings.push(crate::providers::effort_adjusted_text(&n.name, from_e, to_e, &model_id));
+        warnings.push(crate::providers::effort_adjusted_text(&n.name, from_e, to_e, &tier, &model_id));
     }
     if let Some(note) = rehire_account_notice {
         warnings.push(note);
@@ -4276,7 +4277,7 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
                 let effort_adjusted = if clamp_effort {
                     let view = engine.accounts.view();
                     let acct = n.account.as_deref().and_then(|id| view.get(id));
-                    crate::providers::clamp_explicit_effort_on(engine, &tier, choice.as_deref(), acct, &mut next)
+                    crate::providers::clamp_explicit_effort_on(engine, &tier, choice.as_deref(), acct, None, &mut next)
                 } else {
                     None
                 };
@@ -4300,7 +4301,7 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
                 if let Some((from_e, to_e)) = &effort_adjusted {
                     let model_id = view["model_id"].as_str().unwrap_or(&tier);
                     out["effort_adjusted"] = json!({ "from": from_e, "to": to_e });
-                    out["warnings"] = json!([crate::providers::effort_adjusted_text(&n.name, from_e, to_e, model_id)]);
+                    out["warnings"] = json!([crate::providers::effort_adjusted_text(&n.name, from_e, to_e, &tier, model_id)]);
                 }
                 return Ok(out);
             }
@@ -4458,13 +4459,15 @@ async fn switch_model(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transacti
         let next_ver = pinned(&next_scope).map(str::to_string);
         // a level picked after this switch was queued is meant for the new model (`effort_was`: the one stored then)
         let picked = req.get("effort_was").is_some_and(|was| was.as_str() != next_scope["effort"].as_str());
+        // the seat as the switch left it: its harness there decides whether Off exists
+        let harness = crate::harnesses::next_of_seat(engine, tx, n.id, &tier, account.as_deref().or(n.account.as_deref())).await?;
         (!picked).then(|| crate::providers::clear_effort_for_own_server(&n.tier, &tier, &mut next_scope)).flatten().or_else(||
-            crate::providers::clamp_explicit_effort_on(engine, &tier, next_ver.as_deref(), land_acct, &mut next_scope))
+            crate::providers::clamp_explicit_effort_on(engine, &tier, next_ver.as_deref(), land_acct, harness.as_deref(), &mut next_scope))
     } else {
         None
     };
     if let Some((from_e, to_e)) = &effort_adjusted {
-        warnings.push(crate::providers::effort_adjusted_text(&n.name, from_e, to_e, &tier));
+        warnings.push(crate::providers::effort_adjusted_text(&n.name, from_e, to_e, &tier, &tier));
     }
     if next_scope != n.scope {
         tx.execute("UPDATE ot.agents SET scope = $2 WHERE id = $1", &[&n.id, &next_scope]).await?;
@@ -4632,6 +4635,7 @@ async fn set_harness(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transactio
             "UPDATE ot.agents SET extra = coalesce(extra, '{}'::jsonb) - 'harness_pin' - 'harness_pin_to',
                     row_version = row_version + 1 WHERE id = $1", &[&n.id]).await?,
     };
+    crate::harnesses::clear_off_elsewhere(engine, tx, Some(n.id)).await?;
     if was.as_deref() != want {
         let mut notice = serde_json::Map::new();
         super::settings_notice::add_value(&mut notice, "harness", was.as_deref(), want);
@@ -4779,6 +4783,8 @@ async fn account(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_
     };
     tx.execute("UPDATE ot.agents SET account = $2, pending_account = NULL, frozen = CASE WHEN $3 THEN NULL ELSE frozen END, row_version = row_version + 1 WHERE id = $1", &[&n.id, &acc, &auth])
         .await?;
+    // another OpenRouter key can run on another harness
+    crate::harnesses::clear_off_elsewhere(engine, tx, Some(n.id)).await?;
     let notice = super::settings_notice::account_parts(n.account.as_deref(), Some(acc.as_deref().unwrap_or("primary")), None, None);
     event(tx, org.id, "account", actor, Some(n.id), json!({ "node": n.name, "account": acc, "was": n.account, "notice": notice }), fx).await?;
     fx.agents.insert(n.id);

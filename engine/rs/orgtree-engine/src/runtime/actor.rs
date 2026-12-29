@@ -4104,6 +4104,7 @@ impl Actor {
         let Some(was) = ctx.harness_stamp.clone() else {
             tx.execute("UPDATE ot.agents SET extra = coalesce(extra, '{}'::jsonb) || jsonb_build_object('harness', $2::text) WHERE id = $1",
                 &[&self.id, &want]).await?;
+            crate::harnesses::clear_off_elsewhere(&self.engine, &*tx, Some(self.id)).await?;
             tx.commit().await?;
             return Ok(());
         };
@@ -4118,6 +4119,8 @@ impl Actor {
             &[&self.id, &want, &session.is_some(), &why],
         )
         .await?;
+        // the levels are the new harness's from here on
+        crate::harnesses::clear_off_elsewhere(&self.engine, &*tx, Some(self.id)).await?;
         if session.is_some() {
             tx.execute(
                 "UPDATE ot.agent_sessions SET ended_at = now(), end_reason = 'harness switch' WHERE agent_id = $1 AND ended_at IS NULL",

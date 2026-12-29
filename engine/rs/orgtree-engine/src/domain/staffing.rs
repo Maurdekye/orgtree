@@ -63,7 +63,10 @@ fn runnable_tiers(engine: &Engine, org_slug: &str) -> Vec<Offer> {
     if key_set && engine.settings.provider_enabled(catalog::OPENROUTER)
         && host_for(engine, org_slug, "", catalog::OPENROUTER) {
         for (tier, seat, _) in engine.providers.openrouter_tiers() {
-            out.push(Offer { tier, seat, provider: catalog::OPENROUTER, efforts: catalog::EFFORTS.to_vec(), version_efforts: Value::Null });
+            // what a hire that names no key runs on; the rows of the keys say it for each
+            let harness = crate::harnesses::next_of(engine, &tier, None, None);
+            out.push(Offer { tier, seat, provider: catalog::OPENROUTER,
+                efforts: crate::providers::openrouter_efforts(harness.as_deref()), version_efforts: Value::Null });
         }
     }
     // the offered models of every enabled language model server whose harness is
@@ -252,6 +255,7 @@ fn eligible_accounts(engine: &Engine, tier: &str, org_slug: &str) -> Vec<Value> 
         // an OpenRouter key has no email: the pickers show its name
         if a.provider == catalog::OPENROUTER {
             v["label"] = json!(crate::openrouter::display(engine, a));
+            v["efforts"] = json!(crate::providers::openrouter_efforts(crate::harnesses::next_of(engine, tier, Some(&a.id), None).as_deref()));
         }
         // a Muse login's own levels for the tier's model, from its catalog
         // row (the tier's `efforts` are every level some login takes)

@@ -132,6 +132,8 @@ pub fn run()->i32 {
                     "input_text_bytes":prompt.len(),"mail_reference":prompt.contains("MAIL BY REFERENCE"),
                     "home":std::env::var("HOME").unwrap_or_default(),
                     "model":config["model"],
+                    // the launch settings' request fields for each model (no key in them)
+                    "bodies":config["providers"]["orgtree"]["models"].as_object().into_iter().flatten().map(|(_,m)| m["body"].clone()).collect::<Vec<_>>(),
                     "skills":config["skills"],
                     "skillPermissions":config["permissions"].as_array().into_iter().flatten()
                         .filter(|r| r["action"] == "skill").cloned().collect::<Vec<_>>(),

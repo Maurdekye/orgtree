@@ -31,7 +31,7 @@
 import { useSyncExternalStore } from 'react'
 import { req } from '../api'
 import { fmtWhen } from '../timefmt'
-import { OWN_SERVER_LEVELS } from './effortlevels'
+import { DEFAULT_EFFORT_LEVELS, OPENROUTER_OPENCODE_LEVELS, OWN_SERVER_LEVELS } from './effortlevels'
 import { isLangServerTier, isOpenRouterTier } from './shared'
 
 export interface LimitWarning {
@@ -321,6 +321,7 @@ export const seatHarness = (node: { next_harness?: string | null; native_tool_ha
 export function seatEffortLevels(org: string, tier: string | undefined | null, version?: string | null,
   harness?: string | null): string[] | undefined {
   if (tier && harness && isLangServerTier(tier)) return harness === 'opencode' ? [...OWN_SERVER_LEVELS] : []
+  if (tier && harness && isOpenRouterTier(tier)) return [...(harness === 'opencode' ? OPENROUTER_OPENCODE_LEVELS : DEFAULT_EFFORT_LEVELS)]
   return tierEffortLevels(org, tier, version)
 }
 

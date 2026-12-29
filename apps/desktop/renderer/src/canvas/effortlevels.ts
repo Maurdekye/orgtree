@@ -19,6 +19,9 @@ export const EFFORT_LEVELS: readonly string[] =
  *  `catalog::OWN_SERVER_EFFORTS`; user 2026-12-27). `none` turns thinking off; no level picked sends nothing. */
 export const OWN_SERVER_LEVELS: readonly string[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
+/** An OpenRouter agent's levels while OpenCode runs it: Off as well (the engine's `providers::openrouter_efforts`). */
+export const OPENROUTER_OPENCODE_LEVELS: readonly string[] = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+
 /** What the controls say for an agent that takes only its own level (`ownEffort`) and has none. */
 export const NOTHING_SENT = 'Nothing sent'
 

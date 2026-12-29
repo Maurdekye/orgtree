@@ -10,7 +10,9 @@ by the user on 2026-12-28. @ticket:orgtree/thinking-level-for-agents-that-use-a-
 - **Off** is the level `none`, a choice of its own.
 - Own-server models offer `catalog::OWN_SERVER_EFFORTS` (`none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`),
   sent under their own names, while OpenCode runs them, and none on Claude Code or Codex
-  (`providers::own_server_efforts`). OpenRouter's levels are unchanged.
+  (`providers::own_server_efforts`). OpenRouter agents
+  keep low to max and also have Off while OpenCode runs them (`providers::openrouter_efforts`). When their next turn runs
+  on another harness, Off is cleared (`harnesses::clear_off_elsewhere`) and the organization's default applies there.
 - A level left over from another model is never sent to an own-server model: a move there clears it
   (`clear_effort_for_own_server`), and migration 0121 cleared the ones stored before this existed. A level picked while
   such a move is queued is meant for the new model and stays (`effort_was` in `pending_switch`).
@@ -58,4 +60,9 @@ wrong shape keeps every session from starting (`CatalogNotReady`).
 
 Measured on 2026-12-28 and 2026-12-29 with the real OpenCode 2.0.28 and 2.6.6 against a loopback server that records each request:
 `tools/rig/proofs/opencode-thinking.mjs` (own server, through the real engine). OpenRouter's field was measured the same
-way with OpenCode alone; no request went to OpenRouter. No real model was used.
+way with OpenCode alone; no request went to OpenRouter.
+
+With the real OpenRouter (2026-12-29, allowed by the user; OpenCode 2.6.6 started directly with the engine's settings, one
+short question to `deepseek/deepseek-v4.1-flash-1214`): nothing sent 20 thinking tokens, `none` 0, `high` 12, `medium` 11,
+all accepted. That shows that Off works there, not that a higher level makes the model think more.
+`tools/rig/proofs/openrouter-off.mjs` covers Off for OpenRouter agents through the engine, with a stand-in OpenCode.

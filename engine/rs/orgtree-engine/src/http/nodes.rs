@@ -1251,7 +1251,7 @@ pub(crate) async fn apply_user_scope_in_tx_with_pre_clamp(
         None => before.get("model_version").and_then(Value::as_str).map(str::to_string),
     };
     // the harness its next turn runs on: whether a level is sent can depend on it
-    let seat_harness = if effort_saved { crate::harnesses::next_of_seat(e, tx, a.id, &tier, login.as_deref()).await? } else { None };
+    let seat_harness = if effort_saved || b.get("model_version").is_some() { crate::harnesses::next_of_seat(e, tx, a.id, &tier, login.as_deref()).await? } else { None };
     let view = e.accounts.view();
     let seat_login = login.as_deref().and_then(|id| view.get(id)).filter(|a| a.provider == crate::providers::catalog::MUSE);
     if let Some(value) = b.get("fast_mode") {
@@ -1331,7 +1331,7 @@ pub(crate) async fn apply_user_scope_in_tx_with_pre_clamp(
     // unsupported stored explicit effort to the closest supported level.
     let effort_adjusted = if !effort_saved && b.get("model_version").is_some() {
         let clamp_login = login.as_deref().and_then(|id| view.get(id));
-        crate::providers::clamp_explicit_effort_on(e, &tier, version.as_deref(), clamp_login, &mut sc)
+        crate::providers::clamp_explicit_effort_on(e, &tier, version.as_deref(), clamp_login, seat_harness.as_deref(), &mut sc)
     } else {
         None
     };

@@ -1130,7 +1130,12 @@ pub fn check_effort_on(engine: &Engine, tier: &str, version: Option<&str>, accou
         }
         return Ok(());
     }
-    match effort_names_on(engine, tier, version, account) {
+    let names = if catalog::is_openrouter(tier) {
+        Some(openrouter_efforts(harness).iter().map(|l| l.to_string()).collect())
+    } else {
+        effort_names_on(engine, tier, version, account)
+    };
+    match names {
         Some(names) if names.iter().any(|n| n == level) => Ok(()),
         Some(names) if names.is_empty() => crate::refuse!(BadRequest, "{tier} has no effort setting"),
         Some(names) => crate::refuse!(BadRequest, "{} takes the effort levels {}; {level} is not one of them",
@@ -1153,6 +1158,7 @@ pub fn clamp_explicit_effort_on(
     tier: &str,
     version: Option<&str>,
     account: Option<&crate::accounts::AccountInfo>,
+    harness: Option<&str>,
     scope: &mut Value,
 ) -> Option<(String, String)> {
     let stored = scope
@@ -1160,9 +1166,18 @@ pub fn clamp_explicit_effort_on(
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && catalog::effort_rank(s).is_some())?
         .to_string();
-    let offered = effort_names_on(engine, tier, version, account)?;
+    let offered = if catalog::is_openrouter(tier) {
+        openrouter_efforts(harness).iter().map(|l| l.to_string()).collect()
+    } else {
+        effort_names_on(engine, tier, version, account)?
+    };
     if offered.is_empty() {
         return None;
+    }
+    // Off has no nearest level on a harness of OpenRouter's without it: it is cleared, as a harness change does
+    if catalog::is_openrouter(tier) && stored == "none" && !offered.iter().any(|l| l == "none") {
+        scope.as_object_mut()?.remove("effort");
+        return Some((stored, String::new()));
     }
     let (clamped, mapped) = catalog::launch_effort(&stored, &offered);
     if !mapped || clamped.is_empty() || clamped == stored {
@@ -1841,6 +1856,10 @@ pub fn own_effort_only(tier: &str, harness: Option<&str>) -> bool {
 #[nolog]
 pub fn seat_effort(tier: &str, harness: Option<&str>, scope: &Value, settings: &Value) -> String {
     if !own_effort_only(tier, harness) {
+        // an OpenRouter agent's Off belongs to OpenCode: on another harness it counts as not picked
+        if catalog::is_openrouter(tier) && scope["effort"] == "none" {
+            return catalog::effective_effort(&json!({}), settings);
+        }
         return catalog::effective_effort(scope, settings);
     }
     scope["effort"].as_str().filter(|l| catalog::effort_rank(l).is_some()).unwrap_or("").to_string()
@@ -1853,11 +1872,22 @@ pub fn own_server_efforts(harness: Option<&str>) -> &'static [&'static str] {
     if harness == Some("opencode") { catalog::OWN_SERVER_EFFORTS } else { &[] }
 }
 
+/// The levels an OpenRouter agent can pick: Off as well while OpenCode runs it (user 2026-12-28; OpenRouter takes
+/// `none`, checked with a real call 2026-12-29).
+#[nolog]
+pub fn openrouter_efforts(harness: Option<&str>) -> Vec<&'static str> {
+    let off: &[&str] = if harness == Some("opencode") { &["none"] } else { &[] };
+    off.iter().chain(catalog::EFFORTS).copied().collect()
+}
+
 /// `model_effort_names` for a seat on `harness`.
 #[nolog]
 pub fn seat_effort_names(st: &State, tier: &str, model: &str, harness: Option<&str>) -> Option<Vec<String>> {
     if catalog::is_langserver(tier) {
         return Some(own_server_efforts(harness).iter().map(|l| l.to_string()).collect());
+    }
+    if catalog::is_openrouter(tier) {
+        return Some(openrouter_efforts(harness).iter().map(|l| l.to_string()).collect());
     }
     model_effort_names(st, tier, model)
 }
@@ -1875,8 +1905,10 @@ pub fn clear_effort_for_own_server(from: &str, to: &str, scope: &mut Value) -> O
 
 /// What the user reads when `effort_adjusted` names a change.
 #[nolog]
-pub fn effort_adjusted_text(name: &str, from: &str, to: &str, model: &str) -> String {
-    if to.is_empty() {
+pub fn effort_adjusted_text(name: &str, from: &str, to: &str, tier: &str, model: &str) -> String {
+    if to.is_empty() && catalog::is_openrouter(tier) {
+        format!("{name}'s thinking level (off) was cleared: OpenRouter agents have Off only with OpenCode")
+    } else if to.is_empty() {
         format!("{name}'s thinking level ({from}) was cleared: a model on your own server is sent none unless you pick one")
     } else {
         format!("{name}'s explicit effort was adjusted from {from} to {to} ({model} does not offer {from})")

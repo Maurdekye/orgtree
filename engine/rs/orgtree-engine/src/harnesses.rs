@@ -184,6 +184,7 @@ pub async fn followers_changed(engine: &Engine) {
 #[nolog]
 async fn refresh_followers(engine: &Engine) -> Result<()> {
     let client = engine.db.get().await?;
+    clear_off_elsewhere(engine, &**client, None).await?;
     let rows = client.query("SELECT org_id, id FROM ot.agents WHERE state = 'live' AND provider IN ('openrouter', 'langserver')
         AND NOT coalesce((extra->>'harness_pin')::boolean, false)", &[]).await?;
     drop(client);
@@ -191,6 +192,21 @@ async fn refresh_followers(engine: &Engine) -> Result<()> {
         let seats: Vec<_> = rows.iter().filter(|r| r.get::<_, i64>(0) == org.id).map(|r| crate::changes::Change::Agent(r.get(1))).collect();
         if !seats.is_empty() {
             crate::changes::notify(engine, &org, seats);
+        }
+    }
+    Ok(())
+}
+
+/// Off is a level of OpenRouter agents only while OpenCode runs them: one whose next turn runs on another harness loses
+/// it, and follows the organization's default there. `id`: one seat, else every OpenRouter seat.
+#[nolog]
+pub async fn clear_off_elsewhere<C: tokio_postgres::GenericClient>(engine: &Engine, client: &C, id: Option<i64>) -> Result<()> {
+    let rows = client.query("SELECT id, tier, account, coalesce(extra, '{}'::jsonb) FROM ot.agents
+        WHERE provider = 'openrouter' AND state <> 'deleted' AND scope->>'effort' = 'none' AND ($1::bigint IS NULL OR id = $1)", &[&id]).await?;
+    for r in rows {
+        let next = next_of(engine, &r.get::<_, String>(1), r.get::<_, Option<String>>(2).as_deref(), seat_pin(&r.get(3)).as_deref());
+        if next.as_deref() != Some("opencode") {
+            client.execute("UPDATE ot.agents SET scope = scope - 'effort', row_version = row_version + 1 WHERE id = $1", &[&r.get::<_, i64>(0)]).await?;
         }
     }
     Ok(())

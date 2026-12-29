@@ -32,7 +32,7 @@ fn a_level_becomes_the_servers_field_and_none_sends_nothing() {
 fn openrouter_takes_its_own_field_and_every_level_it_offers() {
     let or = Target::OpenRouter { reasoning: true };
     assert_eq!(sent(&or, ""), json!({}));
-    for level in crate::providers::catalog::EFFORTS {
+    for level in &crate::providers::openrouter_efforts(Some("opencode")) {
         assert_eq!(sent(&or, level), json!({ "reasoning": { "effort": level } }));
         // the values OpenRouter documents (2026-12-28)
         assert!(["max", "xhigh", "high", "medium", "low", "minimal", "none"].contains(level), "{level}");
@@ -52,6 +52,15 @@ fn only_a_picked_level_counts_for_these_seats() {
     for (tier, harness) in [("or-some-model", Some("claude-code")), ("or-some-model", Some("codex-cli")), ("opus", None)] {
         assert_eq!(seat_effort(tier, harness, &json!({}), &org), "low", "{tier}");
     }
+    // Off exists for OpenRouter agents on OpenCode only, and counts as not picked on another harness
+    let off = json!({ "effort": "none" });
+    assert_eq!(seat_effort("or-some-model", Some("opencode"), &off, &org), "none");
+    assert_eq!(seat_effort("or-some-model", Some("claude-code"), &off, &org), "low");
+    assert_eq!(seat_effort("or-some-model", Some("codex-cli"), &off, &org), "low");
+    let names = |h: &str| crate::providers::openrouter_efforts(Some(h));
+    assert_eq!(names("opencode"), ["none", "low", "medium", "high", "xhigh", "max"]);
+    assert_eq!(names("claude-code"), crate::providers::catalog::EFFORTS);
+    assert_eq!(names("codex-cli"), crate::providers::catalog::EFFORTS);
     assert_eq!(own_server_efforts(Some("opencode")), ["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
     assert!(own_server_efforts(Some("claude-code")).is_empty() && own_server_efforts(Some("codex-cli")).is_empty());
 }

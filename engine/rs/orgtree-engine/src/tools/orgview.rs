@@ -717,7 +717,8 @@ pub async fn list_tiers(engine: &Arc<Engine>, args: &Value) -> Result<Done> {
         out.push(entry);
     }
     for (tier, seat, model) in engine.providers.openrouter_tiers() {
-        out.push(json!({ "tier": tier, "provider": "OpenRouter", "seat": seat, "model": model, "efforts": catalog::EFFORTS }));
+        out.push(json!({ "tier": tier, "provider": "OpenRouter", "seat": seat, "model": model,
+            "efforts": crate::providers::openrouter_efforts(crate::harnesses::next_of(engine, &tier, None, None).as_deref()) }));
     }
     // the models offered on the user's own servers: local, nothing billed
     if engine.settings.provider_enabled(catalog::LANGSERVER) {
