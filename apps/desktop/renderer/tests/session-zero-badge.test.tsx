@@ -74,4 +74,17 @@ for (const [name,render,row] of [['desk',desk,'.cc-head-meta'],['zoom card',card
     await view.render(render({ ...waiting, sign_in_wait: null }))
     assert.equal(view.el.querySelector('.sign-in-wait'), null)
   })
+  test(`${name}: mail that waits for a slow OpenCode shows a badge with the reason, not an error`, async t => {
+    const why = 'OpenCode is installed, but it did not answer in time'
+    const waiting = { ...node(null), busy: false, harness_wait: why } as CanvasNode
+    const view = await mountView(render(waiting), el => el)
+    t.after(() => view.unmount())
+    const badge = view.el.querySelector<HTMLElement>('.harness-wait')
+    assert.equal(badge?.textContent, 'Waiting for OpenCode')
+    assert.equal(badge?.title, why)
+    assert.equal(badge?.parentElement, view.el.querySelector(row))
+    assert.equal(view.el.querySelector('.errdot'), null)
+    await view.render(render({ ...waiting, harness_wait: null }))
+    assert.equal(view.el.querySelector('.harness-wait'), null)
+  })
 }

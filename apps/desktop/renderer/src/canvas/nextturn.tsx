@@ -27,6 +27,13 @@ export function SignInWaitBadge({ node }: { node: Pick<CanvasNode, 'sign_in_wait
   return <span className="badge session-0 sign-in-wait" tabIndex={0} title={why} aria-label={why}>Waiting for sign-in</span>
 }
 
+/** The agent's mail waits until OpenCode answers, the only harness that has to before it runs agents. */
+export function HarnessWaitBadge({ node }: { node: Pick<CanvasNode, 'harness_wait'> }) {
+  const why = node.harness_wait
+  if (!why) return null
+  return <span className="badge session-0 harness-wait" tabIndex={0} title={why} aria-label={why}>Waiting for OpenCode</span>
+}
+
 /** Active Antigravity CLI transport (`ACP` / `stream-json`) and fallback reason on the desk. */
 export function AgyTransportBadge({ node }: {
   node: Pick<CanvasNode, 'agy_transport' | 'agy_transport_fallback_reason'>

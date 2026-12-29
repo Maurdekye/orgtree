@@ -11013,6 +11013,7 @@ main:has(> .orgbar.native-header) > .error {
 .harness-tag { font-size: 11px; color: var(--dim); border: 1px solid var(--border); border-radius: 4px; padding: 1px 5px; }
 .harness-detail { margin-left: auto; overflow-wrap: anywhere; }
 .harness-installed { color: var(--ok, inherit); }
+.harness-problem { flex: 1 1 100%; font-size: 12px; }
 /* a picker's not-installed harnesses and its separator: greyed, never chosen */
 option.harness-absent, option.harness-sep { color: var(--dim); }
 

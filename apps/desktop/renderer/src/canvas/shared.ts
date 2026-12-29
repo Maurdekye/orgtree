@@ -1551,6 +1551,7 @@ export interface CanvasNode {
   /** Normal tree-feed placement; never inferred from preference or runtime. */
   session_placement?: TreeNode['session_placement']
   sign_in_wait?: TreeNode['sign_in_wait']
+  harness_wait?: TreeNode['harness_wait']
   antigravity_transport?: TreeNode['antigravity_transport']
   agy_transport?: TreeNode['agy_transport']
   agy_transport_fallback_reason?: TreeNode['agy_transport_fallback_reason']

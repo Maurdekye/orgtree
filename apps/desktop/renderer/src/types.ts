@@ -677,6 +677,8 @@ export interface TreeNode {
   session_placement?: SessionPlacement | null
   /** Why the agent's mail waits for the Windows sign-in (engine sentence); null when it does not. */
   sign_in_wait?: string | null
+  /** Why the agent's mail waits for its harness to answer (engine sentence); null when it does not. */
+  harness_wait?: string | null
   /** Per-agent Antigravity transport override (`extra.antigravity_transport`); null/absent inherits app setting. */
   antigravity_transport?: AntigravityTransport | null
   /** Active Antigravity transport of the live CLI process (`acp` or `stream-json`); null when stopped. */
@@ -2059,16 +2061,22 @@ export interface NodeHarness {
   /** what its session runs on now */
   current: string | null
   /** every harness it may choose, as the key dialog lists them */
-  options: { id: string; label: string; installed: boolean; available: boolean; why: string }[]
+  options: ({ id: string; label: string; installed: boolean; available: boolean; why: string } & HarnessProblem)[]
   /** the tab's model change takes it to another lane or server: its
    *  harness is chosen after that change is saved */
   moves?: boolean
 }
 /** GET /api/harnesses: the engine's one harness registry (harnesses.rs) */
+/** Why a harness that was found on this computer cannot run agents now: it did not answer in time and is
+ *  checked again (`slow`), or it cannot be used (`broken`). Absent on older engines. */
+export interface HarnessProblem {
+  problem?: 'slow' | 'broken' | null
+  problem_text?: string | null
+}
 export interface HarnessesDoc {
   harnesses: HarnessInfo[]
 }
-export interface HarnessInfo {
+export interface HarnessInfo extends HarnessProblem {
   id: string
   name: string
   what: string
@@ -2087,7 +2095,7 @@ export interface HarnessInfo {
  *  `unauthenticated` · `unsupported` · `available`): the four failures need
  *  four different next actions from the person reading them, and `why`
  *  carries the sentence that says which. */
-export interface OpenRouterHarnessOption {
+export interface OpenRouterHarnessOption extends HarnessProblem {
   id: string
   label: string
   state: string
@@ -2129,7 +2137,7 @@ export interface LangServerDoc {
   default_context: number
   user_enabled: boolean
 }
-export interface LangServerHarness {
+export interface LangServerHarness extends HarnessProblem {
   id: 'claude-code' | 'codex-cli' | 'opencode'
   label: string
   available: boolean
