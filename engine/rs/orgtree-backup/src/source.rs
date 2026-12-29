@@ -7,6 +7,7 @@
 //! - Files are opened so that others may rename and delete them meanwhile
 //!   (Rust's default on Windows).
 //! - An SQLite database in use is held at one state while it and its log are read.
+use std::collections::HashSet;
 use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -43,10 +44,10 @@ pub struct What {
     pub roots: Vec<Root>,
     /// names in the backup that are left out, with everything below them
     #[serde(default)]
-    pub exclude: Vec<String>,
+    pub exclude: HashSet<String>,
     /// names whose contents are left out; the empty folder is kept
     #[serde(default)]
-    pub empty: Vec<String>,
+    pub empty: HashSet<String>,
     /// files made up by the engine
     #[serde(default)]
     pub texts: Vec<Text>,
@@ -167,7 +168,7 @@ fn is_cache(dir: &Path) -> bool {
 
 impl Walk {
     fn excluded(&self, name: &str) -> bool {
-        self.what.exclude.iter().any(|x| x == name)
+        self.what.exclude.contains(name)
     }
 
     fn entry(&self, name: &str, kind: NodeType, meta: Metadata, open: Option<Open>) -> ReadSourceEntry<Open> {

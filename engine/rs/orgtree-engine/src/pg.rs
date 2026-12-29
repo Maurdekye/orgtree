@@ -109,6 +109,9 @@ impl Cluster {
             .args(["-c", "shared_buffers=512MB"])
             .args(["-c", "jit=off"])
             .args(["-c", "max_wal_size=2GB"])
+            // a backup keeps the log it needs through a slot of its own (backup/database.rs); older
+            // clusters have 256 MB in their file, less than is written during a backup
+            .args(["-c", "max_slot_wal_keep_size=16GB"])
             // the dirty data a stop must flush stays small: the engine's
             // callers kill it 8-15 s after asking it to stop (docs/AGENTS.md)
             .args(["-c", "checkpoint_timeout=5min"])

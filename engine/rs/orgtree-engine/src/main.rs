@@ -18,6 +18,7 @@ mod accounts;
 mod agent_usage_history;
 mod app_instructions;
 mod appfeed;
+mod backup;
 mod bridge;
 mod caller;
 mod changelog;
