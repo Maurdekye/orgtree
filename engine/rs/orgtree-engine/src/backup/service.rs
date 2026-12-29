@@ -348,7 +348,7 @@ pub async fn status(engine: &Arc<Engine>) -> Result<Value> {
     let suggested = if s.folder.is_none() { disks::suggest(data) } else { None };
     let mut v = brief(engine).await?;
     let more = json!({
-        "place": place, "suggested": suggested, "nightly_on": s.nightly, "at": s.at.format("%H:%M").to_string(),
+        "last_act": kv(engine, STATE).await?["last_act"], "place": place, "suggested": suggested, "nightly_on": s.nightly, "at": s.at.format("%H:%M").to_string(),
         "keep_daily": s.daily, "keep_weekly": s.weekly, "left_out": s.left_out, "last_choice": s.last_choice, "orgs": orgs, "sizes_at": sizes["at"],
         "copy_before_update": engine.settings.get().pointer("/backups/copy_before_update").and_then(Value::as_bool).unwrap_or(true),
         "copies_before_update": super::before_update::list(&engine.cfg.path("pg")).into_iter().map(|(_, i)| i).collect::<Vec<_>>(),
@@ -411,15 +411,46 @@ async fn find(engine: &Arc<Engine>, run: &str) -> Result<(PathBuf, Value)> {
 pub enum Act {
     Check,
     Delete,
-    /// copy files and folders out into a new folder
+    /// copy files and folders (as named in the data folder) out into a new folder
     Files { paths: Vec<String>, to: PathBuf },
     Restore { to: PathBuf },
     RestoreDatabase,
 }
 
-/// Does one of them, start to end; `status` shows how far it is. One at a time, with the backups.
+/// Does one of them, start to end; `status` shows how far it is, and how the
+/// last one ended, for a window that was closed meanwhile.
 #[logged]
 pub async fn act(engine: &Arc<Engine>, run: &str, what: Act) -> Result<Value> {
+    let shown = match &what {
+        Act::Delete => None,
+        Act::Check => Some(json!({"do": "check"})),
+        Act::Files { to, .. } => Some(json!({"do": "files", "to": to})),
+        Act::Restore { to } => Some(json!({"do": "restore", "to": to})),
+        Act::RestoreDatabase => Some(json!({"do": "restore-database"})),
+    };
+    let done = perform(engine, run, what).await;
+    if let Some(mut last) = shown {
+        last["run"] = json!(run);
+        last["at"] = json!(crate::util::now_iso());
+        match &done {
+            Ok(r) => last["result"] = r.clone(),
+            Err(e) => last["error"] = json!(format!("{e:#}")),
+        }
+        change(engine, |s| s["last_act"] = last).await?;
+    }
+    done
+}
+
+/// The names in a backup start with `data`; the user names what is in the data folder.
+fn stored(path: &str) -> String {
+    let p = path.replace('\', "/");
+    let p = p.trim_matches('/');
+    if p.is_empty() { "data".into() } else { format!("data/{p}") }
+}
+
+/// One at a time, with the backups.
+#[logged]
+async fn perform(engine: &Arc<Engine>, run: &str, what: Act) -> Result<Value> {
     let (folder, info) = find(engine, run).await?;
     let kind = match what {
         Act::Check => "check",
@@ -453,7 +484,7 @@ pub async fn act(engine: &Arc<Engine>, run: &str, what: Act) -> Result<Value> {
             if paths.is_empty() {
                 bail!("choose at least one file or folder");
             }
-            h.call(json!({"cmd": "restore", "parts": snapshots(&info), "to": to, "strip": "data", "only": paths}), &mut tell).await
+            h.call(json!({"cmd": "restore", "parts": snapshots(&info), "to": to, "strip": "data", "only": paths.iter().map(|p| stored(p)).collect::<Vec<_>>()}), &mut tell).await
         }
         Act::Restore { to } => {
             restore::prepare(&to, &info)?;
@@ -485,9 +516,14 @@ pub(super) fn must_be_empty(to: &Path) -> Result<()> {
 }
 
 #[logged]
+pub async fn seen(engine: &Engine) -> Result<()> {
+    change(engine, |s| s["last_act"] = Value::Null).await
+}
+
+#[logged]
 pub async fn browse(engine: &Arc<Engine>, run: &str, path: &str) -> Result<Value> {
     let (folder, info) = find(engine, run).await?;
-    open(engine, &folder, &engine.shutdown.child_token(), false).await?.call(json!({"cmd": "ls", "parts": snapshots(&info), "path": path}), &mut |_| {}).await
+    open(engine, &folder, &engine.shutdown.child_token(), false).await?.call(json!({"cmd": "ls", "parts": snapshots(&info), "path": stored(path)}), &mut |_| {}).await
 }
 
 /// When the last nightly backup was due.
@@ -533,6 +569,11 @@ pub fn start_schedule(engine: &Arc<Engine>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_are_named_as_in_the_data_folder() {
+        assert_eq!(["", "scratch/one", "/scratch/one/", "scratch\one"].map(stored), ["data", "data/scratch/one", "data/scratch/one", "data/scratch/one"]);
+    }
 
     #[test]
     fn two_installations_in_one_folder_keep_their_own() {

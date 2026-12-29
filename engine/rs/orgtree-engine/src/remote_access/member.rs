@@ -221,6 +221,7 @@ pub const REFUSED: &[&str] = &[
     "/api/desktop/backups/key",
     "/api/desktop/backups/run",
     "/api/desktop/backups/stop",
+    "/api/desktop/backups/last",
     "/api/desktop/backups/go-back",
     "/api/desktop/backups/list",
     "/api/desktop/backups/list/{run}",

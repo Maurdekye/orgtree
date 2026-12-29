@@ -105,6 +105,13 @@ pub async fn stop(State(e): State<Arc<Engine>>) -> Json<Value> {
     Json(json!({ "stopping": service::stop(&e) }))
 }
 
+/// `DELETE /api/desktop/backups/last`: the user has seen how the last one ended
+#[logged]
+pub async fn seen(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
+    service::seen(&e).await.map_err(said)?;
+    service::status(&e).await.map(Json).map_err(said)
+}
+
 /// `POST /api/desktop/backups/go-back`: the database from before the last
 /// update comes back when this engine ends. Answers which version it is for.
 #[logged]
