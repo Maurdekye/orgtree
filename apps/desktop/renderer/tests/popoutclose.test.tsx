@@ -176,3 +176,20 @@ test('a child lost during adoption keeps failed-open recovery instead of dismiss
     assert.match(v.el.querySelector('[role="alert"]')?.textContent ?? '', /surface could not enter|closed before/)
   } finally { await v.unmount(); s.tidy() }
 })
+
+test('a popped-out window keeps its spinners turning while the main window is minimized', async () => {
+  const s = stage(), root = document.documentElement
+  const v = await mountView(<CurrentOrg.Provider value="org"><PinFrame kind="hidden-main-fixture" title="Fixture" panel="settings"
+    close={() => {}}><p>content</p></PinFrame></CurrentOrg.Provider>, el => el)
+  try {
+    root.classList.add('some-theme')
+    await click(button(v.el, 'Open in new window'))
+    const pop = s.w.document.documentElement
+    assert.ok(pop.classList.contains('some-theme'), 'positive control: the root classes are mirrored')
+    root.classList.add('win-hidden')   // mainwindow.ts, on minimize: pauses every animation under this class
+    await inAct(async () => { await new Promise(r => setTimeout(r, 650)) })   // the mirror runs at least every 500 ms
+    assert.equal(pop.classList.contains('win-hidden'), false, 'the popped-out window is on screen')
+    assert.ok(pop.classList.contains('some-theme'))
+    await click(button(s.w.document, 'Close window'))
+  } finally { root.classList.remove('win-hidden', 'some-theme'); await v.unmount(); s.tidy() }
+})

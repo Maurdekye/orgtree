@@ -790,6 +790,8 @@ export function MovableSurface({ kind, title, org = null, editable = true, child
         const root = d.documentElement
         const hue = root.style.getPropertyValue('--rainbow-accent')
         root.className = document.documentElement.className
+        // that marker is about the MAIN window (mainwindow.ts); copied, it stopped every spinner here while that was minimized
+        root.classList.remove('win-hidden')
         root.style.cssText = document.documentElement.style.cssText
         // the visual theme's light-surface rules key on this attribute (styles.css)
         const theme = document.documentElement.dataset.visualTheme
