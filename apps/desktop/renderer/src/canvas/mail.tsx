@@ -73,7 +73,7 @@ import { composerTarget, ObjectReplyDraft, useObjectComposer } from './composero
 import type { ComposerObject } from './composerobjects'
 import type { ReplyTarget } from '../generated/events'
 import { RefMdBody } from './refmd'
-import { refToken, resolveRef } from './reflinks'
+import { refToken, resolveRef, worldOfMail, worldWrittenBy } from './reflinks'
 import { parseRef } from './workrefs'
 import { mailMenuEntries, mailTooltipProps } from './mailidentity'
 import { mailTitle } from './mailtitle'
@@ -403,14 +403,15 @@ export function MailList({ org, pending = [], delivered = [], waitLabel, sender,
     return view
   }
   const messageContent = (m: MailRow, standalone = false) => {
+    const world = worldOfMail(refs?.world, m)
     const decoded = decodeEventRow(m, profile)
     return decoded.kind === 'legacy'
       ? <RefMdBody className={'mailer-body md' + (standalone && isMailNotice(m) ? ' event-notice' : '')} html={md(m.body, mdBase?.(m) || undefined)}
-          world={refs?.world} onOpen={refs?.onOpen} />
+          world={world} onOpen={refs?.onOpen} />
       : <div className="mailer-body"><EventCard part={standalone ? undefined : "body"} row={m} profile={profile}
           hideKind={hideMailReplyKind && decoded.kind === 'known' && decoded.event.variant === 'reply.mail'}
           org={org ?? refs?.world.org ?? ''} imgBase={mdBase?.(m) || undefined}
-          world={refs?.world} onOpen={refs?.onOpen} actor={id => S(id, m)} /></div>
+          world={world} onOpen={refs?.onOpen} actor={id => S(id, m)} /></div>
   }
   const newestFirst = (a: MailRow, b: MailRow) =>
     (a.at ?? '') < (b.at ?? '') ? 1 : (a.at ?? '') > (b.at ?? '') ? -1 : 0
@@ -1334,12 +1335,13 @@ export function MailMessageBody({ m, standalone = false, org, refs, mdBase, send
 }) {
   const profile = 'operator'
   const forward = mailForward(m)
+  const world = worldOfMail(refs?.world, m)
   // A FORWARD is its messages as cards, then the user's note (USER 2026-11-29 mb59e62f8fe56). Its `body` is the
   // whole text the receiving agent reads, frame included: that text is for the agent and for an older window.
   if (forward) return <>
     <MailForwardCards m={m} org={org ?? refs?.world.org ?? ''} refs={refs} mdBase={mdBase} sender={sender} fileHref={fileHref} locateMail={locateMail} />
     {forward.note.trim() !== '' && <RefMdBody className="mailer-body md mail-forward-note" html={md(forward.note, mdBase?.(m) || undefined)}
-      world={refs?.world} onOpen={refs?.onOpen} />}
+      world={world} onOpen={refs?.onOpen} />}
   </>
   const decoded = decodeEventRow(m, profile)
   // A message that is only files has no text line (attachonly.ts). A plain message's card is its body alone, so
@@ -1352,10 +1354,10 @@ export function MailMessageBody({ m, standalone = false, org, refs, mdBase, send
     <ReplySelectionSurface source={{org:org ?? refs?.world.org ?? '',target:{kind:'mail',org:org ?? refs?.world.org ?? '',id:m.id ?? ''},part:{part:'mail.body'},text:m.body}}>
     {filesOnly ? null : decoded.kind === 'legacy'
     ? <RefMdBody className={'mailer-body md' + (standalone && isMailNotice(m) ? ' event-notice' : '')} html={md(m.body, mdBase?.(m) || undefined)}
-        world={refs?.world} onOpen={refs?.onOpen} />
+        world={world} onOpen={refs?.onOpen} />
     : <div className="mailer-body"><EventCard part={standalone ? undefined : "body"} row={m} profile={profile} context={context}
         org={org ?? refs?.world.org ?? ''} imgBase={mdBase?.(m) || undefined}
-        world={refs?.world} onOpen={refs?.onOpen} actor={id => sender(id, m)} /></div>}
+        world={world} onOpen={refs?.onOpen} actor={id => sender(id, m)} /></div>}
     </ReplySelectionSurface>
   </>
 }
@@ -1397,8 +1399,10 @@ function MailForwardCards({ m, org, refs, mdBase, sender, fileHref, locateMail }
             {it.to && it.to !== USER && it.to !== 'user' ? <> to {sender(it.to, m)}</> : null}
             {it.at ? <> · <time dateTime={it.at}>{fmtFull(it.at)}</time></> : null}</span>
         </>}>
+        {/* its own writer, not whoever forwarded it, and not the hub that carried the forward: that says only where the
+            forwarder is. In mail from outside a writer without an address is unknown. */}
         {text.trim() !== '' && <RefMdBody className="mail-forward-text md" html={md(text, mdBase?.(m) || undefined)}
-          world={refs?.world} onOpen={onOpen} />}
+          world={worldWrittenBy(refs?.world, { from: !m._ours && /^@(net|org):/i.test(m.from) && !/^@(net|org):/i.test(it.from) ? '@net:' : it.from })} onOpen={onOpen} />}
         {files.length > 0 && <MailAttachments m={{ ...m, forward: undefined, attachments: files }} fileHref={fileHref} />}
         {(it.missing?.length ?? 0) > 0 && <span className="dim mail-forward-missing">
           {it.missing!.length === 1 ? `${it.missing![0]} was no longer available and was not forwarded.`
@@ -2601,7 +2605,7 @@ const entryFolder = (e: OrgInboxEntry) => e.dir === 'out' ? 'sent' : 'inbox'
  *  like a listed one. `unread`: the row is past the read mark. */
 function orgInboxRow(e: OrgInboxEntry, slug: string, unread: boolean): MailRow {
   return {
-    id: e.id, at: e.at, body: e.body, from: e.peer, to: e.peer, _by: e.by, _delivered: e.dir === 'in' ? e.delivered_to : undefined,
+    id: e.id, at: e.at, body: e.body, from: e.peer, to: e.peer, _by: e.by, _ours: e.dir === 'out' || undefined, net_hub: e.net_hub, _delivered: e.dir === 'in' ? e.delivered_to : undefined,
     // read by id, an inbound row names its holders' copies and which were read (mailboxviews.ts)
     ...((e as { copies?: unknown }).copies ? { copies: (e as { copies?: unknown }).copies } : {}),
     kind: e.dir === 'in' ? 'message' : 'reply', _wait0: unread,

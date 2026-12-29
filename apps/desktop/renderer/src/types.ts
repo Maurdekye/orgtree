@@ -230,6 +230,9 @@ export interface MailEntry {
   /** The hub thread outside mail lies in (a holder's copy or a project's job of mail in a thread). Absent for the
    *  main conversation, for mail that is not hub mail and from an older engine. */
   thread?: string
+  /** The hub row that brought this mail from outside: whose hub a feed mention in it may name (canvas/feedrefs.ts
+   *  `FeedText`). Absent for other mail and from an older engine. */
+  net_hub?: string | null
   /** One message of the user's inbox, from its by-id lookup: still pending (not read). Only that box keeps per-message read
    *  state, so no other box's lookup carries it (canvas/mailrefs.ts: an @mail: link's unread flare). */
   unread?: boolean
@@ -285,6 +288,8 @@ export interface OrgInboxEntry {
   id: string
   dir: 'in' | 'out'
   peer: string
+  /** the hub row that brought it (`dir` in) */
+  net_hub?: string | null
   body: string
   at: string
   by?: string
@@ -463,6 +468,8 @@ export interface NetPeer {
    *  no sha256) and the owner token pictures are bound to */
   picture?: { revision: string; sha256: string | null; width: number; height: number; bytes: number } | null
   picture_owner?: string
+  /** this address is the organization `<slug>` on this PC */
+  local_org?: string | null
   /** user spec 2026-08-05: which transports resolve this recipient —
    *  derived server-side from the same data the bare-name resolver uses */
   transports?: string[]
@@ -501,6 +508,10 @@ export interface NetHub {
   /** the hub's own id, full, as its `/healthz` reports it (Mail hub feeds, 4.14.0): feed mentions name a hub by it
    *  (`@feed:<first hex digits>/<slug>`) and Hubchat's feed link carries it. Absent until read, and on older engines. */
   hub_id?: string | null
+  /** the short name the hub announces, which stands for it in feed mentions (`@feed:star-hub/<slug>`), and its earlier
+   *  ones, which still work. Absent: it announces none, and mentions keep the id form. */
+  hub_slug?: string | null
+  hub_former_slugs?: string[] | null
   /** the most posts a feed subscription may ask for on this hub, when it advertises it (Mail hub 2.11.0) */
   max_feed_history?: number | null
   /** Mail hub 2.10.0 access-token state (never carries raw tokens). */

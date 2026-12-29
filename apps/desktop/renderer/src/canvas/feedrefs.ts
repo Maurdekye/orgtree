@@ -5,11 +5,14 @@
 // through their tools. This module holds what the desktop knows of the org's feeds (the engine's `org_inbox.feeds`
 // and the hubs of the `net` group) and decides one `@feed:` mention against it.
 //
-// THE MENTION (K18, ruled 2026-12-17): `@feed:<hub>/<slug>`. The hub part is the hub's id (its UUID from /healthz)
-// in lowercase hex without hyphens, cut to 8 characters; when two of the WRITER's hubs share those, it grows 4 at a
-// time up to 32. A reader resolves it as a prefix of the hyphen-free id of one of ITS OWN hubs: no match, or a match
-// on more than one, makes the chip unavailable with the reason. Never a guess, never a connection to a hub because a
-// message named it. `@feed:<slug>` alone (typed by hand) means the one hub of the org with a feed of that slug.
+// THE MENTION (K18, as replaced 2026-12-29): `@feed:<hub>/<slug>`. The hub part is the short name the hub announces,
+// `star-hub`; when another of the WRITER's hubs has or once had that name, digits of the hub's id follow it,
+// `star-hub_c4d1e2`. A hub that announces none keeps the id form, 8 or more digits of its id, as every mention
+// written before. A reader resolves it among ITS OWN hubs: id digits decide alone, as a prefix of the hyphen-free id;
+// a name alone means the hubs that have or once had it, and in SOMEBODY ELSE's text only those their writer is on
+// (`FeedText`), because another hub elsewhere may have the same name. No match, or more than one, makes the chip
+// unavailable with the reason. Never a guess, never a connection to a hub because a message named it. `@feed:<slug>`
+// alone (typed by hand) means the hub that carried the text, else the one hub of the org with a feed of that slug.
 //
 // THE CLICK (6.1; lead's ruling 2026-12-17, K19): with Hubchat installed, `hubchat://feed?hub=<full hub id>&feed=
 // <slug>`, which Hubchat opens inspected (never subscribed, never created); without it, the org mailbox window's
@@ -34,7 +37,19 @@ export interface FeedHub {
   name?: string | null
   address?: string
   features?: readonly string[]
+  /** the short name the hub announces, and its earlier ones; absent: it announces none */
+  hub_slug?: string | null
+  hub_former_slugs?: readonly string[] | null
+  /** false: turned off for this org; it keeps its name (K18), so no other hub with that name opens instead */
+  enabled?: boolean
+  /** the people and organizations on it (`net.hubs[].roster`): where the writer of a text is known to be */
+  roster?: readonly { slug: string; local_org?: string | null }[] | null
 }
+type HubNames = Pick<FeedHub, 'hub_id' | 'hub_slug' | 'hub_former_slugs'>
+
+/** Where a text with mentions comes from, when somebody outside the org wrote it: its writer's address (`@net:…`,
+ *  `@org:…`) and the hub row that carried it. Neither: the org's own text (its agents, projects and user). */
+export interface FeedText { from?: string | null; via?: string | null }
 
 /** The hub's id as the mention grammar spells it: lowercase hex without hyphens, or null when it is not 32 hex
  *  digits (then no mention can name it). */
@@ -43,52 +58,74 @@ export function bareHubId(hubId: string | null | undefined): string | null {
   return /^[0-9a-f]{32}$/.test(h) ? h : null
 }
 
-/** THE WRITER'S HUB PART (K18): 8 hex characters of the hub's id, 4 more at a time while another of `others`
- *  shares them, at most all 32. `others` may contain `hubId` itself. */
-export function feedHubPart(hubId: string, others: readonly (string | null | undefined)[]): string | null {
-  const own = bareHubId(hubId)
+/** Is `s` a short name a hub may have (K18)? Lowercase letters and digits in groups joined by single hyphens, 1 to 32
+ *  characters, and never 8 or more that are all hex digits: those read as an id. */
+export const validHubSlug = (s: string): boolean =>
+  s.length <= 32 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s) && !/^[0-9a-f]{8,}$/.test(s)
+
+/** Has or had this hub the short name `slug`? */
+const hubNamed = (h: HubNames, slug: string): boolean => h.hub_slug === slug || !!h.hub_former_slugs?.includes(slug)
+
+/** THE WRITER'S HUB PART (K18): the hub's short name alone; when another of `others` has or once had it, `_` and 6
+ *  digits of the hub's id, 4 more at a time while one of those shares them. A hub without a short name: 8 digits of
+ *  its id, 4 more at a time while any of `others` shares them. At most all 32; `others` may hold the hub itself. */
+export function feedHubPart(hub: HubNames, others: readonly HubNames[]): string | null {
+  const own = bareHubId(hub.hub_id)
   if (!own) return null
-  const rest = others.map(bareHubId).filter((h): h is string => !!h && h !== own)
-  for (let len = 8; len < 32; len += 4) {
-    const part = own.slice(0, len)
-    if (!rest.some(h => h.startsWith(part))) return part
-  }
-  return own
+  const slug = hub.hub_slug && validHubSlug(hub.hub_slug) ? hub.hub_slug : null
+  const rest = others.filter(h => !slug || hubNamed(h, slug)).map(h => bareHubId(h.hub_id)).filter((h): h is string => !!h && h !== own)
+  if (slug && !rest.length) return slug
+  let len = slug ? 6 : 8
+  while (len < 32 && rest.some(h => h.startsWith(own.slice(0, len)))) len += 4
+  return (slug ? slug + '_' : '') + own.slice(0, len)
 }
 
 /** The full mention of a feed, as Copy reference and the mention menu write it; null for a hub without a usable id. */
-export function feedMention(hubId: string, slug: string, others: readonly (string | null | undefined)[]): string | null {
-  const part = feedHubPart(hubId, others)
+export function feedMention(hub: HubNames, slug: string, others: readonly HubNames[]): string | null {
+  const part = feedHubPart(hub, others)
   return part && slug ? `@feed:${part}/${slug}` : null
 }
 
-/** THE READER (K18): the one hub of `hubs` whose hyphen-free id starts with `part`. One hub saved under two URLs
- *  is still one hub (the first of its rows). */
-export function resolveFeedHub<H extends FeedHub>(part: string, hubs: readonly H[]):
-  { hub: H } | { none: true } | { ambiguous: string[] } {
+/** THE READER (K18): the one hub of `hubs` a hub part names. Id digits decide alone, as a prefix of the hyphen-free
+ *  id. A short name alone: the hubs that have or once had it; in somebody else's text (`writer`: the hub rows its
+ *  writer is known to be on) only those and `via`, the hub that carried it. One hub saved under two URLs is still
+ *  one hub (the first of its rows). */
+export function resolveFeedHub<H extends FeedHub>(part: string, hubs: readonly H[],
+  text: { writer?: readonly string[] | null; via?: string | null } = {}):
+  { hub: H } | { none: true } | { unproven: true } | { ambiguous: string[] } {
   const want = String(part ?? '').toLowerCase()
-  const hits = hubs.filter(h => { const id = bareHubId(h.hub_id); return !!id && !!want && id.startsWith(want) })
+  const key = (h: FeedHub) => bareHubId(h.hub_id) ?? h.id
+  const digits = /^(?:.*_)?([0-9a-f]+)$/.exec(want)?.[1]
+  const byId = digits && (want.includes('_') || /^[0-9a-f]{8,}$/.test(want)) ? digits : null
+  let hits = hubs.filter(h => byId ? !!bareHubId(h.hub_id)?.startsWith(byId) : !!want && hubNamed(h, want))
   if (!hits.length) return { none: true }
+  if (!byId && text.writer) {
+    const there = new Set(hubs.filter(h => h.id === text.via || text.writer!.includes(h.id)).map(key))
+    hits = hits.filter(h => there.has(key(h)))
+    if (!hits.length) return { unproven: true }
+  }
   if (new Set(hits.map(h => bareHubId(h.hub_id))).size > 1) return { ambiguous: hits.map(h => h.id) }
   return { hub: hits[0]! }
 }
 
 /** Why a mention names no hub, in the shared fixture's words (its `_reasons`) with the org as the reader. */
-export type FeedMentionError = 'no_hub' | 'ambiguous' | 'missing'
+export type FeedMentionError = 'no_hub' | 'ambiguous' | 'missing' | 'unproven'
 export const FEED_MENTION_REASON: Record<FeedMentionError, string> = {
   no_hub: "not on a hub this org is connected to",
   ambiguous: "matches more than one of this org's hubs",
   missing: "no feed with that name on this org's hubs",
+  unproven: "this org is on a hub with this name, but the writer isn't, so this may be a different one",
 }
 
 /** Which of the reader's `hubs` a mention names (the shared fixture's `resolve` rows). The full form by its hub
  *  part; the bare `@feed:<slug>` by `via`, the hub row that carried the message (whether or not the feed turns out
- *  to exist there), else by `feeds` (hub row id -> the slugs known there): the one hub that has it. */
+ *  to exist there), else by `feeds` (hub row id -> the slugs known there): the one hub that has it. `writer`: the hub
+ *  rows the writer of somebody else's text is known to be on; absent for the org's own text. */
 export function resolveFeedMention<H extends FeedHub>(ref: TypedRef, hubs: readonly H[],
-  opts: { via?: string | null; feeds?: ReadonlyMap<string, readonly string[]> | null } = {}): { hub: H } | { error: FeedMentionError } {
+  opts: { via?: string | null; writer?: readonly string[] | null; feeds?: ReadonlyMap<string, readonly string[]> | null } = {}): { hub: H } | { error: FeedMentionError } {
   if (ref.hub) {
-    const found = resolveFeedHub(ref.hub, hubs)
-    return 'hub' in found ? found : { error: 'none' in found ? 'no_hub' : 'ambiguous' }
+    const found = resolveFeedHub(ref.hub, hubs, opts)
+    return 'hub' in found ? found : { error: 'none' in found ? 'no_hub' : 'unproven' in found ? 'unproven' : 'ambiguous' }
   }
   if (opts.via) {
     const hub = hubs.find(h => h.id === opts.via)
@@ -157,7 +194,18 @@ export function setHubFeeds(org: string, value: { feeds?: readonly HubFeed[] | n
 
 /** Everything a rendered feed surface depends on, in one string, so an unchanged poll touches nothing. */
 function feedsSig(k: Known): string {
-  return JSON.stringify([k.feeds, k.threads, k.hubs.map(h => [h.id, h.hub_id ?? null, h.name ?? null, h.address ?? null, h.features ?? null])])
+  return JSON.stringify([k.feeds, k.threads, k.hubs.map(h => [h.id, h.hub_id ?? null, h.name ?? null, h.address ?? null, h.features ?? null, h.enabled !== false,
+    // who is on it matters only where a short name can be written
+    ...(h.hub_slug ? [h.hub_slug, h.hub_former_slugs ?? null, (h.roster ?? []).map(p => p.local_org ? [p.slug, p.local_org] : p.slug)] : [])])])
+}
+
+/** The hub rows whose people include the writer `from` of a text; null for the org's own text (an agent, a project,
+ *  the user). */
+function writerHubs(hubs: readonly FeedHub[], from: string | null | undefined): string[] | null {
+  const m = /^@(net|org|feed):(.*)$/i.exec((from ?? '').trim())
+  if (!m) return null
+  const who = m[2]!.toLowerCase()
+  return hubs.filter(h => h.roster?.some(p => (m[1]!.toLowerCase() === 'org' ? p.local_org : p.slug)?.toLowerCase() === who)).map(h => h.id)
 }
 
 export function hubFeedsOf(org: string): Known | undefined { return known.get(org) }
@@ -341,14 +389,15 @@ function readyAnswer(org: string, k: Known, hub: FeedHub, slug: string, feed: Hu
   const where = hubWord(hub)
   // a gone feed keeps the last name known for it (K23)
   if (feed?.gone) return { outcome: 'absent', hub: hub.id, label: (feed.name ?? '').trim() || `#${slug}`, title: `#${slug} was removed from ${where}` }
-  const full = feed?.ref || feedMention(hub.hub_id ?? '', slug, k.hubs.map(h => h.hub_id)) || undefined
+  const full = feed?.ref || feedMention(hub, slug, k.hubs) || undefined
   const name = (feed?.name ?? found?.name ?? '').trim()
   const picture = feedPicture(org, hub.id, slug, feed ? feed.picture : found?.picture)
   const bound = (k.threads ?? []).filter(t => sameFeed(t, { hub: hub.id, hub_id: hub.hub_id, slug })).map(t => t.agent)
   return {
     outcome: 'ready', label: name || `#${slug}`,
     // who is bound to it, as a contact thread's hover says (hubthreads.ts `threadTitle`)
-    title: `#${slug} · ${where} · Open feed` + (bound.length ? `\nBound to ${bound.join(', ')}` : ''),
+    // the hub's short name and address: what tells it from another hub with that name
+    title: `#${slug} · ${where}${hub.enabled === false ? ' (turned off)' : ''} · Open feed` + (hub.hub_slug ? `\n${[hub.hub_slug, hub.address].filter(Boolean).join(' · ')}` : '') + (bound.length ? `\nBound to ${bound.join(', ')}` : ''),
     hub: hub.id, ...(hub.hub_id ? { hubId: hub.hub_id } : {}), ...(full ? { full } : {}), ...(feed ? { feed } : {}),
     ...(!feed && name ? { name } : {}), ...(picture ? { picture } : {}),
   }
@@ -359,7 +408,8 @@ function readyAnswer(org: string, k: Known, hub: FeedHub, slug: string, feed: Hu
  *  that can't answer. */
 function lookedUpAnswer(org: string, k: Known, ref: TypedRef, hub: FeedHub | null, fallback: () => FeedRefAnswer): FeedRefAnswer {
   const slug = ref.id
-  const token = ref.hub ? `@feed:${ref.hub}/${slug}` : `@feed:${slug}`
+  // the engine reads a mention as the org's own text: the hub found here goes in its full form, not as it was written
+  const token = (ref.hub && hub && feedMention(hub, slug, k.hubs)) || (ref.hub ? `@feed:${ref.hub}/${slug}` : `@feed:${slug}`)
   const item = lookedUp(org, token)
   if (item === 'pending') {
     return { outcome: 'pending', label: `#${slug}`, ...(hub ? { hub: hub.id } : {}),
@@ -374,14 +424,15 @@ function lookedUpAnswer(org: string, k: Known, ref: TypedRef, hub: FeedHub | nul
 
 /** THE VERDICT ON ONE MENTION in `org`, from what the desktop knows. A feed the org does not use on a hub that has
  *  feeds is still a control, labelled `#slug`: the destination (Hubchat, or the Feeds tab) is the one that looks.
- *  `via`: the hub row that carried the text, where a surface knows it (a feed post), for the bare form. */
-export function feedRefAnswer(org: string, ref: TypedRef, via?: string | null): FeedRefAnswer {
+ *  `text`: who wrote it and which hub row carried it, where a surface shows somebody else's text (a mail from outside, a
+ *  feed post). */
+export function feedRefAnswer(org: string, ref: TypedRef, text: FeedText = {}): FeedRefAnswer {
   const k = known.get(org)
   if (!k) return { outcome: 'pending', title: "still finding this org's feeds" }
   const slug = ref.id
   const feeds = new Map<string, string[]>()
   for (const f of k.feeds) if (!f.gone) feeds.set(f.hub, [...(feeds.get(f.hub) ?? []), f.slug])
-  const found = resolveFeedMention(ref, k.hubs, { via, feeds })
+  const found = resolveFeedMention(ref, k.hubs, { via: text.via, writer: writerHubs(k.hubs, text.from), feeds })
   if ('error' in found) {
     const absent = (): FeedRefAnswer => ({ outcome: 'absent', title: `#${slug}: ${FEED_MENTION_REASON[found.error]}` })
     // a bare `@feed:<slug>` that no hub in the list has: the engine may find it on one of the org's hubs
@@ -400,6 +451,12 @@ export function openFeedRef(org: string, ref: TypedRef): boolean {
   const a = feedRefAnswer(org, ref)
   if (a.outcome !== 'ready' || !a.hub) return false
   return openFeed(a.hub, ref.id, a.hubId)
+}
+
+/** Open the feed a drawn chip shows: by the full mention it was decided to, so a short name in somebody else's text
+ *  is not read again as the org's own. */
+export function openResolvedFeed(org: string, r: { ref: TypedRef; outcome: RefOutcome; feed?: { full?: string } }): boolean {
+  return r.outcome === 'ready' && openFeedRef(org, (r.feed?.full && parseRef(r.feed.full)) || r.ref)
 }
 
 /** Open the feed `slug` of the hub row `hub` (Hubchat with the full id `hubId`, else the Feeds tab). */

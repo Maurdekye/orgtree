@@ -66,7 +66,7 @@ import { fmtAge, fmtFull } from '../timefmt'
 import { buildMentionIndex } from './workrefs'
 import type { MentionIndex } from './workrefs'
 import { ForegroundViewContext, agentChat, openThreadRef, refToken, resolveRef, useAgentOutcome, useFeedRefs, useThreadRefs } from './reflinks'
-import { openFeedRef } from './feedrefs'
+import { openResolvedFeed } from './feedrefs'
 import { DocketDescription } from './docketdesc'
 import { useContextMenu } from './contextmenu'
 import { useRowCopy } from './rowcopy'
@@ -1238,7 +1238,7 @@ export function DocketModal({ slug, toast, close, tree, onFocusAgent,
   const refWorld = useMemo<RefWorld>(() => {
     // apps and panels open from anywhere (`useRefRoutes`): one engine request; a hub thread opens in the window's
     // org mailbox, and its own verdict says "not from here" where the window has none (`thread` below)
-    // a feed opens in Hubchat or the window's org mailbox (feedrefs.ts `openFeedRef`), from anywhere
+    // a feed opens in Hubchat or the window's org mailbox (feedrefs.ts `openResolvedFeed`), from anywhere
     const handles = new Set<RefKind>(['item', 'agent', 'doc', 'app', 'panel', 'thread', 'feed'])
     if (onOpenMail) handles.add('mail')
     return {
@@ -1369,7 +1369,7 @@ export function DocketModal({ slug, toast, close, tree, onFocusAgent,
     else if (r.ref.kind === 'mail') onOpenMail?.(r.ref)
     else if (r.ref.kind === 'app' || r.ref.kind === 'panel') openAppRef(slug, r.ref)
     else if (r.ref.kind === 'thread') openThreadRef(r.ref)
-    else if (r.ref.kind === 'feed') openFeedRef(slug, r.ref)
+    else if (r.ref.kind === 'feed') openResolvedFeed(slug, r)
   }, [goToItem, onFocusAgent, onOpenMail, onOpenDoc, slug, linkChat])
 
   // the flash is a hint, not a state: it clears itself and never survives to
