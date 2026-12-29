@@ -172,9 +172,17 @@ pub fn next_of(engine: &Engine, tier: &str, account: Option<&str>, pin: Option<&
 }
 
 /// The harness of a language model server or an OpenRouter key changed: the seats that follow it are shown with the one
-/// their next turn runs on (`next_harness` in the tree), which the feed reads again for each.
+/// their next turn runs on (`next_harness` in the tree), which the feed reads again for each. The change itself is saved
+/// already, so a failure here is only logged.
 #[logged]
-pub async fn followers_changed(engine: &Engine) -> Result<()> {
+pub async fn followers_changed(engine: &Engine) {
+    if let Err(e) = refresh_followers(engine).await {
+        tracing::warn!(error = %format!("{e:#}"), "the agents that follow a changed harness could not be refreshed on screen");
+    }
+}
+
+#[nolog]
+async fn refresh_followers(engine: &Engine) -> Result<()> {
     let client = engine.db.get().await?;
     let rows = client.query("SELECT org_id, id FROM ot.agents WHERE state = 'live' AND provider IN ('openrouter', 'langserver')
         AND NOT coalesce((extra->>'harness_pin')::boolean, false)", &[]).await?;

@@ -901,7 +901,7 @@ impl std::fmt::Debug for UpdateKeyBody {
 pub async fn openrouter_key_update(State(e): State<Arc<Engine>>, Path(id): Path<String>, Json(b): Json<UpdateKeyBody>) -> ApiResult<Json<Value>> {
     tracing::info!(key = %id, replace = b.key.is_some(), label = ?b.label, harness = ?b.harness, "update OpenRouter key");
     crate::openrouter::update_key(&e, &id, b.key.as_deref(), b.label.as_deref(), b.harness.as_deref()).await?;
-    if b.harness.is_some() { crate::harnesses::followers_changed(&e).await?; }
+    if b.harness.is_some() { crate::harnesses::followers_changed(&e).await; }
     let replaced = b.key.as_deref().is_some_and(|k| !k.trim().is_empty());
     openrouter_keys_mutated(&e, replaced.then_some(id.as_str())).await;
     Ok(Json(crate::openrouter::doc(&e, false).await))
