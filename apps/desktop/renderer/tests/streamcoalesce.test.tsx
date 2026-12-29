@@ -33,6 +33,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ingestStream, resetConvos, useConvo } from '../src/convo'
 import type { Convo } from '../src/convo'
+import { STEP_MS, setDrawnBySoftware } from '../src/slowmotion'
 
 const SL = 'org'
 const ND = 'streamer'
@@ -142,4 +143,20 @@ test('a thought coalesces the same way and keeps its cap', { timeout: 8_000 }, a
   // 50 x 100 chars is 5000, well past the 2000-char cap the thought is held to
   assert.equal(m.snap.thinking.length, 2000,
     'the cap applies to the coalesced text, not to each token')
+})
+
+test('without a graphics card the text of a stream is drawn once per slow step, and nothing is lost (GitHub #15)',
+  { timeout: 8_000 }, async (t) => {
+  useFakeClock()
+  const m = await mounted()
+  setDrawnBySoftware(true)
+  t.after(async () => { setDrawnBySoftware(false); await m.view.unmount(); resetConvos(); realClock() })
+  await advance(STEP_MS)
+  m.reset()
+  // one token per frame for a little less than one step: a render each with a card, none yet here
+  for (let i = 0; i < 5; i++) { await delta('b'); await advance(FRAME) }
+  assert.equal(m.renders, 0, 'the frames of the screen do not draw it')
+  await advance(STEP_MS)
+  assert.equal(m.renders, 1, 'the step draws all of it at once')
+  assert.ok(m.snap.draft.endsWith('bbbbb'), `every token is there: ${m.snap.draft}`)
 })
