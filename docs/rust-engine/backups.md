@@ -46,6 +46,11 @@ restic itself is not used because on Windows it blocks renaming and deleting a f
   priority: beside a build that kept all processors busy, that one got 9 seconds of computing time in 19 minutes.
 - **Do not pipe `pg_basebackup` on Windows.** It writes its output as text and damages it.
 
+- **One process writes** to a backup folder (`orgtree.lock`); reading needs no lock, so the list opens during a
+  backup. Without it, opening the list deleted what the running backup had half written.
+- **Two installations may share a folder.** Each one's backups carry its `series` (`ot.kv`), and old ones are chosen
+  for deletion per series. Together, the later one of a day would push out the other's.
+
 ## The database
 
 `pg_backup_start`, read the files, `pg_backup_stop`, then the log files in between and the `backup_label`: two parts,
@@ -75,7 +80,19 @@ A version with new migrations stops the cluster once at its first start, copies 
 again. The last two copies are kept. Without room for it the update goes on, and the reason is kept in `ot.kv`
 (`before_update_copy_failed`). `copy_before_update: false` under `backups` in the app settings turns it off.
 
+`orgtree-engine backup go-back` puts the newest copy in place while no engine runs. The data counts as restored:
+organizations start stopped, and the hub moves its numbers ahead.
+
+## Without the desktop
+
+`backup/cli.rs`: `orgtree-engine backup …`. What needs the running engine goes through its HTTP interface with the
+operator's token, so it works for the standalone engine; `restore` and `go-back` need no engine and refuse a data folder
+that one is using. The recovery key comes from `ORGTREE_BACKUP_KEY` or is typed in, never from the command line.
+
 ## Bringing a backup back
+
+An interrupted restore goes on when it is started again with the same backup and folder (`.restoring.json`); an engine
+refuses to start in such a folder.
 
 Nothing in use is overwritten. Everything goes into a new folder; the restored cluster is started there, all its tables
 and B-tree indexes are checked (`amcheck`, rolled back), and only then may the data folder be switched, as **Data

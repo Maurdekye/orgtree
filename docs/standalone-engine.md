@@ -158,22 +158,43 @@ named token instead ([Give each client its own token](#give-each-client-its-own-
 and give an app or script that only needs to look at one org a read-only
 **viewer** token ([viewer tokens](#give-an-app-or-script-read-only-access-to-one-org-viewer-tokens)).
 
-**Upgrade.** Back up first (below), then pull the new tag and recreate the
+**Upgrade.** Make a backup first (below), then pull the new tag and recreate the
 container on the same volume: `docker pull ghcr.io/maurdekye/orgtree-engine:<version>`,
 `docker stop -t 60 orgtree-engine && docker rm orgtree-engine`, then the same
-`docker run` with the new tag. The engine migrates the database on start; keep
-the backup, since an older engine is not guaranteed to open a newer data root.
+`docker run` with the new tag. The engine migrates the database on start, and
+an older engine is not guaranteed to open a newer data root.
 
-**Backup.** Stop the container (`docker stop -t 60 orgtree-engine`, so
-PostgreSQL shuts down cleanly), copy the volume, start it again:
+**Backup.** The engine saves its whole data folder while it and the agents keep
+working. Give the container a second volume, on another disk if you can (add
+`-v /mnt/other/orgtree-backups:/backup` to `docker run`; the folder must belong
+to uid 1000), then choose it once:
 
 ```sh
-docker run --rm -v orgtree-data:/data -v "$PWD":/backup debian:bookworm-slim \
-  tar -czf /backup/orgtree-data-$(date +%F).tar.gz -C /data .
+docker exec orgtree-engine orgtree-engine backup place /backup   # prints the recovery key: keep it elsewhere
+docker exec orgtree-engine orgtree-engine backup now             # the first one
 ```
 
-Restore into an empty volume the same way with `tar -xzf`, preserving owners
-(the `orgtree` user, uid 1000).
+From then on there is one every night at 04:00 (the container's time), and the
+last 7 daily and 4 weekly ones are kept. Only what changed is stored again.
+`backup set --at 02:30`, `backup status`, `backup list` and `backup check <backup>`
+do what they say; `backup help` lists everything.
+
+Bring everything back into a new, empty volume; it asks for the recovery key:
+
+```sh
+docker run --rm -it -v orgtree-data-new:/data -v /mnt/other/orgtree-backups:/backup \
+  --entrypoint orgtree-engine ghcr.io/maurdekye/orgtree-engine:<version> backup restore --from /backup
+```
+
+Then start the container on the new volume. Every organization starts stopped,
+so that no agent acts on mail that was answered long ago. An interrupted restore
+goes on where it was when you run the same command again.
+
+**Going back after an update.** Before an update that changes the database, the
+engine keeps a copy of it. Stop the container, then
+`docker run --rm -v orgtree-data:/data --entrypoint orgtree-engine <new image> backup go-back`,
+and start the container with the older tag. What happened since the update is
+missing then.
 
 **More:** [Run in Docker](#run-in-docker), [the agents image](#the-agents-image),
 [Connect through MCP or HTTP](#connect-through-mcp-or-http),
