@@ -1,7 +1,8 @@
 //! Backups of the whole data folder while Orgtree and its agents keep working
 //! (docs/rust-engine/backups.md). This file makes one backup; `helper` talks
 //! to the program that reads and stores, `database` copies the running
-//! cluster, `before_update` is the quick copy that undoes an update.
+//! cluster, `before_update` is the quick copy that undoes an update, and
+//! `restore` brings a backup back.
 //!
 //! The database is saved first and the folders after it: a file the database
 //! speaks of is then in the backup too.
@@ -9,6 +10,7 @@ pub mod before_update;
 pub mod database;
 pub mod helper;
 mod left_out;
+pub mod restore;
 #[cfg(test)]
 mod cluster_tests;
 
@@ -24,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 /// useful to it while it runs, or a backup itself.
 const NOT_SAVED: &[&str] = &[
     "shared-skills", "diagnostics", "host-logs", "crash_reports", "credential-adapters", ".import-staging", "import-jobs",
-    "pg/cluster/data", "pg/cluster/log", "pg/before-update", "profiles/opencode-discovery",
+    "pg/cluster/data", "pg/cluster/log", "pg/before-update", "pg/replaced", "backup-restored.json", "profiles/opencode-discovery",
     // tells two installations apart, so a restored one makes its own (install_id.rs)
     "install.json",
     ".port", ".desktop-engine.lock", "engine-attach.json", "boot-host.lock", "core-handover.lock", "mailhub/hub.pid", "mailhub/hub.log", "mailhub/hub.log.1",

@@ -623,6 +623,7 @@ async fn start_now(engine: &Arc<Engine>) {
         .env("HUB_DATABASE_URL", &db.url)
         .env("HUB_DATABASE_PASSWORD", &db.password)
         .env("HUB_DB_POOL", HUB_DB_POOL)
+        .envs(crate::backup::restore::hub_id(&engine.cfg).map(|id| ("HUB_RESTORED", id)))
         // mail is kept until its owners delete it unless the user chose a
         // number of days, and an idle address stays listed (rulings 8 October)
         .env_remove("HUB_RETENTION_DAYS")

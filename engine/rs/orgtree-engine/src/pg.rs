@@ -312,6 +312,13 @@ fn pick_pg_port(cluster_dir: &Path) -> u16 {
         .unwrap_or(55433)
 }
 
+/// Does no running PostgreSQL own this folder?
+#[logged]
+pub fn stopped(data_dir: &Path) -> bool {
+    let pid = std::fs::read_to_string(data_dir.join("postmaster.pid")).ok().and_then(|t| t.lines().next()?.trim().parse::<u32>().ok()).unwrap_or(0);
+    pid == 0 || !winproc::process_alive(pid) || !is_postgres(pid)
+}
+
 #[logged]
 fn clear_stale_postmaster_pid(data_dir: &Path) -> Result<()> {
     let pidfile = data_dir.join("postmaster.pid");

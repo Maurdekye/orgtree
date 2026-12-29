@@ -207,6 +207,7 @@ async fn run(cfg: Config) -> Result<()> {
     let listener = launch::bind_port(&cfg.data_root, cfg.bind, cfg.port).context("could not bind the engine port")?;
     let port = listener.local_addr()?.port();
 
+    backup::restore::swap_if_waiting(&cfg)?;
     let mut cluster = pg::Cluster::start_observed(&cfg, &progress, &startup.cancelled).await?;
     if let Err(e) = backup::before_update::if_owed(&cfg, &mut cluster, &progress, &startup.cancelled).await {
         cluster.stop().await;
@@ -249,6 +250,7 @@ async fn run_with_cluster(
     let pool = cluster.pool(pg::ENGINE_DB, 48)?;
 
     data_relocate::run_if_needed(&cfg, &pool, progress).await?;
+    backup::restore::first_start(&cfg, &mut *pool.get().await?).await?;
     importer::run_if_needed(&cfg, cluster, &pool, progress).await?;
     // before any watchdog starts, so an imported passive dog never wakes its owner
     import_dogmemo::run_once(&cfg, cluster, &pool).await;

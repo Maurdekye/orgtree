@@ -9,6 +9,7 @@ that code. [decided: user 2026-12-29 mbf370ba21ee4, mb2406c5c0d8a, mb96f70f4d804
 | The running database | `backup/database.rs` |
 | Conversations of organizations that are left out | `backup/left_out.rs` |
 | The copy before an update | `backup/before_update.rs` |
+| Bringing a backup back | `backup/restore.rs` |
 | Talking to the helper | `backup/helper.rs` |
 | Reading, storing, checking, restoring | `engine/rs/orgtree-backup` (a program of its own) |
 
@@ -41,7 +42,8 @@ restic itself is not used because on Windows it blocks renaming and deleting a f
 - **Hold SQLite databases that are in use** with an open read transaction while the file and its `-wal` are read. Only
   those with a `-shm` beside them: opening one that nobody uses would create files.
 - **Do not use Windows' background mode.** It limits a process to 32 MB of memory. `quiet.rs` lowers the CPU and disk
-  priority instead, uses a quarter of the processors, and pauses longer than it works while the computer is busy.
+  priority instead, uses a quarter of the processors, and pauses longer than it works while the computer is busy. Not the lowest CPU
+  priority: beside a build that kept all processors busy, that one got 9 seconds of computing time in 19 minutes.
 - **Do not pipe `pg_basebackup` on Windows.** It writes its output as text and damages it.
 
 ## The database
@@ -72,6 +74,23 @@ chats, tickets and settings are always in.
 A version with new migrations stops the cluster once at its first start, copies it to `pg/before-update/` and starts it
 again. The last two copies are kept. Without room for it the update goes on, and the reason is kept in `ot.kv`
 (`before_update_copy_failed`). `copy_before_update: false` under `backups` in the app settings turns it off.
+
+## Bringing a backup back
+
+Nothing in use is overwritten. Everything goes into a new folder; the restored cluster is started there, all its tables
+and B-tree indexes are checked (`amcheck`, rolled back), and only then may the data folder be switched, as **Data
+location** does it. The database alone goes to `pg/restored-<id>` and takes its place at the next start
+(`pg/swap.json`); the one that was in use stays in `pg/replaced`.
+
+The first start on restored data finds `.backup-restored.json`. Before any organization is loaded, each one gets the
+**Stop all** latch, its panels and watchdogs stop, and its event log gets `backup_restored`. An organization that was
+left out of the backup gets a note in its empty folder.
+
+The hosted hub is started with `HUB_RESTORED=<id>`, new for each restore. It then moves its numbers ahead once.
+**Without a hub that knows this, a restore can make apps delete newer messages**; a test holds the pinned hub to it.
+[verified: mailhub-opus 2026-12-29, Mail hub `25b332b`]
+
+A backup with a migration or hub schema this version does not know is refused, with the version it needs.
 
 ## Tests
 
