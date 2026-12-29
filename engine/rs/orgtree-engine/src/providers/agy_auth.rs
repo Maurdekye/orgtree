@@ -340,8 +340,8 @@ impl std::fmt::Display for Failure {
             Self::NotIsolated => "this Antigravity account is signed in as the same Google account as the default Antigravity sign-in: \
                 Antigravity did not keep the two sign-ins apart, so Orgtree will not run it; sign this account in again in its own terminal",
             Self::UnsupportedVersion => "secondary Antigravity accounts require Antigravity CLI 1.5.30 or newer; update the Antigravity CLI or use an API key",
-            Self::BeforeSignIn => "Waiting for you to sign in to Windows: Google agents start by themselves once you have signed in",
-            Self::SignInUnknown => "Waiting for your Windows sign-in: Windows can't say whether you are signed in. If you are, open the Orgtree app and this agent starts by itself",
+            // one text: at a real boot Windows often cannot say yet whether anyone is signed in
+            Self::BeforeSignIn | Self::SignInUnknown => "Waiting for you to sign in to Windows: Google agents start by themselves then. If you are signed in already, open the Orgtree app.",
         })
     }
 }
@@ -500,8 +500,8 @@ fn metadata(engine: &Engine) -> Result<Option<Stamp>, Failure> {
 }
 
 /// Why no `agy` may start yet, on any account: before the user's first Windows
-/// sign-in even one with its own file sign-in may look into Credential Manager
-/// (not measured), and one look there costs the user their saved sign-ins.
+/// sign-in even one with its own file sign-in looks into Credential Manager
+/// (agy 1.6.4, 2026-12-29), and one look there costs the user their saved sign-ins.
 #[nolog]
 pub fn held(engine: &Engine) -> Option<Failure> {
     use crate::vault_gate::Vault;
@@ -1854,9 +1854,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// Whether `agy` with its own file sign-in looks into Credential Manager is
-    /// not measured, so before the Windows sign-in it is not started at all:
-    /// not for the check, the version, the models or a turn.
+    /// `agy` with its own file sign-in looks into Credential Manager too, so
+    /// before the Windows sign-in it is not started at all: not for the check,
+    /// the version, the models or a turn.
     #[tokio::test]
     async fn agy_on_an_added_account_waits_for_windows_too() {
         use crate::vault_gate::Reading;
@@ -1879,6 +1879,9 @@ mod tests {
         assert!(blocked_for(&engine, &login).is_some_and(Failure::waits_for_sign_in));
         windows(Reading { signed_in: None, ..boot });
         assert!(matches!(blocked_for(&engine, &login), Some(Failure::SignInUnknown)));
+        for wait in [Failure::BeforeSignIn, Failure::SignInUnknown] {
+            assert_eq!(wait.to_string(), "Waiting for you to sign in to Windows: Google agents start by themselves then. If you are signed in already, open the Orgtree app.");
+        }
 
         windows(Reading { signed_in: Some(true), helper: true, ..boot });
         assert!(blocked_for(&engine, &login).is_none());
