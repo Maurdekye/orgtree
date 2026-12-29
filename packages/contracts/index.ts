@@ -118,7 +118,9 @@ export interface NotificationIdentity { id: string; org: string }
 export interface ViewTarget { kind: 'organization' | 'agent' | 'docket' | 'documents'; org: string; agent?: string; generation?: number }
 export interface WindowLease { key: string; epoch: number; owner: boolean }
 export interface DesktopWindowState { visible: boolean; restoreWindows: boolean }
-export interface DesktopControlsState extends DesktopWindowState { minimized: boolean; maximized: boolean }
+export interface DesktopControlsState extends DesktopWindowState { minimized: boolean; maximized: boolean
+  /** the processor draws the windows, no graphics card does (main/software-drawing.ts); absent from older shells */
+  softwareDrawing?: boolean }
 import type { OrgOpenOutcome, OrgWindowIdentity, StartupMode } from './desktop-window'
 
 export interface DesktopEvent { type: 'engine-status' | 'engine-event' | 'preferences' | 'ownership' | 'update' | 'maintenance' | 'notification-click' | 'taskbar-attention' | 'notification-poll' | 'provider-login-status' | 'main-window-shown' | 'window-state' | 'popout-state' | 'open-org' | 'window-identity' | 'restore-skipped' | 'open-orgs' | 'phone-panel' | 'open-reference' | 'open-invite-file' | 'remote-file-download' | 'data-location-progress'; data: unknown }

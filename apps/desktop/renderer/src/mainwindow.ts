@@ -13,11 +13,13 @@
 // ⚠ UNKNOWN IS "SHOWN". In a plain browser, in a test, or under a shell without these members, nothing ever says
 // otherwise, and every route keeps exactly the behaviour it had before this file existed.
 import { desktop } from './desktop'
+import { followSlowMotion, setDrawnBySoftware } from './slowmotion'
 
 let shown = true
 let watchCount = 0
 let watchGen = 0
 let bridgeOff: (() => void) | null = null
+let motionOff: (() => void) | null = null
 const listeners = new Set<(shown: boolean) => void>()
 
 const syncHiddenClass = (): void => {
@@ -36,7 +38,8 @@ const setShown = (next: boolean): void => {
 }
 
 const apply = (state: unknown): void => {
-  const s = state as { visible?: unknown; minimized?: unknown } | null | undefined
+  const s = state as { visible?: unknown; minimized?: unknown; softwareDrawing?: unknown } | null | undefined
+  if (s && typeof s.softwareDrawing === 'boolean') setDrawnBySoftware(s.softwareDrawing)
   // minimized counts as not on screen: its canvas is as unreachable as a hidden window's
   if (s && typeof s.visible === 'boolean') setShown(s.visible && s.minimized !== true)
 }
@@ -59,6 +62,7 @@ export function watchMainWindow(): () => void {
   let released = false
   if (watchCount++ === 0) {
     const gen = ++watchGen
+    motionOff = followSlowMotion(window, () => shown)
     void bridge.getWindowControlsState?.().then((state) => {
       if (watchCount > 0 && watchGen === gen) apply(state)
     }).catch(() => {})
@@ -74,6 +78,8 @@ export function watchMainWindow(): () => void {
       watchGen++
       bridgeOff?.()
       bridgeOff = null
+      motionOff?.()
+      motionOff = null
       setShown(true)
     }
   }
