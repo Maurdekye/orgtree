@@ -11690,6 +11690,13 @@ button.remote-files-name:hover, button.remote-files-name:focus-visible { color: 
   display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px;
 }
 
+/* App settings › Backups (canvas/backups.tsx) */
+.backup-orgs, .backup-files { list-style: none; margin: 6px 0; padding: 0; max-height: 320px; overflow: auto; font-size: 12.5px; }
+.backup-orgs li, .backup-files li { display: flex; align-items: center; gap: 8px; padding: 3px 0; }
+.backup-orgs li > :first-child, .backup-files li > :nth-child(2) { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+.backup-path .linklike, .backup-files .linklike { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
+.backup-path { font-size: 12.5px; overflow-wrap: anywhere; }
+
 /* Pause CSS animations in natively hidden/minimized main windows (e.g. keepForPanels
    with backgroundThrottling=false) so off-screen windows stop driving compositor swaps
    while JS timers in hidden custom panels and popped-out windows remain awake. */
