@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{anyhow, ensure, Result};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
-use super::{acp, acp_scope, opencode_check, opencode_mail};
+use super::{acp, acp_scope, opencode_check, opencode_launches, opencode_mail};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 use std::time::Duration;
 use tokio::sync::{mpsc, watch};
@@ -281,8 +281,8 @@ pub struct Spec {
 pub struct Launch {
     spec: Option<acp::Spec>,
     pub model: String,
-    /// Only this UUID directory is disposable; never erase persistent sessions.
-    root: PathBuf,
+    /// Only this folder is disposable; never erase persistent sessions.
+    _folder: opencode_launches::Folder,
 }
 
 #[nolog]
@@ -297,9 +297,9 @@ impl Launch {
             "ACP provider URL must be HTTP(S), with credentials supplied separately");
         let profile = &spec.profile;
         std::fs::create_dir_all(profile)?;
-        let root = profile.join(format!("launch-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&root)?;
-        let prepared = (|| {
+        let folder = opencode_launches::Folder::create(profile)?;
+        let root = folder.path();
+        let prepared: Result<acp::Spec> = (|| {
             // An allowlist prevents ambient provider keys, NODE_OPTIONS, plugin
             // configuration, user profile roots and proxy credentials leaking in.
             let mut env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| matches!(k.to_ascii_uppercase().as_str(),
@@ -344,19 +344,12 @@ impl Launch {
                 approval: std::sync::Arc::new(move |method, params| policy.answer(method, params)), host: None,
                 error_detail: false, probe_label: "opencode", on_stderr: None, on_non_json: None })
         })();
-        match prepared {
-            Ok(launch) => Ok(Self { spec: Some(launch), model: format!("orgtree/{}", spec.model), root }),
-            Err(e) => { let _ = std::fs::remove_dir_all(&root); Err(e) }
-        }
+        Ok(Self { spec: Some(prepared?), model: format!("orgtree/{}", spec.model), _folder: folder })
     }
 
     pub fn take_spec(&mut self) -> Result<acp::Spec> {
         self.spec.take().ok_or_else(|| anyhow!("ACP launch was already consumed"))
     }
-}
-
-impl Drop for Launch {
-    fn drop(&mut self) { let _ = std::fs::remove_dir_all(&self.root); }
 }
 
 #[nolog]
@@ -446,11 +439,15 @@ pub async fn check(profile: PathBuf, limit: Duration) -> opencode_check::Outcome
 async fn negotiate(profile: PathBuf, exe: &Path, limit: Duration) -> Result<String> {
     let policy = acp_scope::Policy { cwd:profile.clone(),read:vec![],write:vec![],
         may_write:false,may_shell:false,may_web:false,bypass:false,mcp_tools:vec![],mcp_prefixes:vec![] };
+    let unpacked = opencode_launches::unpacked(&profile)?;
     let mut launch = Launch::prepare(Spec { exe:exe.to_path_buf(),cwd:profile.clone(),profile,
         skills_roots:vec![],skill_names:vec![],
         base_url:"http://127.0.0.1:9/v1".into(),key:"unused-discovery".into(),model:"discovery".into(),
         context:1024,output:1,thinking:Map::new(),identity:String::new(),policy,servers:Map::new(),who:"OpenCode ACP discovery".into(),host:None })?;
-    let (mut child, _events) = acp::Process::spawn(launch.take_spec()?).await?;
+    let mut spec = launch.take_spec()?;
+    // OpenCode unpacks a 6 MB library at each start, and uses the one that is there already
+    spec.env.push(("BUN_TMPDIR".into(), unpacked.to_string_lossy().into_owned()));
+    let (mut child, _events) = acp::Process::spawn(spec).await?;
     let result = child.client.request("initialize",json!({"protocolVersion":1,"clientCapabilities":{},
         "clientInfo":{"name":"Orgtree discovery","version":env!("CARGO_PKG_VERSION")}}),limit).await;
     child.close().await;
