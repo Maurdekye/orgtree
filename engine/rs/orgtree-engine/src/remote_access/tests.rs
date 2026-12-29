@@ -39,10 +39,16 @@ pub(crate) struct Host {
 
 impl Host {
     pub(crate) async fn start(root: &Root) -> Host {
+        Host::start_with(root, json!({})).await
+    }
+
+    /// A host whose app settings are these.
+    pub(crate) async fn start_with(root: &Root, settings: Value) -> Host {
         let mut engine = Engine::for_tests(root.0.clone());
         let e = Arc::get_mut(&mut engine).unwrap();
         e.cfg.desktop_token = DESKTOP_TOKEN.into();
         e.cfg.data_root_id = "host-root".into();
+        e.settings = crate::settings::AppSettings::new(settings);
         let (feed, inbox) = crate::appfeed::AppFeed::new();
         e.app = feed;
         crate::appfeed::start(&engine, inbox);
@@ -532,6 +538,7 @@ async fn revoking_a_computer_or_switching_its_organization_off_ends_its_connecti
 
 const OWNER_ROUTES: &[(&str, &str)] = &[
     ("GET", "/api/remote-access"), ("PUT", "/api/remote-access"), ("POST", "/api/remote-access/stop"),
+    ("PUT", "/api/remote-access/full"), ("POST", "/api/remote-access/keys"),
     ("GET", "/api/remote-access/orgs/galaxy"), ("PUT", "/api/remote-access/orgs/galaxy"),
     ("POST", "/api/remote-access/orgs/galaxy/invitations"), ("DELETE", "/api/remote-access/orgs/galaxy/invitations/{id}"),
     ("PUT", "/api/remote-access/orgs/galaxy/computers/{id}"), ("DELETE", "/api/remote-access/computers/{id}"),
@@ -542,6 +549,8 @@ fn owner_body(method: &str, path: &str) -> Option<Value> {
     match (method, path) {
         ("PUT", "/api/remote-access") => Some(json!({ "lan": true })),
         ("PUT", "/api/remote-access/orgs/galaxy") => Some(json!({ "on": false })),
+        ("PUT", "/api/remote-access/full") => Some(json!({ "on": false })),
+        ("POST", "/api/remote-access/keys") => Some(json!({ "name": "cron" })),
         _ => None,
     }
 }
@@ -1282,7 +1291,7 @@ async fn an_answer_to_a_member_holds_no_address_of_the_owners() {
     assert_eq!(status, 200, "{theirs}");
     assert_eq!((theirs["clients"][0]["id"].as_str(), theirs["clients"][0]["name"].as_str()), (Some(id.as_str()), Some("account")), "{theirs}");
     assert!(!theirs.to_string().contains("@example.com"), "{theirs}");
-    assert_eq!(theirs["clients"][0].as_object().map(|o| o.len()), host.engine.access.registry.row(&id).unwrap().as_object().map(|o| o.len()), "nothing else was taken out");
+    assert_eq!(theirs["clients"][0].as_object().map(|o| o.len()), mine["computers"][0].as_object().map(|o| o.len()), "nothing else was taken out");
     // and the reads a window needs are reads: none of them takes a write
     for (method, path) in [("POST", "/api/providers"), ("PUT", "/api/providers/claude/enabled"), ("POST", "/api/accounts"), ("DELETE", "/api/accounts/claude-1"),
                            ("POST", "/api/skills/refresh"), ("PUT", "/api/charters/lead"), ("POST", "/api/templates/resolve"), ("POST", "/api/defaults"),
@@ -1483,6 +1492,19 @@ fn every_route_is_classified_for_members() {
     let wrong: Vec<_> = routes.iter().filter(|route| member::listed(route) != 1).collect();
     assert!(wrong.is_empty(), "routes that are not in exactly one list of remote_access/member.rs (an organization's route goes in ORG \
         unless it reaches beyond the organization; anything else in REFUSED unless a computer that was let in must read it): {wrong:#?}");
+}
+
+/// A route that is refused to a computer with single organizations is decided for one with full access too: a new
+/// app-wide route is given to it only by being written into `FULL`.
+#[test]
+fn a_route_refused_to_members_is_decided_for_full_access_too() {
+    let routes = crate::http::viewer_tests::route_literals();
+    let wrong: Vec<_> = member::REFUSED.iter().filter(|route| member::FULL.contains(route) == member::NEVER.contains(route)).collect();
+    assert!(wrong.is_empty(), "routes of REFUSED that are not in exactly one of FULL and NEVER: {wrong:#?}");
+    let unknown: Vec<_> = member::FULL.iter().chain(member::NEVER).filter(|route| !routes.iter().any(|known| known == *route)).collect();
+    assert!(unknown.is_empty(), "no such route: {unknown:#?}");
+    let both: Vec<_> = member::NEVER.iter().filter(|route| member::ORG.contains(route) || member::READ.contains(route)).collect();
+    assert!(both.is_empty(), "routes a computer with single organizations has and one with full access has not: {both:#?}");
 }
 
 #[test]
@@ -1688,6 +1710,83 @@ async fn the_door_listens_on_this_computer_itself_when_the_owner_chose_that() {
     assert_eq!(RemoteAccess::open(&root.0).registry.listening(), (port, false));
     let (_, again) = host.owner("GET", "/api/remote-access", None).await;
     assert_eq!((&again["tailscale"], &again["local"]), (&json!(false), &json!(true)));
+}
+
+/// GitHub #13: a cron job on this computer raises a model server's "Agents at once" at night and lowers it in the
+/// morning, with a key of its own, while this computer listens on nothing but itself.
+#[tokio::test]
+async fn a_script_on_this_computer_changes_agents_at_once_with_a_full_access_key() {
+    let root = Root::new();
+    let host = Host::start_with(&root, json!({ "language_servers": { "servers": { "ollama": { "id": "ollama", "preset": "ollama", "label": "Shared GPU",
+        "address": "http://127.0.0.1:9", "harness": "claude-code", "enabled": true, "max_agents": 1, "models": {} } } } })).await;
+    host.engine.access.doors.fix(Reading { tailscale: Some(None), ..Reading::default() });
+    let galaxy = host.org(7, "galaxy");
+    let port = free_port().await;
+    assert_eq!(host.owner("PUT", "/api/remote-access", Some(json!({ "port": port, "tailscale": false, "local": true }))).await.0, 200);
+
+    // full access is off: no key, and nothing listens
+    let refused = host.owner("POST", "/api/remote-access/keys", Some(json!({ "name": "cron" }))).await;
+    assert_eq!((refused.0, refused.1["detail"].as_str()), (409, Some(text::FULL_ON_FIRST)));
+    assert!(!listens(port).await);
+    let (status, on) = host.owner("PUT", "/api/remote-access/full", Some(json!({ "on": true }))).await;
+    assert_eq!((status, door_addresses(&on)), (200, vec![("local".to_string(), format!("http://127.0.0.1:{port}"))]), "{on}");
+    for name in ["  ".to_string(), "x".repeat(101)] {
+        let refused = host.owner("POST", "/api/remote-access/keys", Some(json!({ "name": name }))).await;
+        assert_eq!((refused.0, refused.1["detail"].as_str()), (400, Some(text::KEY_NAME)));
+    }
+    let (status, made) = host.owner("POST", "/api/remote-access/keys", Some(json!({ "name": " Night shift " }))).await;
+    assert_eq!((status, made["name"].as_str()), (200, Some("Night shift")), "{made}");
+    let (id, key) = (made["id"].as_str().unwrap().to_string(), made["key"].as_str().unwrap().to_string());
+
+    // shown once: the list names it and has no key, and neither has a file
+    let (_, view) = host.owner("GET", "/api/remote-access", None).await;
+    let row = &view["full"]["computers"][0];
+    assert_eq!((row["id"].as_str(), row["name"].as_str(), row["access"].as_str()), (Some(id.as_str()), Some("Night shift"), Some("full")), "{view}");
+    assert!(!view.to_string().contains(&key));
+    for file in [registry::FILE, super::full::FILE] {
+        assert!(!std::fs::read_to_string(root.0.join(file)).unwrap().contains(&key), "{file}");
+    }
+
+    // the script's requests, at the one address there is
+    let at: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let ask = async |token: &str, method: &str, body: Option<Value>| {
+        let path = if method == "GET" { "/api/langservers" } else { "/api/langservers/ollama" };
+        host.call(at, method, path, &[("authorization", &format!("Bearer {token}"))], body).await
+    };
+    let (status, listed) = ask(&key, "GET", None).await;
+    assert_eq!((status, listed["servers"][0]["id"].as_str(), listed["servers"][0]["max_agents"].as_i64()), (200, Some("ollama"), Some(1)), "{listed}");
+    // the handler read `max_agents` of this server: only it knows the limits
+    let wrong = ask(&key, "PATCH", Some(json!({ "max_agents": 65 }))).await;
+    assert_eq!((wrong.0, wrong.1["detail"].as_str()), (400, Some("agents at once is between 1 and 64")));
+    // these hosts have no database to save in: what is asked is that nothing before that refuses
+    for body in [json!({ "max_agents": 8 }), json!({ "enabled": false })] {
+        let answer = ask(&key, "PATCH", Some(body.clone())).await;
+        assert!(reached_a_handler(answer.0, &answer.1) && answer.0 != 400, "{body}: {answer:?}");
+    }
+    // a key makes no other key
+    let more = host.call(at, "POST", "/api/remote-access/keys", &[("authorization", &format!("Bearer {key}"))], Some(json!({ "name": "more" }))).await;
+    assert!(refused_as_not_yours(&more), "{more:?}");
+
+    // org access changes no model server
+    host.engine.access.set_open(&galaxy, true).unwrap();
+    let (_, member) = host.let_in(&galaxy, PC).await;
+    for body in [json!({ "max_agents": 8 }), json!({ "enabled": false })] {
+        let answer = ask(&member, "PATCH", Some(body)).await;
+        assert!(refused_as_not_yours(&answer), "{answer:?}");
+    }
+
+    // it holds over a restart, until it is revoked
+    let again = RemoteAccess::open(&root.0);
+    assert!(again.full.has(&id) && again.registry.row(&id).is_some());
+    assert_eq!(again.registry.rows(None).len(), 2, "and it shuts out no other computer");
+    // an older engine refuses a record without an organization, and with it the whole list: there is always one
+    let saved: Value = serde_json::from_slice(&std::fs::read(root.0.join(registry::FILE)).unwrap()).unwrap();
+    assert!(saved["clients"].as_array().unwrap().iter().all(|c| c["orgs"].as_array().is_some_and(|orgs| !orgs.is_empty())), "{saved}");
+    // an organization that goes takes away only the computers that had nothing else
+    again.registry.forget_org(&galaxy).unwrap();
+    assert_eq!(again.registry.rows(None).iter().map(|row| row["id"].clone()).collect::<Vec<_>>(), [json!(id)]);
+    assert_eq!(host.owner("DELETE", &format!("/api/remote-access/computers/{id}"), None).await.0, 200);
+    assert!(refused_for_its_token(&ask(&key, "PATCH", Some(json!({ "max_agents": 1 }))).await));
 }
 
 // The private network is a place of its own: it needs no Tailscale.

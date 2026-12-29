@@ -199,7 +199,7 @@ From Orgtree 4.6.0 a desktop can let other computers that run Orgtree open one o
 
 **Adding a computer is like giving it SSH access to yours.** A computer you add can do in the organization what you can, and the organization's agents run on your computer with your account's rights. Through them it can run commands and read or change any file your account can, outside the organization too. So add only computers, and people, you would trust with your whole computer.
 
-The list of organizations decides what the other computer's window shows, and its window cannot change your app-wide settings. Its **Usage** panel shows your accounts' usage (from 4.6.2 on both computers), without your e-mail addresses; refreshing it is left to you. Both keep its work in the organizations you shared. Neither is a wall around the rest of your computer.
+With **org access** the list of organizations decides what the other computer's window shows, and its window cannot change your app-wide settings. Its **Usage** panel shows your accounts' usage (from 4.6.2 on both computers), without your e-mail addresses; refreshing it is left to you. Both keep its work in the organizations you shared. Neither is a wall around the rest of your computer.
 
 From Orgtree 4.20.0 the way to let somebody in is an **invite file**: you create it, send it, and the other person opens it with a double-click. It holds the addresses and a one-time code, so nothing has to be typed or explained. Both computers need 4.20.0; with an older Orgtree on either side, connect them [by hand](#by-hand).
 
@@ -234,6 +234,64 @@ On Windows, if the group says **Windows Firewall is blocking this**, choose **Al
 
 Agents cannot turn remote access on, add a computer, or make or use an invite. An agent that is given an invite file shows it to you.
 
+### Full access
+
+Full access lets another computer use this Orgtree as you do: every organization, also ones you create later and ones whose switch is off, creating organizations, and the app settings with the provider sign-ins. It can't invite others, make tokens, or change remote access, and it can't reach your phone link, your mail hub's settings or your connections to other computers.
+
+- In **Create invite file...** choose **Full access** instead of Org access and confirm that you trust the person with your whole computer. The file ends in `.orgtree-invite`.
+- App settings > **Remote access** > **Full access** has the switch for all such computers, their list, and their open invites. **Stop all remote access** turns it off too.
+- **Change access...** beside a computer changes it between the two kinds, without a new invite. It takes effect at once.
+
+> **Give full access only to yourself on another computer, or to someone you trust with everything on this one.**
+
+### A key for a script
+
+A script can use full access too, for example to change a setting at a set time. In App settings > **Remote access** > **Full access** choose **Create key for a script...**, give the key a name and copy it. The same button stands beside **Add a computer...** in an organization's settings. The key is shown once and works until you revoke it. It's listed under its name with the computers that have full access.
+
+For a script on this computer, **This computer only** is enough: no Tailscale and no firewall rule. Creating the key turns that place on. If nothing else needs to reach this computer, switch **Tailscale** and **This private network** off. Orgtree has to be running when the script runs.
+
+> [!WARNING]
+> Whoever has the key can do nearly everything you can here. Keep it in a file that only you can read, and never in a chat, a repository or an organization's folder. Agents that may run commands could read that file too. If the key gets out, revoke it.
+
+**Example: more agents on a model server at night.** You share a model server and want eight agents at once on it from 23:00 and one from 07:00. The setting is [Agents at once](providers-and-tools.md#language-model-servers).
+
+On Linux or macOS, put the key into a file as one line, `Authorization: Bearer <key>`, and protect it with `chmod 600 ~/.orgtree-key`. Find the server's `id` under `servers` in the answer to this:
+
+```sh
+curl -fsS -H @"$HOME/.orgtree-key" http://127.0.0.1:7431/api/langservers
+```
+
+Then add two lines with `crontab -e`, here for the id `ollama`:
+
+```
+0 23 * * * curl -fsS -X PATCH -H @"$HOME/.orgtree-key" -H "Content-Type: application/json" -d '{"max_agents":8}' http://127.0.0.1:7431/api/langservers/ollama
+0 7 * * * curl -fsS -X PATCH -H @"$HOME/.orgtree-key" -H "Content-Type: application/json" -d '{"max_agents":1}' http://127.0.0.1:7431/api/langservers/ollama
+```
+
+On Windows, save only the key in `.orgtree-key` in your user folder, and this as `agents-at-once.ps1` beside it:
+
+```powershell
+param([int]$Agents)
+$key = (Get-Content "$HOME\.orgtree-key" -Raw).Trim()
+Invoke-RestMethod -Method Patch -Uri 'http://127.0.0.1:7431/api/langservers/ollama' `
+  -Headers @{ Authorization = "Bearer $key" } -ContentType 'application/json' `
+  -Body (@{ max_agents = $Agents } | ConvertTo-Json)
+```
+
+These lines in PowerShell add it to the Task Scheduler. The tasks run while you're signed in:
+
+```powershell
+$run = "-NoProfile -ExecutionPolicy Bypass -File `"$HOME\agents-at-once.ps1`""
+Register-ScheduledTask 'Orgtree night' -Trigger (New-ScheduledTaskTrigger -Daily -At 23:00) -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "$run 8")
+Register-ScheduledTask 'Orgtree day' -Trigger (New-ScheduledTaskTrigger -Daily -At 07:00) -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "$run 1")
+```
+
+- **Agents at once** is a number from 1 to 64. Turns that are running finish, and a turn that is already waiting keeps the number it started waiting with.
+- `{"enabled":false}` instead of `max_agents` turns the server off, `{"enabled":true}` on.
+- Use the port App settings > Remote access shows if it isn't 7431.
+
+On a standalone engine, use a full client token and that engine's address: see [Connect through MCP or HTTP](standalone-engine.md#connect-through-mcp-or-http).
+
 ### Without Tailscale
 
 Both ways below use **This computer only**: Orgtree listens on `127.0.0.1` and another program carries the connection there, encrypted. Turn that switch on in App settings > **Remote access** (you can turn **Tailscale** off), then turn the organization's switch on. No firewall rule is needed (and on Windows, Windows does not ask for one).
@@ -267,6 +325,8 @@ Such an address can be reached by anybody who knows it. What keeps them out is t
 
 Connecting doesn't open your own computer to anyone.
 
+**To raise org access to full access**, ask for an `.orgtree-invite` file and open it, or choose **Upgrade to full access...** in Connection details. The connection and its windows stay. If it doesn't work, you keep the access you have.
+
 An invite that can't be used says why: it was already used, it ran out, or its owner took it back. Ask for a new one. When the other computer can't be reached, the invite isn't used up, so you can try again later. The code in the file goes only to the computer that made the invite: if a different one answers at the address, Orgtree notices before it sends the code.
 
 ### By hand
@@ -281,7 +341,7 @@ If the code was already used or is older than 15 minutes, the dialog says "That 
 
 ### In the window
 
-In such a window, what belongs to the hosting computer says so, as with any remote engine (see [Open it in the desktop app](standalone-engine.md#open-it-in-the-desktop-app)): folders are not opened on your computer, and provider sign-ins happen on the hosting computer. App settings shows the hosting computer's settings to read; a change is refused there. What you do is recorded under your computer's name, and the owner sees "User · (your computer's name)" on it. **Connection details** says "these organizations only".
+In such a window, what belongs to the hosting computer says so, as with any remote engine (see [Open it in the desktop app](standalone-engine.md#open-it-in-the-desktop-app)): folders are not opened on your computer, and provider sign-ins happen on the hosting computer. App settings shows the hosting computer's settings and says whose they are. With org access you can read them; with full access you can change them, too. **App settings of (name)...** in Connection details and in the connection's right-click menu leads there from the Homepage. What only works at that computer itself (its windows, sounds, shortcuts, updates, data folder and sign-in windows) isn't there. What you do is recorded under your computer's name, and the owner sees "User · (your computer's name)" on it. **Connection details** says "these organizations only".
 
 When the owner turns the switch off, the window says "(name) no longer shares this organization." When the hosting computer is off or asleep, the window says it is offline and reconnects by itself later. When the owner revoked your computer, ask for a new invite file. It renews the connection you have.
 

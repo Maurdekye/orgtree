@@ -67,6 +67,8 @@ pub async fn host(State(e): State<Arc<Engine>>, scope: Option<axum::Extension<cr
         else { "desktop" };
     Json(json!({
         "mode": mode,
+        // what this caller may do here: `org` (single organizations) or `full`
+        "access": if matches!(scope, Some(axum::Extension(Scope::Member { full: false, .. } | Scope::Invitation { .. }))) { "org" } else { "full" },
         "computer": e.remotes.computer(),
         "os": std::env::consts::OS,
         "build": {

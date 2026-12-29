@@ -53,7 +53,7 @@ export const acceptInvite = (content: string, fileName?: string): Promise<Invite
   req('/api/remotes/invite', post({ content, ...(fileName ? { file_name: fileName } : {}) }), 90000, [], false)
 
 export type Validity = '1h' | '1d' | '7d'
-export interface InviteAsk { access: Access; orgs: string[]; valid: Validity; note?: string; addresses?: string[] }
+export interface InviteAsk { access: Access; orgs?: string[]; valid: Validity; note?: string; addresses?: string[] }
 /** The file's text is in this answer and nowhere else: it is saved at once and not kept. */
 export interface InviteMade { file_name: string; content: string; addresses: string[]; invite: OpenInvite }
 

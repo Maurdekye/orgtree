@@ -13,7 +13,7 @@ connects with one button. [decided: user 2026-12-29 m9ef73d5bdf61]
 | File | `*.org-invite` | `*.orgtree-invite` |
 | `access` in it | `org` | `full` |
 | Gives | the named organizations, nothing app-wide | every organization, now and later, creating them, and the app settings with the provider sign-ins |
-| Token it makes | a member's (`remote_access/registry.rs`), on a desktop and on a standalone engine | a standalone engine's full client |
+| Token it makes | a member's (`remote_access/registry.rs`), on a desktop and on a standalone engine | a standalone engine's full client; on a desktop an ordinary computer that is also named in `remote-access-full.json` |
 
 [decided: user 2026-12-29 mefb2185db2f6, m8604b4a460f3]
 
@@ -32,6 +32,38 @@ closed ones stay 30 days so that a second try is told why. At most 20 are open. 
 Switching an organization's remote access off takes it out of the open invites; one with none left is revoked. So does
 **Stop all remote access** and deleting the organization. On a standalone engine an organization is open to other
 computers from the moment somebody is invited to it.
+
+## Full access to a desktop
+
+`src/remote_access/full.rs`, `member.rs` (`FULL`, `NEVER`, `full_allows`).
+
+- **What a computer has is two files.** `remote-access.json` holds its record as before (token hash, name, the organizations
+  it was given one by one). `remote-access-full.json` names the ones with full access and holds the owner's switch for all of
+  them. An older engine never reads the second file, so after going back a computer has less than before, never more. A
+  second file that cannot be read gives nobody anything.
+  A computer with full access only has no organization of its own. Its record names one that cannot exist (the nil UUID,
+  `NO_ORG` in `registry.rs`), because every engine refuses the whole first file for a record without an organization.
+- **The switch `on`** goes on with the first full invite and off with **Stop all remote access**. While it is on the door
+  listens, also when no organization is shared. Off: connections end, open full invites are taken back, the list stays.
+- **The door still refuses by default.** `FULL` lists the app-wide routes such a computer has. `NEVER` lists what it never
+  reaches: remote access, invites and tokens of every kind (client, live feed, local MCP, this computer's own mail hub), the
+  phone link, the connections to other engines, shutdown, crash reports, and what opens a window at that computer. A path
+  that both match is refused. A new app-wide route fails a test until it is in one of the two. [decided: user 2026-12-29
+  mefb2185db2f6; the limits: coordinator the same day]
+- Its answers are not stripped of the owner's e-mail addresses (`Scope::Member { full: true }`): it manages the accounts.
+- **Changing the kind** (`PUT /api/remote-access/computers/{id}`) needs no invite. The token stays; the connections end, so
+  the change holds at once and the other side learns it from `/api/host` (`access`) when it comes back.
+- **The connecting side** keeps `mode: "host-full"` for it (`remote/store.rs`). Its window's app-wide requests go to that
+  engine as they always did for a standalone one (`X-Orgtree-Remote`).
+
+### A key for a script
+
+`POST /api/remote-access/keys {"name"}` (`remote_access/api.rs` `key`; `RemoteAccess::admit_full`, which a full invite uses
+too). The owner's own app only, and 409 while full access is off. It makes the same record an invite makes, without a code,
+and answers `id`, `name` and `key`; the key is in that answer alone. So it's listed, changed and revoked like a computer,
+has no end date, and `NEVER` holds for it: a key makes no key. At `127.0.0.1` it needs no other place to listen. The
+window's dialog turns **This computer only** and full access on first when they are off. [decided: user 2026-12-29
+m99f91223be8e, m3da58a03d879, from GitHub #13]
 
 ## Two requests without a token
 

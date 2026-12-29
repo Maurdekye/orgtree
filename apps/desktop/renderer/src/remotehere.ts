@@ -22,6 +22,10 @@ export interface RemoteHere { id: string; name: string; state: string
   me?: { id: string; name: string | null } | null
   /** `member`: that engine is somebody's own desktop, and this computer has its organizations only */
   scope?: string
+  /** what this computer may do there; absent from an engine before 4.20.0 */
+  access?: 'org' | 'full'
+  /** `host`: somebody's own desktop; `standalone`: an engine that runs by itself */
+  mode?: string
   /** that engine's organizations: the name each has here (`alias`) and there (`remote_slug`) */
   orgs?: readonly { alias: string; remote_slug: string; gone?: boolean }[] }
 
@@ -101,4 +105,28 @@ export const REMOTE_APP_ACTION = 'Not available for an organization on a remote 
 export async function localFolder<T extends { ok: boolean; error?: string }>(open: () => Promise<T>): Promise<T | { ok: false; error: string; remote: true }> {
   const remote = remoteHere()
   return remote ? { ok: false, error: remoteFolderText(remote.name), remote: true } : open()
+}
+
+// ---------------------------------------------------------------- its App settings
+//
+// App settings in a window of an organization on another engine are that engine's. The connection's own entry leads
+// there from anywhere: it opens (or raises) a window of one of its organizations, which then shows them.
+
+const ASK = 'orgtree-open-app-settings'
+/** An ask older than this is not answered: the window it was for never came. */
+const ASK_MS = 60_000
+
+/** Ask the window of `alias` to show App settings: now when it is open, else when it opens. */
+export function askForSettings(alias: string): void {
+  try { localStorage.setItem(ASK, JSON.stringify({ alias, at: Date.now() })) } catch { /* no storage: the window opens all the same */ }
+}
+
+/** Was this window asked? The ask is used up by the answer yes. */
+export function settingsAsked(alias: string | null): boolean {
+  try {
+    const ask = JSON.parse(localStorage.getItem(ASK) ?? 'null') as { alias?: string; at?: number } | null
+    if (!ask || !alias || ask.alias !== alias) return false
+    localStorage.removeItem(ASK)
+    return typeof ask.at === 'number' && Date.now() - ask.at < ASK_MS
+  } catch { return false }
 }

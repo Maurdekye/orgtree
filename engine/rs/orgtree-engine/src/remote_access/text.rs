@@ -30,6 +30,9 @@ pub fn e17(host: &str) -> String {
 pub const TOO_MANY_CODES: &str = "Five codes are already open for this organization. Wait for one to run out.";
 pub const TOO_MANY_COMPUTERS: &str = "This organization already has 32 computers. Revoke one first.";
 pub const NO_COMPUTER: &str = "That computer is not in the list any more.";
+pub const TOO_MANY_FULL: &str = "32 computers already have full access. Revoke one first.";
+pub const FULL_ON_FIRST: &str = "Turn full access on for other computers first (App settings, Remote access).";
+pub const KEY_NAME: &str = "Give the key a name of 1 to 100 characters, so that you know it in the list.";
 pub const NO_CODE: &str = "That code is not open any more.";
 /// What the door answers an address it has refused too often (`limiter.rs`).
 pub const TOO_MANY_TRIES: &str = "too many refused requests from this address; try again in a minute";

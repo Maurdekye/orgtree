@@ -78,7 +78,7 @@ pub fn make(engine: &Arc<Engine>, ask: Ask) -> ApiResult<Value> {
     let standalone = engine.cfg.standalone;
     let access = match ask.access.as_deref() {
         Some("org") => Access::Org,
-        Some("full") if standalone => Access::Full,
+        Some("full") => Access::Full,
         _ => return Err(ApiError::bad_request(text::SAY_ACCESS)),
     };
     let valid = match ask.valid.as_deref() {
@@ -99,6 +99,9 @@ pub fn make(engine: &Arc<Engine>, ask: Ask) -> ApiResult<Value> {
         Access::Full if !orgs.is_empty() => return Err(ApiError::bad_request(text::SAY_ACCESS)),
         _ if orgs.len() > file::MAX_ORGS => return Err(ApiError::bad_request("at most 32 organizations")),
         _ => {}
+    }
+    if !standalone && access == Access::Full && !engine.access.full.is_on() {
+        return Err(ApiError::conflict(remote_access::text::FULL_ON_FIRST));
     }
     if !standalone && orgs.iter().any(|org| !engine.access.is_open(&org.uuid)) {
         return Err(ApiError::conflict(text::NOT_SHARED_YET));
@@ -316,11 +319,15 @@ pub async fn redeem(State(engine): State<Arc<Engine>>, peer: Peer, headers: Head
     let known = known(&engine, connection.as_ref(), &headers);
     if invite.access == Access::Org {
         match &known {
-            Known::Full => return Ok(Json(json!({ "access": "full", "added": [] }))),
+            Known::Full { id } => return Ok(Json(json!({ "access": "full", "id": id, "added": [] }))),
             Known::Member { id, orgs: has } if !orgs.is_empty() && orgs.iter().all(|org| has.contains(&org.uuid)) =>
                 return Ok(Json(json!({ "access": "org", "id": id, "added": [] }))),
             _ => {}
         }
+    }
+    // a desktop's computer that has everything already
+    if let (Access::Full, Known::Full { id: Some(id) }) = (invite.access, &known) {
+        return Ok(Json(json!({ "access": "full", "id": id, "added": [] })));
     }
     let now = Utc::now();
     if invite.standing(now) == "open" && invite.access == Access::Org && orgs.is_empty() {
@@ -334,7 +341,8 @@ pub async fn redeem(State(engine): State<Arc<Engine>>, peer: Peer, headers: Head
     let made = match (&invite.access, known) {
         (Access::Org, Known::Member { id, .. }) => add(&engine, &id, &orgs),
         (Access::Org, _) => let_in(&engine, &name, &orgs),
-        (Access::Full, known) => let_all_in(&engine, &name, &known),
+        (Access::Full, known) if engine.cfg.standalone => let_all_in(&engine, &name, &known),
+        (Access::Full, known) => give_all(&engine, &name, &known, connection.as_ref()),
     };
     if made.is_err() {
         engine.access.invites.give_back(&invite.id, now);
@@ -349,17 +357,18 @@ pub async fn redeem(State(engine): State<Arc<Engine>>, peer: Peer, headers: Head
 enum Known {
     Nobody,
     Member { id: String, orgs: Vec<String> },
-    Full,
+    /// Full access; `id` when it is a desktop's computer.
+    Full { id: Option<String> },
 }
 
 #[nolog]
 fn known(engine: &Engine, connection: Option<&Arc<Connection>>, headers: &HeaderMap) -> Known {
     let (Some(token), Some(connection)) = (remote_access::bearer(headers), connection) else { return Known::Nobody };
     if let Some(Admitted::Member { client_id, orgs, .. }) = engine.access.registry.authenticate(token, connection) {
-        return Known::Member { id: client_id, orgs };
+        return if engine.access.full.has(&client_id) { Known::Full { id: Some(client_id) } } else { Known::Member { id: client_id, orgs } };
     }
     match engine.clients.as_ref().filter(|_| engine.cfg.standalone).and_then(|clients| clients.authenticate(token, connection)) {
-        Some((Scope::Full, _)) => Known::Full,
+        Some((Scope::Full, _)) => Known::Full { id: None },
         _ => Known::Nobody,
     }
 }
@@ -373,6 +382,30 @@ fn let_in(engine: &Arc<Engine>, name: &str, orgs: &[Arc<OrgHandle>]) -> ApiResul
         record(engine, &org.uuid, "computer_added", Some(&made), Some(came.json()));
     }
     Ok(json!({ "access": "org", "id": made["id"], "name": made["name"], "token": made["token"] }))
+}
+
+/// Full access to this desktop: for a new computer, or for one that is here with single organizations. That one keeps
+/// its token and its name, and its connections end so that it comes back with what it has now.
+#[nolog]
+fn give_all(engine: &Arc<Engine>, name: &str, known: &Known, answering: Option<&Arc<Connection>>) -> ApiResult<Value> {
+    let Known::Member { id, .. } = known else {
+        let made = engine.access.admit_full(name)?;
+        let id = made["id"].as_str().unwrap_or_default();
+        let came = Origin::client(id, name, None);
+        for org in engine.orgs.all() {
+            record(engine, &org.uuid, "computer_added", Some(&made), Some(came.json()));
+        }
+        return Ok(json!({ "access": "full", "id": id, "name": made["name"], "token": made["token"] }));
+    };
+    let had: Vec<String> = remote_access::visible(engine, id).iter().map(|org| org.uuid.clone()).collect();
+    engine.access.full.give(id)?;
+    let row = engine.access.registry.row(id).unwrap_or_default();
+    let came = Origin::client(id, row["name"].as_str().unwrap_or_default(), None);
+    for org in engine.orgs.all().iter().filter(|org| !had.contains(&org.uuid)) {
+        record(engine, &org.uuid, "computer_given", Some(&row), Some(came.json()));
+    }
+    engine.access.registry.close_others(id, answering);
+    Ok(json!({ "access": "full", "id": id, "added": [] }))
 }
 
 /// More organizations for a computer that is here already.

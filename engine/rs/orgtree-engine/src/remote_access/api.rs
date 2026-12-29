@@ -53,7 +53,14 @@ pub fn shown(engine: &Engine, row: &Value) -> Value {
     let mut row = row.clone();
     let slugs: Vec<String> = engine.orgs.all().into_iter().filter(|org| has(&row, &org.uuid)).map(|org| org.slug.clone()).collect();
     row["orgs"] = json!(slugs);
+    row["access"] = json!(if row["id"].as_str().is_some_and(|id| engine.access.full.has(id)) { "full" } else { "org" });
     row
+}
+
+/// Has the computer of `row` this organization: because it was given it, or because it has full access?
+#[nolog]
+fn opens(engine: &Engine, row: &Value, org_uuid: &str) -> bool {
+    has(row, org_uuid) || row["id"].as_str().is_some_and(|id| engine.access.full.has(id))
 }
 
 /// `GET /api/remote-access`: the port, where the door listens, and every organization of this
@@ -67,7 +74,7 @@ pub(super) fn overview_of(engine: &Engine) -> Value {
     let listen = engine.access.registry.listen();
     let all = engine.access.registry.rows(None);
     let orgs: Vec<Value> = engine.orgs.all().iter().map(|org| {
-        let mine: Vec<&Value> = all.iter().filter(|row| has(row, &org.uuid)).collect();
+        let mine: Vec<&Value> = all.iter().filter(|row| opens(engine, row, &org.uuid)).collect();
         let connected: Vec<Value> = mine.iter().filter(|row| row["connected"] == true)
             .map(|row| json!({ "id": row["id"], "label": row["label"], "name": row["name"], "since": row["connected_since"] })).collect();
         json!({ "slug": org.slug, "name": org.name.load_full().as_str(), "on": engine.access.is_open(&org.uuid),
@@ -75,6 +82,8 @@ pub(super) fn overview_of(engine: &Engine) -> Value {
     }).collect();
     json!({ "computer": super::host_name(engine), "port": port, "default_port": registry::DEFAULT_PORT,
             "tailscale": listen.tailscale, "lan": listen.lan, "local": listen.local, "orgs": orgs,
+            "full": { "on": engine.access.full.is_on(), "limit": super::full::MAX,
+                      "computers": all.iter().filter(|row| row["id"].as_str().is_some_and(|id| engine.access.full.listed(id))).map(|row| shown(engine, row)).collect::<Vec<_>>() },
             "door": lifecycle::status(engine) })
 }
 
@@ -94,7 +103,7 @@ async fn settled(engine: &Arc<Engine>) {
 #[nolog]
 fn org_view(engine: &Engine, org: &OrgHandle) -> Value {
     let all = engine.access.registry.rows(None);
-    let (computers, known): (Vec<&Value>, Vec<&Value>) = all.iter().partition(|row| has(row, &org.uuid));
+    let (computers, known): (Vec<&Value>, Vec<&Value>) = all.iter().partition(|row| opens(engine, row, &org.uuid));
     json!({
         "slug": org.slug, "on": engine.access.is_open(&org.uuid), "door": lifecycle::status(engine),
         "computers": computers.into_iter().map(|row| shown(engine, row)).collect::<Vec<_>>(),
@@ -128,7 +137,12 @@ async fn looked(engine: &Arc<Engine>, look: &Look) {
 pub async fn overview(State(engine): State<Arc<Engine>>, scope: Option<Extension<Scope>>, Query(look): Query<Look>) -> ApiResult<Json<Value>> {
     owner(&engine, &scope)?;
     looked(&engine, &look).await;
-    Ok(Json(overview_of(&engine)))
+    let mut view = overview_of(&engine);
+    if look.fresh.as_deref() == Some("1") {
+        // as in `org`: what turning full access on would be refused with now
+        view["refusal"] = json!(lifecycle::way_in(&lifecycle::read(&engine).await, engine.access.registry.listen()).err());
+    }
+    Ok(Json(view))
 }
 
 #[derive(Deserialize)]
@@ -169,6 +183,7 @@ pub async fn listening(State(engine): State<Arc<Engine>>, scope: Option<Extensio
 #[nolog]
 pub async fn stop(State(engine): State<Arc<Engine>>, scope: Option<Extension<Scope>>) -> ApiResult<Json<Value>> {
     owner(&engine, &scope)?;
+    engine.access.set_full(false)?;
     let stopped = engine.access.registry.stop_all()?;
     engine.access.invites.unshare(&stopped, chrono::Utc::now())?;
     for org in stopped {
@@ -275,10 +290,114 @@ pub async fn give(State(engine): State<Arc<Engine>>, Path((slug, id)): Path<(Str
 #[nolog]
 pub async fn revoke(State(engine): State<Arc<Engine>>, Path(id): Path<String>, scope: Option<Extension<Scope>>) -> ApiResult<Json<Value>> {
     owner(&engine, &scope)?;
-    let row = engine.access.registry.revoke(&id)?;
+    let row = engine.access.revoke(&id)?;
     for org in row["orgs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         record(&engine, org, "computer_revoked", Some(&row), crate::caller::via());
     }
     lifecycle::publish(&engine);
     Ok(Json(json!({ "revoked": id })))
+}
+
+/// `PUT /api/remote-access/full {"on"}`: let the computers with full access in, or stop letting them. While it is on
+/// this computer listens, also when no organization is shared.
+#[nolog]
+pub async fn full(State(engine): State<Arc<Engine>>, scope: Option<Extension<Scope>>, Json(body): Json<Switch>) -> ApiResult<Json<Value>> {
+    owner(&engine, &scope)?;
+    if body.on && !engine.access.full.is_on() {
+        lifecycle::way_in(&lifecycle::read(&engine).await, engine.access.registry.listen()).map_err(ApiError::conflict)?;
+    }
+    if engine.access.set_full(body.on)? {
+        if body.on {
+            firewall::read_now(&engine).await;
+        }
+        settled(&engine).await;
+    }
+    Ok(Json(overview_of(&engine)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewKey {
+    name: String,
+}
+
+/// `POST /api/remote-access/keys {"name"}`: a full-access key for a script. It is an ordinary record with full access,
+/// made without a code: listed, changed and revoked with the computers, and valid until then. The key is in this
+/// answer and nowhere else.
+#[nolog]
+pub async fn key(State(engine): State<Arc<Engine>>, scope: Option<Extension<Scope>>, Json(body): Json<NewKey>) -> ApiResult<Json<Value>> {
+    owner(&engine, &scope)?;
+    let name = body.name.trim();
+    if !crate::client_tokens::valid_name(name) {
+        return Err(ApiError::bad_request(text::KEY_NAME));
+    }
+    if !engine.access.full.is_on() {
+        return Err(ApiError::conflict(text::FULL_ON_FIRST));
+    }
+    let made = engine.access.admit_full(name)?;
+    for org in engine.orgs.all() {
+        record(&engine, &org.uuid, "computer_added", Some(&made), crate::caller::via());
+    }
+    lifecycle::publish(&engine);
+    Ok(Json(json!({ "id": made["id"], "name": made["name"], "key": made["token"] })))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kind {
+    access: String,
+    /// With `org`: the organizations it keeps, by their names here.
+    #[serde(default)]
+    orgs: Vec<String>,
+}
+
+/// `PUT /api/remote-access/computers/{id} {"access": "full"}` or `{"access": "org", "orgs": [...]}`: change what a
+/// computer may do here, without a new invite. Its connections end, so the change holds at once; it comes back by
+/// itself and learns of it then.
+#[nolog]
+pub async fn change(State(engine): State<Arc<Engine>>, Path(id): Path<String>, scope: Option<Extension<Scope>>, Json(body): Json<Kind>) -> ApiResult<Json<Value>> {
+    owner(&engine, &scope)?;
+    let before = engine.access.registry.row(&id).ok_or_else(|| ApiError::not_found(text::NO_COMPUTER))?;
+    let had: Vec<String> = visible_uuids(&engine, &id);
+    let row = match body.access.as_str() {
+        "full" if body.orgs.is_empty() => {
+            if !engine.access.full.is_on() {
+                return Err(ApiError::conflict(text::FULL_ON_FIRST));
+            }
+            engine.access.full.give(&id)?;
+            before
+        }
+        "org" => {
+            let mut orgs = Vec::new();
+            for slug in &body.orgs {
+                let org = local_org(&engine, slug)?;
+                if !engine.access.is_open(&org.uuid) {
+                    return Err(ApiError::conflict(text::TURN_ON_FIRST));
+                }
+                if !orgs.contains(&org.uuid) {
+                    orgs.push(org.uuid.clone());
+                }
+            }
+            // what it keeps is written first: a failure in between leaves it as it was
+            let row = engine.access.registry.set_orgs(&id, orgs)?;
+            engine.access.full.take(&id)?;
+            row
+        }
+        _ => return Err(ApiError::bad_request("access is full, or org with orgs")),
+    };
+    engine.access.registry.close_where(|other| other == id);
+    let now = visible_uuids(&engine, &id);
+    for org in now.iter().filter(|org| !had.contains(org)) {
+        record(&engine, org, "computer_given", Some(&row), crate::caller::via());
+    }
+    for org in had.iter().filter(|org| !now.contains(org)) {
+        record(&engine, org, "computer_revoked", Some(&row), crate::caller::via());
+    }
+    lifecycle::publish(&engine);
+    Ok(Json(overview_of(&engine)))
+}
+
+#[nolog]
+fn visible_uuids(engine: &Engine, id: &str) -> Vec<String> {
+    super::visible(engine, id).iter().map(|org| org.uuid.clone()).collect()
 }

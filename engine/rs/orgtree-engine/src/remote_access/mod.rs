@@ -5,7 +5,8 @@
 //! - `registry`: `<data>/remote-access.json`, everything the owner decided:
 //!   the switch of each organization, the port, the computers that were let
 //!   in and the one-time codes.
-//! - `member`: the route table of a computer that was let in.
+//! - `full`: which of those computers have full access.
+//! - `member`: the route tables of a computer that was let in: with single organizations, and with full access.
 //! - `limiter`: refused tokens, counted per address.
 //! - `lifecycle`: where the door stands and when.
 //! - `api`: the owner's routes, for this desktop's own app alone.
@@ -21,6 +22,9 @@
 //!   switch is on, and no app-wide write (`member::verdict`, fail-closed).
 //!   That is workspace scoping: a member is trusted with the hosting computer
 //!   as an SSH sign-in is (user rulings 2026-11-14).
+//! - A computer with full access also has every organization and the app settings (`member::FULL`), and never
+//!   what decides who may come in, what makes a token, or what only works at the hosting computer itself
+//!   (`member::NEVER`; USER 2026-12-29 mefb2185db2f6).
 //! - The door serves `/api/` and nothing else: no page, no language-server
 //!   proxy, no credential bridge.
 //! - A request from the door is never carried on to another engine
@@ -30,6 +34,7 @@
 pub mod api;
 pub mod door;
 pub mod firewall;
+pub mod full;
 pub mod lifecycle;
 pub mod limiter;
 pub mod member;
@@ -58,6 +63,8 @@ use registry::{Admitted, Registry};
 /// What a hosting desktop knows about who may come in.
 pub struct RemoteAccess {
     pub registry: Registry,
+    /// Which of them have full access (`full.rs`).
+    pub full: full::FullAccess,
     /// The invite files that were made (`invites/`).
     pub invites: crate::invites::Register,
     /// Refused tokens, counted per address (`limiter.rs`).
@@ -71,7 +78,7 @@ pub struct RemoteAccess {
 #[nolog]
 impl RemoteAccess {
     pub fn open(root: &Path) -> RemoteAccess {
-        RemoteAccess { registry: Registry::open(root), invites: crate::invites::Register::open(root), limiter: limiter::Limiter::default(), doors: lifecycle::Doors::default(),
+        RemoteAccess { registry: Registry::open(root), full: full::FullAccess::open(root), invites: crate::invites::Register::open(root), limiter: limiter::Limiter::default(), doors: lifecycle::Doors::default(),
                        firewall: firewall::Firewall::default() }
     }
 
@@ -80,9 +87,43 @@ impl RemoteAccess {
         self.registry.is_open(org_uuid)
     }
 
-    /// Is any organization's switch on?
+    /// Is anything open to other computers: an organization's switch, or the one for full access?
     pub fn any_open(&self) -> bool {
-        !self.registry.open_orgs().is_empty()
+        self.full.is_on() || !self.registry.open_orgs().is_empty()
+    }
+
+    /// The switch for full access. Turning it off ends the connections of the computers that have it at once, and
+    /// their open invites; the list stays. Answers whether it changed.
+    pub fn set_full(&self, on: bool) -> ApiResult<bool> {
+        if !self.full.set_on(on)? {
+            return Ok(false);
+        }
+        if !on {
+            self.invites.end_full(chrono::Utc::now())?;
+            self.registry.close_where(|id| self.full.listed(id));
+        }
+        Ok(true)
+    }
+
+    /// A new computer with full access: its row and its own token, shown once. Without room in the list it is not made.
+    pub fn admit_full(&self, name: &str) -> ApiResult<Value> {
+        let made = self.registry.admit(name, Vec::new())?;
+        let id = made["id"].as_str().unwrap_or_default();
+        if let Err(error) = self.full.give(id) {
+            let _ = self.registry.revoke(id);
+            return Err(error);
+        }
+        Ok(made)
+    }
+
+    /// Take a computer's record away, with its full access when it had it: `Registry::revoke`'s answer.
+    pub fn revoke(&self, client_id: &str) -> ApiResult<Value> {
+        let row = self.registry.revoke(client_id)?;
+        // the record is gone, so its token opens nothing whatever this file says
+        if let Err(error) = self.full.take(client_id) {
+            tracing::warn!(error = %error.detail, "a revoked computer is still named in the list of full access");
+        }
+        Ok(row)
     }
 
     /// The switch of one organization (`Registry::set_open`). Turning it off ends every
@@ -134,6 +175,9 @@ pub fn org_deleted(engine: &Engine, org_uuid: &str) {
 #[nolog]
 pub fn visible(engine: &Engine, client_id: &str) -> Vec<Arc<crate::orgs::OrgHandle>> {
     let Some(row) = engine.access.registry.row(client_id) else { return Vec::new() };
+    if engine.access.full.has(client_id) {
+        return engine.orgs.all();
+    }
     let given: Vec<&str> = row["orgs"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
     engine.orgs.all().into_iter().filter(|org| given.contains(&org.uuid.as_str()) && engine.access.is_open(&org.uuid)).collect()
 }
@@ -254,6 +298,16 @@ pub fn admit(engine: &Engine, req: &mut Request, connection: &Arc<Connection>) -
 #[nolog]
 fn member(engine: &Engine, req: &mut Request, client_id: String, orgs: Vec<String>, origin: Origin) -> Result<Option<Origin>, Response> {
     let (method, path) = (req.method().clone(), req.uri().path().to_string());
+    if engine.access.full.has(&client_id) {
+        if !member::full_allows(&method, &path, &client_id, |slug| engine.orgs.get(slug).is_some()) {
+            tracing::info!("{}", member::log_line(&client_id, &method, &path, "refused (full access)"));
+            return Err(refusal(StatusCode::FORBIDDEN, json!({ "detail": text::e17(&host_name(engine)), "code": text::E17 })));
+        }
+        tracing::debug!("{}", member::log_line(&client_id, &method, &path, "allowed (full access)"));
+        let orgs = engine.orgs.all().iter().map(|org| org.uuid.clone()).collect();
+        req.extensions_mut().insert(Scope::Member { orgs, client_id, full: true });
+        return Ok(Some(origin));
+    }
     let standing = |slug: &str| match engine.orgs.get(slug) {
         Some(org) if orgs.contains(&org.uuid) => if engine.access.is_open(&org.uuid) { Standing::Open } else { Standing::Shut },
         _ => Standing::Foreign,
@@ -261,7 +315,7 @@ fn member(engine: &Engine, req: &mut Request, client_id: String, orgs: Vec<Strin
     match member::verdict(&method, &path, &client_id, standing) {
         Verdict::Allow => {
             tracing::debug!("{}", member::log_line(&client_id, &method, &path, "allowed"));
-            req.extensions_mut().insert(Scope::Member { orgs, client_id });
+            req.extensions_mut().insert(Scope::Member { orgs, client_id, full: false });
             Ok(Some(origin))
         }
         Verdict::Shut => {
@@ -308,10 +362,9 @@ fn own_row(engine: &Engine, client_id: &str) -> ApiResult<Value> {
 
 #[nolog]
 fn shown_to_member(engine: &Engine, mut row: Value) -> Value {
-    let given: Vec<String> = row["orgs"].as_array().map(|orgs| orgs.iter().filter_map(|org| org.as_str().map(str::to_string)).collect()).unwrap_or_default();
-    let slugs: Vec<String> = engine.orgs.all().into_iter()
-        .filter(|org| given.contains(&org.uuid) && engine.access.is_open(&org.uuid)).map(|org| org.slug.clone()).collect();
-    row["orgs"] = json!(slugs);
+    let id = row["id"].as_str().unwrap_or_default().to_string();
+    row["orgs"] = visible(engine, &id).into_iter().map(|org| org.slug.clone()).collect();
+    row["access"] = json!(if engine.access.full.has(&id) { "full" } else { "org" });
     row
 }
 
@@ -345,7 +398,7 @@ pub fn set_own_label(engine: &Engine, client_id: &str, label: Option<&str>) -> A
 /// connections end, this one too.
 #[nolog]
 pub fn remove_own(engine: &Arc<Engine>, client_id: &str) -> ApiResult<Value> {
-    let row = engine.access.registry.revoke(client_id)?;
+    let row = engine.access.revoke(client_id)?;
     for org in row["orgs"].as_array().into_iter().flatten().filter_map(Value::as_str) {
         record(engine, org, "computer_revoked", Some(&row), crate::caller::via());
     }

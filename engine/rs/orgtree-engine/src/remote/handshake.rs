@@ -41,7 +41,12 @@ impl Probe {
     /// Is this a hosting desktop? Then what was pasted is a one-time code: it makes this
     /// desktop's own token and is nothing after that.
     pub fn hosted(&self) -> bool {
-        self.mode == "host"
+        self.mode.starts_with("host")
+    }
+    /// What a saved connection keeps of `mode`: `host` (single organizations), `host-full` (a desktop, with full
+    /// access) or nothing for an engine that runs by itself with a full token.
+    pub fn saved_mode(&self) -> Option<String> {
+        self.hosted().then(|| self.mode.clone())
     }
 }
 
@@ -49,6 +54,7 @@ impl Probe {
 #[nolog]
 fn host_mode(host: &Value) -> String {
     match host["mode"].as_str() {
+        Some("host") if host["access"] == "full" => "host-full".to_string(),
         Some(mode @ ("host" | "standalone")) => mode.to_string(),
         _ => String::new(),
     }
@@ -173,7 +179,7 @@ pub async fn probe(address: &Address, token: &Token, timing: &Timing, name: &str
     // 4. scope: the standalone API, with a token that may do everything. A hosting desktop is
     //    not asked: what was pasted there is a one-time code, which may read no list at all,
     //    and the token this desktop then holds is a member's by design.
-    if scope && mode != "host" {
+    if scope && !mode.starts_with("host") {
         let (status, _, body) = get("/api/standalone/clients").await.map_err(|_| unreachable())?;
         match status {
             200 => {}

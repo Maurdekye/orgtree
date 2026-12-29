@@ -66,12 +66,34 @@ struct Computer {
     /// What other people see for it (`caller::label`); absent until someone chooses one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<String>,
-    /// The organizations it was given, by uuid.
+    /// The organizations it was given, by uuid. None is for a computer with full access only (`full.rs`).
+    #[serde(with = "no_org_on_disk")]
     orgs: Vec<String>,
     hash: String,
     created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_seen_at: Option<String>,
+}
+
+/// An older engine takes a record without an organization for a broken one, and then lets no computer in at all. So "none"
+/// is written as this id, which no organization has: such an engine reads the file and the computer opens nothing there.
+const NO_ORG: &str = "00000000-0000-0000-0000-000000000000";
+
+#[nolog]
+mod no_org_on_disk {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(orgs: &[String], to: S) -> Result<S::Ok, S::Error> {
+        if orgs.is_empty() { [super::NO_ORG].serialize(to) } else { orgs.serialize(to) }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<String>, D::Error> {
+        let orgs = Vec::<String>::deserialize(from)?;
+        if orgs.is_empty() {
+            return Err(serde::de::Error::custom("a computer's record names no organization"));
+        }
+        Ok(if orgs == [super::NO_ORG] { Vec::new() } else { orgs })
+    }
 }
 
 #[nolog]
@@ -306,6 +328,25 @@ impl Registry {
         }
     }
 
+    /// End the connections of the computers `which` picks. Their records stay.
+    pub fn close_where(&self, which: impl Fn(&str) -> bool) {
+        if let Ok(state) = self.state.lock() {
+            for (_, presence) in state.live.iter().filter(|(id, _)| which(id)) {
+                presence.close();
+            }
+        }
+    }
+
+    /// End a computer's connections except the one that is being answered now.
+    pub fn close_others(&self, client_id: &str, answering: Option<&Arc<Connection>>) {
+        let Ok(state) = self.state.lock() else { return };
+        for connection in state.live.get(client_id).into_iter().flat_map(|presence| presence.connections.iter().filter_map(Weak::upgrade)) {
+            if !answering.is_some_and(|asked| Arc::ptr_eq(asked, &connection)) {
+                connection.close();
+            }
+        }
+    }
+
     /// The door's port, and whether it also listens on this private network.
     pub fn listening(&self) -> (u16, bool) {
         self.state.lock().map(|state| (state.saved.port, state.saved.lan)).unwrap_or((DEFAULT_PORT, false))
@@ -452,10 +493,11 @@ impl Registry {
         Ok(Some(row))
     }
 
-    /// Make a computer with these organizations (an invite's, `invites/`): its row and its own token, shown once.
+    /// Make a computer with these organizations (an invite's, `invites/`, or a key for a script): its row and its own token, shown once.
+    /// With no organization it can open none; that is for a computer which is given full access next.
     pub fn admit(&self, name: &str, orgs: Vec<String>) -> Result<Value, ApiError> {
-        if !valid_name(name) || orgs.is_empty() || !orgs.iter().all(|org| valid_org(org)) {
-            return Err(ApiError::bad_request("a computer has a name and at least one organization"));
+        if !valid_name(name) || !orgs.iter().all(|org| valid_org(org)) {
+            return Err(ApiError::bad_request("a computer has a name, and organizations are named by their ids"));
         }
         let mut state = self.lock()?;
         if orgs.iter().any(|org| state.computers_of(org) >= MAX_COMPUTERS) {
@@ -471,7 +513,7 @@ impl Registry {
         self.commit(&mut state, next)?;
         let mut row = state.row(&record);
         row["token"] = json!(token);
-        tracing::info!(client_id = %record.id, "remote access computer added with an invite");
+        tracing::info!(client_id = %record.id, "remote access computer added without a code");
         Ok(row)
     }
 
@@ -519,6 +561,24 @@ impl Registry {
         Ok(state.row(&state.saved.clients[at]))
     }
 
+    /// Give a computer exactly these organizations: what it has when its full access ends.
+    pub fn set_orgs(&self, client_id: &str, orgs: Vec<String>) -> Result<Value, ApiError> {
+        if orgs.is_empty() || !orgs.iter().all(|org| valid_org(org)) {
+            return Err(ApiError::bad_request(crate::invites::text::NO_ORG));
+        }
+        let mut state = self.lock()?;
+        let Some(at) = state.saved.clients.iter().position(|record| record.id == client_id) else {
+            return Err(ApiError::not_found(text::NO_COMPUTER));
+        };
+        if orgs.iter().any(|org| !state.saved.clients[at].has(org) && state.computers_of(org) >= MAX_COMPUTERS) {
+            return Err(ApiError::conflict(text::TOO_MANY_COMPUTERS));
+        }
+        let mut next = state.saved.clone();
+        next.clients[at].orgs = orgs;
+        self.commit(&mut state, next)?;
+        Ok(state.row(&state.saved.clients[at]))
+    }
+
     /// Take a computer's access away: its record goes and every connection it has open ends
     /// at once, the one that asked too. Answers the row it had.
     pub fn revoke(&self, client_id: &str) -> Result<Value, ApiError> {
@@ -549,10 +609,10 @@ impl Registry {
         let mut next = state.saved.clone();
         next.open.retain(|o| o != org);
         next.invitations.retain(|invitation| invitation.org != org);
+        next.clients.retain(|record| !(record.has(org) && record.orgs.len() == 1));
         for record in next.clients.iter_mut() {
             record.orgs.retain(|o| o != org);
         }
-        next.clients.retain(|record| !record.orgs.is_empty());
         // the connections of whoever had it end with the write, by what was true before it
         let had: Vec<String> = state.saved.clients.iter().filter(|record| record.has(org)).map(|record| record.id.clone()).collect();
         self.commit(&mut state, next)?;
@@ -635,38 +695,39 @@ impl Registry {
                 record.last_seen_at = Some(crate::util::iso(seen));
             }
         }
-        self.write(&next)?;
+        replace(&self.path, &next)?;
         state.saved = next;
         Ok(())
     }
+}
 
-    /// Replace the file in one step: a reader sees the old registry or the new one.
-    fn write(&self, saved: &Saved) -> Result<(), ApiError> {
-        let failed = |error: std::io::Error| {
-            tracing::warn!(error = %error, "the remote access registry could not be written");
-            ApiError::internal("could not save the remote access registry")
-        };
-        let bytes = serde_json::to_vec(saved).map_err(|error| failed(std::io::Error::other(error)))?;
-        let tmp = self.path.with_file_name(format!(".remote-access-{}.tmp", uuid::Uuid::new_v4().simple()));
-        let result = (|| {
-            let mut options = std::fs::OpenOptions::new();
-            options.create_new(true).write(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut file = options.open(&tmp)?;
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            crate::client_tokens::replace(&tmp, &self.path)
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&tmp);
+/// Replace a file of remote access in one step: a reader sees the old one or the new one.
+#[nolog]
+pub(super) fn replace<T: Serialize>(path: &Path, saved: &T) -> Result<(), ApiError> {
+    let failed = |error: std::io::Error| {
+        tracing::warn!(error = %error, "a remote access file could not be written");
+        ApiError::internal("could not save the remote access registry")
+    };
+    let bytes = serde_json::to_vec(saved).map_err(|error| failed(std::io::Error::other(error)))?;
+    let tmp = path.with_file_name(format!(".remote-access-{}.tmp", uuid::Uuid::new_v4().simple()));
+    let result = (|| {
+        let mut options = std::fs::OpenOptions::new();
+        options.create_new(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
         }
-        result.map_err(failed)
+        let mut file = options.open(&tmp)?;
+        file.write_all(&bytes)?;
+        file.sync_all()?;
+        drop(file);
+        crate::client_tokens::replace(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
+    result.map_err(failed)
 }
 
 /// An organization's uuid as a record may hold it.
@@ -719,7 +780,7 @@ fn read(path: &Path) -> Result<Saved, String> {
         let known = uuid::Uuid::parse_str(&record.id).is_ok() && valid_name(&record.name) && valid_time(&record.created_at) && valid_hash(&record.hash)
             && record.label.as_deref().is_none_or(|label| caller::label(label).as_deref() == Some(label))
             && record.last_seen_at.as_deref().is_none_or(valid_time)
-            && !record.orgs.is_empty() && record.orgs.iter().all(|org| valid_org(org))
+            && record.orgs.iter().all(|org| valid_org(org))
             && record.orgs.iter().enumerate().all(|(i, org)| !record.orgs[..i].contains(org))
             && !saved.clients[..at].iter().any(|old| old.id == record.id || old.hash == record.hash);
         if !known {

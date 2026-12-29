@@ -93,6 +93,10 @@ const MEMBER_VALUES: &[&str] = &[
     "muse_usage", "muse_usage_peek", "openrouter_keys_usage", "openrouter_usage_peek", "registered_usage", "langserver_usage",
 ];
 
+/// What a computer with full access is pushed beyond them: the app's settings its windows show and change. None of it
+/// passes `hide`. Not the connections of this computer (`remotes`), its remote access, its phone link or its hub.
+const FULL_VALUES: &[&str] = &["enter_key_behavior", "wrap_object_mentions", "langservers", "openrouter"];
+
 enum Msg {
     Registry,
     Org(i64),
@@ -315,7 +319,10 @@ impl Actor {
     /// One of this computer's values as a member is pushed it, or nothing when it is not one
     /// a member gets.
     #[nolog]
-    fn member_value(&self, key: &str, value: &Value) -> Option<Value> {
+    fn member_value(&self, client: &str, key: &str, value: &Value) -> Option<Value> {
+        if self.engine.access.full.has(client) {
+            return (MEMBER_VALUES.contains(&key) || FULL_VALUES.contains(&key)).then(|| value.clone());
+        }
         if !MEMBER_VALUES.contains(&key) {
             return None;
         }
@@ -410,7 +417,7 @@ impl Actor {
         let values: Map<String, Value> = match audience {
             Audience::Remote(remote) => self.composed_values(remote),
             Audience::Local => self.values.iter().map(|(k, (s, v))| (k.clone(), entry(s, v))).collect(),
-            Audience::Member(_) => self.values.iter().filter_map(|(k, (s, v))| self.member_value(k, v).map(|shown| (k.clone(), entry(s, &shown)))).collect(),
+            Audience::Member(client) => self.values.iter().filter_map(|(k, (s, v))| self.member_value(client, k, v).map(|shown| (k.clone(), entry(s, &shown)))).collect(),
         };
         let orgs: Map<String, Value> = self
             .working
@@ -542,12 +549,13 @@ impl Actor {
                 let before = self.values.insert(key.clone(), (seq, value.clone())).map(|(_, v)| v);
                 let frame = self.value_frame(&key, seq, &value);
                 // a computer that was let in is pushed the few values it gets, with the owner's addresses out
-                if let Some(shown) = self.member_value(&key, &value) {
+                // (one with full access is pushed more of them, as they are)
+                let members: HashSet<String> = self.sockets.values().filter_map(|(_, audience)| audience.member().map(str::to_string)).collect();
+                for member in members {
+                    let Some(shown) = self.member_value(&member, &key, &value) else { continue };
                     let text: Arc<str> = Arc::from(self.value_frame(&key, seq, &shown).to_string());
-                    for (out, audience) in self.sockets.values() {
-                        if audience.member().is_some() {
-                            let _ = out.try_send(text.clone());
-                        }
+                    for (out, _) in self.sockets.values().filter(|(_, audience)| audience.member() == Some(member.as_str())) {
+                        let _ = out.try_send(text.clone());
                     }
                 }
                 if key != REMOTES_VALUE {

@@ -120,6 +120,8 @@ pub fn router(engine: Arc<Engine>) -> Router {
         // what this desktop lets other computers open (remote_access/api.rs; the owner's own, 404 on a standalone engine)
         .route("/api/remote-access", get(crate::remote_access::api::overview).put(crate::remote_access::api::listening))
         .route("/api/remote-access/stop", post(crate::remote_access::api::stop))
+        .route("/api/remote-access/full", axum::routing::put(crate::remote_access::api::full))
+        .route("/api/remote-access/keys", post(crate::remote_access::api::key))
         .route("/api/remote-access/invites", get(crate::invites::api::owner_list).post(crate::invites::api::owner_make))
         .route("/api/remote-access/invites/{id}", delete(crate::invites::api::owner_revoke))
         // the same on a standalone engine, and the two requests of whoever holds an invite file (invites/api.rs)
@@ -131,7 +133,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/remote-access/orgs/{slug}/invitations", post(crate::remote_access::api::invite))
         .route("/api/remote-access/orgs/{slug}/invitations/{id}", delete(crate::remote_access::api::withdraw))
         .route("/api/remote-access/orgs/{slug}/computers/{id}", axum::routing::put(crate::remote_access::api::give))
-        .route("/api/remote-access/computers/{id}", delete(crate::remote_access::api::revoke))
+        .route("/api/remote-access/computers/{id}", delete(crate::remote_access::api::revoke).put(crate::remote_access::api::change))
         .route("/api/orgs/{slug}/apps", post(apps::request).get(apps::read).layer(axum::extract::DefaultBodyLimit::max(32*1024*1024)))
         .route("/api/orgs/{slug}/apps/bridge", post(apps::bridge).layer(axum::extract::DefaultBodyLimit::max(crate::domain::apps::net::BRIDGE_INPUT_MAX)))
         .route("/api/orgs/{slug}/apps/runtime", post(apps::runtime).layer(axum::extract::DefaultBodyLimit::max(1024*1024)))
@@ -620,8 +622,8 @@ async fn guarded(engine: Arc<Engine>, req: Request, next: Next) -> Response {
     // A request that came in through the remote door (`remote_access/door.rs`): `guard` let it
     // through by the door's own rules, and it is served here and nowhere else.
     let door = req.extensions().get::<ConnectInfo<crate::client_tokens::transport::ClientInfo>>().is_some_and(|c| c.0.0.door);
-    // A computer that was let in: every JSON answer to it passes `remote_access::shown` (below).
-    let member = matches!(req.extensions().get::<crate::client_tokens::Scope>(), Some(crate::client_tokens::Scope::Member { .. }));
+    // A computer that was let in to single organizations: every JSON answer to it passes `remote_access::shown` (below).
+    let member = matches!(req.extensions().get::<crate::client_tokens::Scope>(), Some(crate::client_tokens::Scope::Member { full: false, .. }));
     // Where the request belongs (remote/relay.rs). A request for a remote engine is carried
     // there with its body streamed and never logged: only its REQUEST/RESPONSE/RELAY lines are.
     // Nothing that came in through the door is carried on: a hosting desktop is no way into the

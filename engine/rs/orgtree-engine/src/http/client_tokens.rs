@@ -24,7 +24,7 @@ pub fn manage(engine: &Engine, args: &Value) -> ApiResult<Value> {
     match args["action"].as_str() {
         Some("revoke") if args.as_object().is_some_and(|a| a.len() == 2) && args["id"].as_str().is_some_and(|id| engine.access.registry.row(id).is_some()) => {
             let id = args["id"].as_str().unwrap_or_default();
-            engine.access.registry.revoke(id)?;
+            engine.access.revoke(id)?;
             Ok(json!({ "revoked": id }))
         }
         None | Some("list") => {

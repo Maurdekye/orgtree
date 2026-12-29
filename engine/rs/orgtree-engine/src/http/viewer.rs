@@ -99,6 +99,8 @@ pub const DENIED_FOR_VIEWER: &[&str] = &[
     "/api/local-mcp/key",
     "/api/remote-access",
     "/api/remote-access/stop",
+    "/api/remote-access/full",
+    "/api/remote-access/keys",
     "/api/remote-access/invites",
     "/api/remote-access/invites/{id}",
     "/api/orgtree-invite/hello",

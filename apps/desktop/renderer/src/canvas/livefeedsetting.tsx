@@ -3,6 +3,7 @@ import { listOrgs, req } from '../api'
 import type { OrgListEntry, RuntimeSettingsPayload } from '../types'
 import { SetBlock, SetGroup, SetRow, SetToggle } from './settingskit'
 import { PickField } from './pickfield'
+import { useRemoteHere } from '../remotehere'
 
 type Feed = Pick<RuntimeSettingsPayload, 'live_feed_enabled' | 'live_feed_port' | 'live_feed_status'>
 export type FeedToken = { id: string; label: string; org: string; agent: string; created_at: string; last_used: string | null; agent_live?: boolean }
@@ -23,6 +24,13 @@ export function feedStatusText(s: Feed['live_feed_status']): string {
 }
 
 /** App settings > Runtime > Live feed: the local WebSocket that publishes engine events to programs on this computer (docs/rust-engine/live-feed.md). */
+export function LiveFeedGroup() {
+  const remote = useRemoteHere()
+  // it is for programs at that computer and its tokens are its owner's to make (remote_access/member.rs NEVER)
+  if (remote?.mode === 'host') return <SetGroup title="Live feed"><SetBlock><p className="dim">Only on {remote.name} itself.</p></SetBlock></SetGroup>
+  return <LiveFeedSetting />
+}
+
 export function LiveFeedSetting() {
   const [feed, setFeed] = useState<Feed | null>(null)
   const [port, setPort] = useState('')

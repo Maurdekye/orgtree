@@ -80,6 +80,7 @@ export function OrgtreeInviteDialog({ request, close, toast }: { request: Orgtre
       {look.note && <SetRow label="Note"><bdi>{look.note}</bdi></SetRow>}
       <SetBlock>
         <ul className="orgtree-invite-means">
+          {full && look.install.kind === 'desktop' && <li>You can't invite others there or change its remote access. That stays with its owner.</li>}
           {full ? <li>You act there as its owner does: you can use and change its provider sign-ins, and its agents run commands on {where}.</li>
             : <li>The organizations keep running on {where}. Their agents and files stay there.</li>}
           <li>What you do there is recorded under this computer's name.</li>

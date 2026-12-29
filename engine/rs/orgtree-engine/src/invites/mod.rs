@@ -201,6 +201,17 @@ impl Register {
         self.commit(&mut state, next, now)
     }
 
+    /// Full access was switched off: the open invites to it end.
+    pub fn end_full(&self, now: DateTime<Utc>) -> Result<(), ApiError> {
+        let mut state = self.lock()?;
+        let mut next = state.clone();
+        for invite in next.iter_mut().filter(|invite| invite.access == Access::Full && invite.open(now)) {
+            invite.state = Standing::Revoked;
+            invite.closed_at = Some(now);
+        }
+        self.commit(&mut state, next, now)
+    }
+
     /// Proof that this engine made the invite `id`, for the number the asker chose; nothing when it did not.
     pub fn prove(&self, id: &str, nonce: &str) -> Option<String> {
         self.get(id).map(|invite| proof(&invite.hash, id, nonce))

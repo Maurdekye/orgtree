@@ -202,6 +202,18 @@ impl Remotes {
         let (Some(token), Some(client_id)) = (made["token"].as_str().filter(|t| !t.is_empty() && t.len() <= 512), made["id"].as_str().filter(|id| id.len() <= 100)) else {
             // no new token: more organizations for the one this connection has
             return match (existing, made["added"].as_array()) {
+                // a desktop raised the token this connection has: the link comes back and learns the rest by itself
+                (Some(remote), Some(_)) if made["access"] == "full" && doc.access == Access::Full => {
+                    let happened = if remote.access() == Access::Full { "nothing" } else { "upgraded" };
+                    if happened == "upgraded" {
+                        let mut saved = (*remote.saved()).clone();
+                        saved.mode = Some("host-full".into());
+                        remote.saved.store(Arc::new(saved));
+                    }
+                    remote.wake.notify_one();
+                    self.publish(engine);
+                    Ok(Accepted { remote, happened, orgs: given })
+                }
                 (Some(remote), Some(added)) => {
                     let orgs: Vec<String> = added.iter().filter_map(Value::as_str).map(|n| crate::invites::file::clean(n, 120)).collect();
                     remote.wake.notify_one();

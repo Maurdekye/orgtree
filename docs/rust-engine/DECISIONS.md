@@ -3155,4 +3155,5 @@ Mechanics: [context-inspect](context-inspect.md).
     settings). What the file says counts, not its ending, and nothing assumes full access. The file holds a one-time code
     and never a lasting token; the code goes only to an address that proved it made the invite; nothing is sent before the
     person pressed Connect. A higher grade raises a connection in place, and an org invite never lowers one. No agent makes
-    or uses one. Adding an engine by hand stays for older versions. Details: [orgtree-invites.md](orgtree-invites.md).
+    or uses one. A script on a desktop gets full access with a key its owner makes: shown once, valid until
+    revoked, in the same list (m99f91223be8e, m3da58a03d879). Adding an engine by hand stays for older versions. Details: [orgtree-invites.md](orgtree-invites.md).

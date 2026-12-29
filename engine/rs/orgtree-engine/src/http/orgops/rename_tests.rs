@@ -67,7 +67,7 @@ async fn a_rename_persists_and_the_slug_stays() {
     assert!(e.orgs.get("new-display-name").is_none(), "no second slug appears");
     let ev: Value = c.query_one("SELECT detail FROM ot.events WHERE org_id = $1 AND op = 'org_renamed'", &[&org]).await.unwrap().get(0);
     assert_eq!(ev, json!({ "from": "Old Name", "to": "New Display Name" }));
-    let list = crate::http::orgs::list(State(e.clone())).await.unwrap();
+    let list = crate::http::orgs::list(State(e.clone()), None).await.unwrap();
     let row = list.0.as_array().unwrap().iter().find(|o| o["slug"] == "old-name").expect("listed under its slug").clone();
     assert_eq!(row["name"], "New Display Name", "the org list shows the new name");
 }

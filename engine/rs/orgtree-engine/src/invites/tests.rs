@@ -124,7 +124,7 @@ async fn a_desktop_lets_one_computer_into_the_organizations_of_an_invite_and_now
     host.org(3, "private");
     let at = format!("http://{}", host.door);
     let ask = |orgs: Value| json!({ "access": "org", "orgs": orgs, "addresses": [at], "note": "For Dana" });
-    // only this desktop itself makes one, for organizations that are shared, and full access is not offered here yet
+    // only this desktop itself makes one, for organizations that are shared
     assert_eq!(host.owner("POST", "/api/remote-access/invites", Some(ask(json!(["private"])))).await.1["detail"], text::NOT_SHARED_YET);
     assert_eq!(host.owner("POST", "/api/remote-access/invites", Some(ask(json!([])))).await.1["detail"], text::NO_ORG);
     assert_eq!(host.owner("POST", "/api/remote-access/invites", Some(json!({ "orgs": ["shop"], "addresses": [at] }))).await.1["detail"], text::SAY_ACCESS);
@@ -325,4 +325,164 @@ async fn an_invite_is_kept_when_another_computer_answers_and_refused_on_the_one_
     let (_, _, seen) = near.call("POST", "/api/remotes/invite/look", None, Some(mine)).await;
     assert_eq!((seen["standing"].as_str(), seen["own_state"].as_str()), (Some("own"), Some("open")));
     near.engine.access.invites.revoke(&own.id, Utc::now()).unwrap();
+}
+
+// ------------------------------------------------------------ full access to a desktop
+
+/// A hosting desktop with one organization shared and one not, and a computer with full access: its id and token.
+async fn full_host(root: &Root) -> (Host, String, String) {
+    let host = Host::start(root).await;
+    host.shared(1, "shop");
+    host.org(2, "private");
+    host.engine.access.set_full(true).unwrap();
+    let (id, code) = inside(&full_invite(&host).await);
+    let (status, made) = host.call(host.door, "POST", super::api::REDEEM, &[], Some(json!({ "id": id, "code": code, "name": PC }))).await;
+    assert_eq!((status, made["access"].as_str()), (200, Some("full")), "{made}");
+    (host, made["id"].as_str().unwrap().to_string(), made["token"].as_str().unwrap().to_string())
+}
+
+async fn full_invite(host: &Host) -> Value {
+    let (status, made) = host.owner("POST", "/api/remote-access/invites", Some(json!({ "access": "full", "addresses": [format!("http://{}", host.door)] }))).await;
+    assert_eq!(status, 200, "{made}");
+    made
+}
+
+/// Did the request get past the door's table? What the handler then says is not asked: these hosts have no database.
+fn refused_at_the_door(answer: &(u16, Value)) -> bool {
+    answer.0 == 403 && answer.1["code"] == "E17"
+}
+
+#[tokio::test]
+async fn full_access_to_a_desktop_is_given_only_while_its_owner_switched_it_on() {
+    let root = Root::new();
+    let host = Host::start(&root).await;
+    host.org(1, "shop");
+    let ask = json!({ "access": "full", "addresses": [format!("http://{}", host.door)] });
+    let refused = host.owner("POST", "/api/remote-access/invites", Some(ask.clone())).await;
+    assert_eq!((refused.0, refused.1["detail"].as_str()), (409, Some(crate::remote_access::text::FULL_ON_FIRST)));
+    assert!(!host.engine.access.any_open());
+    host.engine.access.set_full(true).unwrap();
+    assert!(host.engine.access.any_open(), "this computer listens although no organization is shared");
+    let made = full_invite(&host).await;
+    assert!(made["file_name"].as_str().unwrap().ends_with(".orgtree-invite"));
+    let (id, code) = inside(&made);
+    // switched off before it was used
+    host.engine.access.set_full(false).unwrap();
+    let answer = host.call(host.door, "POST", super::api::REDEEM, &[], Some(json!({ "id": id, "code": code, "name": PC }))).await;
+    assert_eq!(answer.1["code"], "invite_revoked", "{answer:?}");
+}
+
+#[tokio::test]
+async fn a_computer_with_full_access_has_the_app_settings_and_never_who_may_come_in() {
+    let root = Root::new();
+    let (host, id, token) = full_host(&root).await;
+    let (_, what) = host.door("GET", "/api/host", &token, None).await;
+    assert_eq!((what["mode"].as_str(), what["access"].as_str()), (Some("host"), Some("full")), "{what}");
+    let (_, own) = host.door("GET", "/api/standalone/clients", &token, None).await;
+    assert_eq!((own["clients"][0]["access"].as_str(), own["clients"][0]["orgs"].as_array().unwrap().len()), (Some("full"), 2), "an organization that is not shared too: {own}");
+    for (method, path) in [("GET", "/api/orgs/private"), ("GET", "/api/app-settings/runtime"), ("PUT", "/api/app-settings/runtime"), ("PUT", "/api/defaults"),
+        ("GET", "/api/usage/peek"), ("POST", "/api/orgs"), ("PUT", "/api/accounts/order"), ("GET", "/api/openrouter/keys")] {
+        let answer = host.door(method, path, &token, Some(json!({}))).await;
+        assert!(!refused_at_the_door(&answer), "{method} {path}: {answer:?}");
+    }
+    let mine = format!("/api/standalone/clients/{id}");
+    for (method, path) in [("GET", "/api/remote-access"), ("PUT", "/api/remote-access"), ("PUT", "/api/remote-access/full"), ("POST", "/api/remote-access/stop"),
+        ("GET", "/api/remote-access/invites"), ("POST", "/api/remote-access/invites"), ("PUT", "/api/remote-access/orgs/private"), ("DELETE", "/api/remote-access/computers/x"),
+        ("PUT", "/api/remote-access/computers/x"), ("POST", "/api/standalone/clients"), ("POST", "/api/standalone/invites"), ("DELETE", "/api/standalone/clients/x"),
+        ("GET", "/api/local-mcp"), ("POST", "/api/local-mcp/key"), ("POST", "/api/mcp"), ("POST", "/api/orgs/shop/mcp"), ("GET", "/api/remotes"), ("POST", "/api/remotes"),
+        ("GET", "/api/desktop/hub"), ("POST", "/api/desktop/hub/tokens"), ("GET", "/api/desktop/phone"), ("POST", "/api/desktop/shutdown"),
+        ("GET", "/api/app-settings/live-feed/tokens"), ("POST", "/api/app-settings/live-feed/tokens"), ("POST", "/api/charters/open"), ("POST", "/api/templates/open"),
+        ("GET", "/api/orgs/nowhere"), ("POST", "/api/rig/tool"), ("GET", "/api/crash-reports")] {
+        let answer = host.door(method, path, &token, Some(json!({}))).await;
+        assert!(refused_at_the_door(&answer), "{method} {path}: {answer:?}");
+    }
+    // what it may read of itself, and nothing on the app's own listener
+    assert_eq!(host.door("PATCH", &mine, &token, Some(json!({ "label": "Dana" }))).await.0, 200);
+    assert_eq!(host.call(host.app, "GET", "/api/orgs", &[(crate::http::TOKEN_HEADER, &token)], None).await.0, 403);
+}
+
+#[tokio::test]
+async fn org_access_never_reaches_an_app_wide_route_also_after_it_was_full() {
+    let root = Root::new();
+    let (host, id, token) = full_host(&root).await;
+    let computer = format!("/api/remote-access/computers/{id}");
+    assert_eq!(host.owner("PUT", &computer, Some(json!({ "access": "org", "orgs": [] }))).await.0, 400, "it keeps at least one organization");
+    assert_eq!(host.owner("PUT", &computer, Some(json!({ "access": "org", "orgs": ["private"] }))).await.0, 409, "and only shared ones");
+    let (status, view) = host.owner("PUT", &computer, Some(json!({ "access": "org", "orgs": ["shop"] }))).await;
+    assert_eq!((status, view["full"]["computers"].as_array().unwrap().len()), (200, 0), "{view}");
+    let refused_all = async |when: &str| {
+        for route in crate::remote_access::member::FULL {
+            // what a computer with single organizations reads of these is the READ table's own business
+            let path = route.replace("{slug}", "shop").replace("{id}", "x").replace("{account}", "x").replace("{provider}", "claude").replace("{name}", "x");
+            let answer = host.door("PUT", &path, &token, Some(json!({}))).await;
+            assert!(refused_at_the_door(&answer), "{when}: PUT {path}: {answer:?}");
+            if !crate::remote_access::member::READ.contains(route) {
+                let answer = host.door("GET", &path, &token, None).await;
+                assert!(refused_at_the_door(&answer), "{when}: GET {path}: {answer:?}");
+            }
+        }
+        assert!(refused_at_the_door(&host.door("GET", "/api/orgs/private", &token, None).await), "{when}");
+    };
+    refused_all("made org access").await;
+    assert_eq!(host.door("GET", "/api/host", &token, None).await.1["access"], "org");
+    // up again without an invite, and shut by the switch for all of them
+    assert_eq!(host.owner("PUT", &computer, Some(json!({ "access": "full" }))).await.0, 200);
+    assert!(!refused_at_the_door(&host.door("GET", "/api/app-settings/runtime", &token, None).await));
+    host.engine.access.set_full(false).unwrap();
+    refused_all("switched off").await;
+    // an engine that does not know the second file gives less, never more
+    std::fs::remove_file(root.0.join(crate::remote_access::full::FILE)).unwrap();
+    let again = crate::remote_access::RemoteAccess::open(&root.0);
+    assert!(!again.full.has(&id) && again.registry.row(&id).is_some());
+}
+
+#[tokio::test]
+async fn stopping_remote_access_and_a_broken_list_end_full_access() {
+    let root = Root::new();
+    let (host, id, token) = full_host(&root).await;
+    let open = full_invite(&host).await;
+    assert_eq!(host.owner("POST", "/api/remote-access/stop", None).await.0, 200);
+    assert!(!host.engine.access.any_open() && !host.engine.access.full.has(&id) && host.engine.access.full.listed(&id));
+    assert_eq!(host.engine.access.invites.get(&inside(&open).0).unwrap().standing(Utc::now()), "revoked");
+    assert_ne!(host.door("GET", "/api/orgs/shop", &token, None).await.0, 200);
+    // revoked: named nowhere any more
+    assert_eq!(host.owner("DELETE", &format!("/api/remote-access/computers/{id}"), None).await.0, 200);
+    assert!(!host.engine.access.full.listed(&id));
+    std::fs::write(root.0.join(crate::remote_access::full::FILE), b"{\"version\":1,\"on\":true,\"computers\":[\"a\"],\"more\":1}").unwrap();
+    let broken = crate::remote_access::full::FullAccess::open(&root.0);
+    assert!(!broken.is_on() && !broken.has("a"), "a list that cannot be read gives nobody anything");
+}
+
+#[tokio::test]
+async fn a_desktop_raises_org_access_to_another_desktop_in_place_and_learns_when_the_owner_takes_it_back() {
+    let (near_root, far_root) = (Root::new(), Root::new());
+    let near = Near::start(&near_root).await;
+    let host = Host::start(&far_root).await;
+    host.shared(1, "shop");
+    host.org(2, "private");
+    let at = format!("http://{}", host.door);
+    let (_, first) = host.owner("POST", "/api/remote-access/invites", Some(json!({ "access": "org", "orgs": ["shop"], "addresses": [at] }))).await;
+    let (_, done) = open(&near, &first).await;
+    let id = done["remote"]["id"].as_str().unwrap_or_else(|| panic!("{done}")).to_string();
+    near.state(&id, "connected", 8000).await;
+    let token = near.engine.remotes.get(&id).unwrap().token();
+    host.engine.access.set_full(true).unwrap();
+    let (_, up) = open(&near, &full_invite(&host).await).await;
+    assert_eq!((up["happened"].as_str(), up["remote"]["id"].as_str(), up["remote"]["access"].as_str(), up["remote"]["scope"].as_str()), (Some("upgraded"), Some(id.as_str()), Some("full"), Some("full")), "{up}");
+    near.state(&id, "connected", 8000).await;
+    assert!(near.engine.remotes.get(&id).unwrap().token().expose() == token.expose(), "the same computer to its owner");
+    // an invite to single organizations never lowers it, and is not used up
+    let (_, lower) = host.owner("POST", "/api/remote-access/invites", Some(json!({ "access": "org", "orgs": ["shop"], "addresses": [format!("http://{}", host.door)] }))).await;
+    let (_, nothing) = open(&near, &lower).await;
+    assert_eq!((nothing["happened"].as_str(), nothing["remote"]["access"].as_str()), (Some("nothing"), Some("full")), "{nothing}");
+    // the owner changes it: this side learns it when the link comes back
+    let client = host.engine.access.registry.rows(None)[0]["id"].as_str().unwrap().to_string();
+    host.owner("PUT", &format!("/api/remote-access/computers/{client}"), Some(json!({ "access": "org", "orgs": ["shop"] }))).await;
+    let started = std::time::Instant::now();
+    loop {
+        let (_, _, all) = near.call("GET", "/api/remotes", None, None).await;
+        if all["remotes"][0]["access"] == "org" && all["remotes"][0]["state"] == "connected" { break; }
+        assert!(started.elapsed().as_secs() < 20, "{all}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
 }

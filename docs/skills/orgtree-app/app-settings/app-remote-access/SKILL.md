@@ -15,7 +15,7 @@ Two screens hold it. Each organization's switch and computers are in Org setting
 
 **Let other computers open this organization** is off for every organization at first. A computer the user adds can then use this organization as the user does: read it, message its agents, answer questions and change its settings. Its agents keep running on this computer, with this computer's accounts and folders.
 
-Adding a computer is like giving it SSH access to this one. Through the organization's agents it can run commands and read or change any file the user's account can, outside the organization too. So the user adds only computers, and people, they would trust with this whole computer. A computer that was let in is shown the organizations it was given and no other, and its window cannot change this computer's app-wide settings. Both keep its work in what was shared. Neither is a wall around the rest of the computer: say so when a user asks whether a shared organization is isolated.
+Adding a computer is like giving it SSH access to this one. Through the organization's agents it can run commands and read or change any file the user's account can, outside the organization too. So the user adds only computers, and people, they would trust with this whole computer. A computer with org access is shown the organizations it was given and no other, and its window cannot change this computer's app-wide settings. One with full access has every organization and the app settings, and can never invite others or change remote access. Both keep its work in what was shared. Neither is a wall around the rest of the computer: say so when a user asks whether a shared organization is isolated.
 
 Turning the switch on goes in this order and stops at the first No:
 
@@ -29,10 +29,10 @@ While it is on, the group shows these rows:
 | --- | --- |
 | **Address** | Where the other computer connects, with **Copy**. There is one row for each place it listens. **Address on this private network** is marked as not encrypted (http). The address `http://127.0.0.1:(port)` is marked "This computer only: for an SSH tunnel or a local https proxy": the other computer types the tunnel's or the proxy's address, not this one. When this computer cannot listen, the reason stands here: the port is taken by another program, or the computer has no address other computers could reach. |
 | **Windows Firewall is blocking this** | Shown when Orgtree reads that the rules are missing. **Allow** asks Windows again. |
-| **Computers** | Every computer that has this organization: the name others see for it, what the computer calls itself, when it was added, and "connected since" or when it was last seen. **Revoke** asks first. It takes the computer out of every organization of this desktop, not only this one, and ends its connections at once. It cannot take back what was copied or changed while the computer had access: a user who stopped trusting it should also change the sign-ins and keys on this computer, as after removing somebody's SSH key. |
+| **Computers** | Every computer that has this organization, with a badge for its access and **Change access...**, which changes it between org access and full access without a new invite: the name others see for it, what the computer calls itself, when it was added, and "connected since" or when it was last seen. **Revoke** asks first. It takes the computer out of every organization of this desktop, not only this one, and ends its connections at once. It cannot take back what was copied or changed while the computer had access: a user who stopped trusting it should also change the sign-ins and keys on this computer, as after removing somebody's SSH key. |
 | **Open invites** | Invite files that can still be used, with **Revoke**. Shown while there is one. |
 | **Let another computer in** | **Create invite file...**: the recommended way, see [invite files](../app-invite-files/SKILL.md). |
-| **By hand** | **Add a computer...** opens the dialog below. |
+| **By hand** | **Add a computer...** opens the dialog below. **Create key for a script...** makes a full-access key, see [A key for a script](#a-key-for-a-script). |
 
 Turning the switch off disconnects the computers that are connected (the question says how many lose it) and keeps the list, so turning it on again lets the same computers back in.
 
@@ -60,11 +60,16 @@ The tab is listed on a desktop's own engine only.
 | **Where it listens** | Tailscale | Three switches, each by itself; at least one stays on. **Tailscale**: encrypted, both computers in one tailnet. **This private network**: a home network or a trusted VPN, plain http, which is not encrypted, so anyone on it can read what travels, the token included. **This computer only**: `127.0.0.1`, for an SSH tunnel or a local https proxy (Caddy, cloudflared, ngrok) that carries the connection here; nothing else can reach it. It never listens on a public address by itself. |
 | **Port** | 7431 | A number from 1024 to 65535. |
 | **Now** | | What this computer does now: "Not listening: nothing is shared", "Listening" with each address, "Waiting for an address" or "Cannot listen", with the reason. |
-| **Stop all remote access** | | After a question, turns every organization's switch off and stops listening. The lists of computers stay. |
+| **Full access** | Off | **Let computers with full access in**, the list of those computers with **Change access...** and **Revoke**, **Create invite file...** and **Create key for a script...**. While it is on this computer listens, also when no organization is shared. |
+| **Stop all remote access** | | After a question, turns every organization's switch and full access off and stops listening. The lists of computers stay. |
 
 Under **Organizations other computers can open**, each shared organization is named with how many computers it has and how many are connected. The switch itself stays in that organization's settings.
 
 Nothing listens while no organization is shared. There are two firewall rules: one for Tailscale's addresses, added only while Tailscale is chosen, and one for the local subnet on Private networks, added only with the private-network choice. Both are limited to the port and to Orgtree's engine. **This computer only** needs none. Changing the port, or switching Tailscale or the private network, while something is shared asks Windows first, and a No leaves everything as it was. A rule whose place was switched off is taken out in the same step. Switching **This computer only** by itself asks nothing, because it needs no rule. **Windows Firewall is blocking this** with **Allow** appears here too when the rules are missing. When nothing is shared and the rules are still there, **Windows Firewall still has the rules for remote access** offers **Remove the rules**. They are asked for again when remote access is next turned on.
+
+### A key for a script
+
+**Create key for a script...** makes a full-access key for a program on this computer, such as a cron job that raises a model server's **Agents at once** at night. The user gives it a name and confirms the warning. The key is shown once, works until it is revoked, and is listed with the computers that have full access, with **Revoke** and **Change access...**. Creating it turns on **This computer only** and full access when they are off, so it needs neither Tailscale nor a firewall rule. The script sends it as `Authorization: Bearer (key)` to `http://127.0.0.1:(port)`, for example `PATCH /api/langservers/(id)` with `{"max_agents": 8}` or `{"enabled": false}`. The user guide has the example with cron and the Windows Task Scheduler ("A key for a script"). It can't make other keys, invite anyone or change remote access. Only the user makes one: an agent never asks for the key in a chat, and never reads or uses one it comes across.
 
 ## Without Tailscale
 
@@ -77,7 +82,7 @@ Every caller then arrives from this computer itself. The door answers an address
 
 ## In the other computer's window
 
-An organization opened from another computer behaves like any remote organization: folders and files are the hosting computer's, and other people's actions carry their name. App settings there shows the hosting computer's settings to read; a change is refused by that computer, which says so. When the hosting desktop stops sharing an organization, its window on the other computer says "(name) no longer shares this organization."
+An organization opened from another computer behaves like any remote organization: folders and files are the hosting computer's, and other people's actions carry their name. App settings there shows the hosting computer's settings and says whose they are: to read with org access, where that computer refuses a change, and to change with full access. When the hosting desktop stops sharing an organization, its window on the other computer says "(name) no longer shares this organization."
 
 Streamer mode treats the addresses and a computer's own name as host fields, the code and the line with address and code as secrets, and the name others see as an outside name.
 

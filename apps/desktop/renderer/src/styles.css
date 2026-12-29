@@ -7558,6 +7558,8 @@ svg.MuiSvgIcon-root {
 .orgtree-invite.full .orgtree-invite-gives { border-left: 3px solid var(--warn, #e5c07b); padding-left: 10px; }
 .orgtree-invite-addresses { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .orgtree-invite-means { margin: 0; padding-left: 18px; line-height: 1.6; }
+.access-choice { display: grid; gap: 6px; }
+.access-choice label, .access-sure { display: flex; align-items: baseline; gap: 6px; }
 .orgtree-invite-orgs { list-style: none; margin: 0; padding: 0; }
 .orgtree-full-warning { display: flex; gap: 6px; align-items: flex-start; }
 .orgtree-full-warning > svg { flex: none; margin-top: .15em; }
@@ -8804,7 +8806,9 @@ html.mobile .md table { display: block; overflow-x: auto; max-width: 100%; }
   color: var(--dim); border: 1px solid var(--line); border-radius: 8px;
   padding: 0 6px; font-size: 9.5px; font-weight: 400;
 }
-.settings-remote-note { margin: 0; }
+.settings-remote-note { margin: 0; padding: 8px 10px; border: 1px solid var(--warn, currentColor); border-radius: 6px; }
+.settings-remote-note p { margin: 0; }
+.settings-remote-note p + p { margin-top: 4px; }
 .app-settings-panel:not([hidden]) {
   display: flex; flex-direction: column; gap: 15px;
 }

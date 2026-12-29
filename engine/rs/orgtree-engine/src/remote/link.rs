@@ -387,7 +387,7 @@ async fn connect(engine: &Arc<Engine>, remote: &Arc<Remote>, timing: &Timing) ->
     if probe.data_root_id != saved.data_root_id {
         return Err(Refusal::new(Kind::Refused, "E8", text::e8(&address.base())));
     }
-    let (version, transport) = (probe.version.clone(), probe.transport);
+    let (version, transport, mode) = (probe.version.clone(), probe.transport, probe.saved_mode());
     remote.note_boot(&probe.boot_id);
     remote.note_install(probe.install.as_deref());
     let conn = Arc::new(Conn { address, addrs: probe.addrs, http: probe.http });
@@ -414,7 +414,7 @@ async fn connect(engine: &Arc<Engine>, remote: &Arc<Remote>, timing: &Timing) ->
     .ok_or_else(offline)?;
     mirror.apply(&first);
     engine.app.remote_values(&remote.id, mirror.values.clone());
-    engine.remotes.connected(remote, &version).await;
+    engine.remotes.connected(remote, &version, mode).await;
     engine.remotes.seen_orgs(engine, remote, &mirror.seen(), true).await;
     if remote.stop.is_cancelled() {
         return Err(offline());

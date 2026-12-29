@@ -5816,6 +5816,18 @@
     {
      "file": "apps/desktop/renderer/src/shell/remotes.tsx",
      "label": "Invite file"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvitemake.tsx",
+     "label": "Access"
+    },
+    {
+     "file": "apps/desktop/renderer/src/shell/remotes.tsx",
+     "label": "Full access token"
+    },
+    {
+     "file": "apps/desktop/renderer/src/shell/remotes.tsx",
+     "label": "Its app settings"
     }
    ],
    "key_sources": [
@@ -5949,6 +5961,30 @@
     {
      "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
      "label": "By hand"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "Key for a script"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "Key"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "Name"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "Computers with full access"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "Invite with full access"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "Let computers with full access in"
     }
    ],
    "key_sources": [

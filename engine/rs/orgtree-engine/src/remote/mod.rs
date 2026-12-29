@@ -435,7 +435,7 @@ impl Remote {
             "client_name": saved.client_name, "own_token": saved.client_id.is_some(), "me": me,
             // what the engine is, and what this desktop's token may do there: everything on an engine
             // that runs by itself; on a hosting desktop the organizations it was given and nothing else
-            "mode": saved.mode.as_deref().unwrap_or("standalone"),
+            "mode": if saved.mode.is_some() { "host" } else { "standalone" },
             "scope": if saved.mode.as_deref() == Some("host") { "member" } else { "full" },
             "access": self.access().as_str(),
             "last_error": state.error, "error_code": state.code,
@@ -708,7 +708,6 @@ impl Remotes {
     /// kept the token is taken back.
     #[nolog]
     pub(super) async fn save_new(&self, engine: &Arc<Engine>, probe: handshake::Probe, token: Token, client_id: Option<String>, client_name: Option<String>, name: String) -> Result<Arc<Remote>, Refusal> {
-        let hosted = probe.hosted();
         let _write = self.write.lock().await;
         let dir = self.dir.load_full();
         if let Some(existing) = dir.remotes.iter().find(|r| r.is_engine(&probe)) {
@@ -735,7 +734,7 @@ impl Remotes {
             id, name, tag, url: probe.address.base(), data_root_id: probe.data_root_id.clone(), client_id: client_id.clone(), client_name,
             sealed_token: sealed, enabled: true, created_at: crate::util::now_iso(), last_connected_at: None,
             last_version: Some(probe.version.clone()), last_boot_id: Some(probe.boot_id.clone()).filter(|b| !b.is_empty()), label_sent: None,
-            mode: hosted.then(|| "host".to_string()),
+            mode: probe.saved_mode(),
             orgs: Vec::new(),
         };
         let remote = Remote::new(saved, token.clone(), Phase::Connecting);
@@ -825,7 +824,7 @@ impl Remotes {
                 // another client there: it has no name from this desktop yet
                 saved.label_sent = None;
                 // the new token may do more or less than the old one
-                saved.mode = probe.hosted().then(|| "host".to_string());
+                saved.mode = probe.saved_mode();
                 remote.token.store(Arc::new(token));
             }
             saved.last_version = Some(probe.version);
@@ -946,7 +945,7 @@ impl Remotes {
 
     /// The link connected: what it learned about the remote is kept.
     #[nolog]
-    pub async fn connected(&self, remote: &Arc<Remote>, version: &str) {
+    pub async fn connected(&self, remote: &Arc<Remote>, version: &str, mode: Option<String>) {
         let _write = self.write.lock().await;
         let dir = self.dir.load_full();
         if dir.get(&remote.id).is_none() {
@@ -956,6 +955,8 @@ impl Remotes {
         let mut saved = (*before).clone();
         saved.last_connected_at = Some(crate::util::now_iso());
         saved.last_version = Some(version.to_string());
+        // the owner there can change what this desktop may do
+        saved.mode = mode;
         saved.last_boot_id = Some((*remote.boot()).clone()).filter(|b| !b.is_empty());
         remote.saved.store(Arc::new(saved));
         if let Err(refusal) = self.commit(dir.with(dir.remotes.clone())) {

@@ -21,7 +21,7 @@ pub fn org(engine: &Engine, slug: &str) -> Result<Arc<OrgHandle>, ApiError> {
 }
 
 #[logged]
-pub async fn list(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
+pub async fn list(State(e): State<Arc<Engine>>, scope: Option<axum::Extension<crate::client_tokens::Scope>>) -> ApiResult<Json<Value>> {
     let client = e.db.get().await?;
     let rows = client
         .query(
@@ -39,7 +39,8 @@ pub async fn list(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
         let id: i64 = r.get(0);
         attention.insert(id, crate::domain::notices::attention_count(&client, id).await?);
     }
-    // this engine's organizations, then each remote engine's (remote/mod.rs)
+    // this engine's organizations, then each remote engine's (remote/mod.rs); another computer is told of its own only
+    let mine = !matches!(scope, Some(axum::Extension(crate::client_tokens::Scope::Member { .. })));
     Ok(Json(Value::Array(
         rows.iter()
             .map(|r| {
@@ -53,7 +54,7 @@ pub async fn list(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
                     "state": "active", "state_reason": null, "unavailable_step": null,
                 })
             })
-            .chain(if e.remotes.active(&e) { e.remotes.list_rows() } else { Vec::new() })
+            .chain(if mine && e.remotes.active(&e) { e.remotes.list_rows() } else { Vec::new() })
             .collect(),
     )))
 }

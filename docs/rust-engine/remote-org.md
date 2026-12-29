@@ -895,6 +895,7 @@ shared on.
 | `POST /api/remote-access/orgs/{slug}/invitations` | a one-time code: `id`, `code`, `created_at`, `expires_at`, `minutes`. 409 while the switch is off |
 | `DELETE /api/remote-access/orgs/{slug}/invitations/{id}` | take a code back |
 | `PUT /api/remote-access/orgs/{slug}/computers/{id}` | give a known computer this organization (no code). 409 while the switch is off |
+| `POST /api/remote-access/keys {"name"}` | a full-access key for a script, shown once ([orgtree-invites](orgtree-invites.md#a-key-for-a-script)). 409 while full access is off |
 | `DELETE /api/remote-access/computers/{id}` | revoke: every organization it had, connections ended at once |
 
 The bodies of these routes are never in the wire log (`http::quiet_body`): an answer can carry a code.

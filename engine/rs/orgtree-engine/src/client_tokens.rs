@@ -41,7 +41,10 @@ pub enum Scope {
     /// The API inside the organizations it was given (their uuids) and no
     /// app-wide write (`remote_access/member.rs` lists its routes): scoping,
     /// not a wall, since its agents run with the owner's rights.
-    Member { orgs: Vec<String>, client_id: String },
+    ///
+    /// `full`: a computer with full access to a hosting desktop. Then `orgs` are all there are, and the app's
+    /// settings are its to read and change (`remote_access/member.rs` `FULL`).
+    Member { orgs: Vec<String>, client_id: String, full: bool },
     /// It reads `/api/desktop/alive` and `/api/host` and makes one client for
     /// this organization (its uuid).
     Invitation { org: String },

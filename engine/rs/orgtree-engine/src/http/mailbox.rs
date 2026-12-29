@@ -416,7 +416,7 @@ pub async fn usage_history(
     }
     let o = org(&e, &slug)?;
     let a = agent(&e, &o, &nid).await?;
-    let hide_emails = matches!(scope.as_ref().map(|s| &s.0), Some(Scope::Viewer { .. } | Scope::Member { .. }));
+    let hide_emails = matches!(scope.as_ref().map(|s| &s.0), Some(Scope::Viewer { .. } | Scope::Member { full: false, .. }));
     let out = crate::agent_usage_history::query_history(
         &e,
         &a,

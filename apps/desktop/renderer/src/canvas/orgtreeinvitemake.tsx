@@ -2,8 +2,8 @@
 // the invites that are still open, under the computers in Org settings > Connections > Remote access.
 import { useState } from 'react'
 import { downloadInviteFile } from '../lib/inviteFile'
-import { inviteTime, makeInvite, revokeInvite, type InviteMade, type OpenInvite, type Validity } from '../orgtreeinvites'
-import { addressNote, doorTrouble, type DoorView, type SharedOrgView } from '../remoteaccess'
+import { inviteTime, makeInvite, type Access, revokeInvite, type InviteMade, type OpenInvite, type Validity } from '../orgtreeinvites'
+import { addressNote, doorTrouble, turnOnFullAccess, type DoorView, type SharedOrgView } from '../remoteaccess'
 import type { ToastFn } from '../types'
 import { AccessBadge } from './accessbadge'
 import { ConfirmModal } from './modals'
@@ -14,11 +14,47 @@ import { SetBlock, SetRow } from './settingskit'
 const message = (e: unknown): string => e instanceof Error ? e.message : String(e)
 const VALID: { id: Validity; label: string }[] = [{ id: '1h', label: '1 hour' }, { id: '1d', label: '1 day' }, { id: '7d', label: '7 days' }]
 
-/** Make an invite file. `shared`: this computer's organizations that other computers may open. */
-export function CreateInviteDialog({ slug, shared, door, toast, close, made }: {
-  slug: string; shared: SharedOrgView[]; door: DoorView; toast: ToastFn; close: () => void; made: () => void
+export const FULL_WARNING = 'Whoever connects can do what you can here: open every organization, now and later, change the app settings and use the provider sign-ins. Their agents run commands on this computer with your account\'s rights. They can\'t invite others or change remote access.'
+
+/** Which of the two kinds. Org access is chosen first; full access needs a yes of its own. */
+export function AccessChoice({ access, sure, busy, change, confirm }: {
+  access: Access; sure: boolean; busy: boolean; change: (access: Access) => void; confirm: (sure: boolean) => void
 }) {
-  const [orgs, setOrgs] = useState<string[]>([slug])
+  return <>
+    <SetBlock label="Access">
+      <div className="access-choice" role="radiogroup" aria-label="Access">
+        {(['org', 'full'] as const).map((kind) => <label key={kind}>
+          <input type="radio" name="access-kind" checked={access === kind} disabled={busy} onChange={() => change(kind)} />
+          <AccessBadge access={kind} /> <span>{kind === 'org' ? 'The organizations you choose, and no app settings' : 'All organizations, now and later, and the app settings'}</span>
+        </label>)}
+      </div>
+    </SetBlock>
+    {access === 'full' && <>
+      <FullAccessWarning text={FULL_WARNING} />
+      <SetBlock><label className="access-sure"><input type="checkbox" checked={sure} disabled={busy} onChange={(e) => confirm(e.target.checked)} /> I trust this person with my whole computer</label></SetBlock>
+    </>}
+  </>
+}
+
+/** The organizations a computer may open, to tick. */
+export function OrgTicks({ shared, orgs, busy, change }: { shared: SharedOrgView[]; orgs: string[]; busy: boolean; change: (orgs: string[]) => void }) {
+  return <SetBlock label="Organizations" hint="What the other computer can open. Organizations with remote access on are listed.">
+    <ul className="orgtree-invite-orgs">{shared.map((o) => <li key={o.slug}><label>
+      <input type="checkbox" checked={orgs.includes(o.slug)} disabled={busy}
+        onChange={(e) => change(e.target.checked ? [...orgs, o.slug] : orgs.filter((s) => s !== o.slug))} /> {o.name}
+    </label></li>)}</ul>
+  </SetBlock>
+}
+
+/** Make an invite file. `shared`: this computer's organizations that other computers may open. `slug`: the one it was
+ *  opened from; without it the dialog is App settings', which starts at full access. `fullOn`: the switch for full
+ *  access; absent where the engine has none. */
+export function CreateInviteDialog({ slug, shared, door, fullOn, toast, close, made }: {
+  slug?: string; shared: SharedOrgView[]; door: DoorView; fullOn?: boolean; toast: ToastFn; close: () => void; made: () => void
+}) {
+  const [access, setAccess] = useState<Access>(slug ? 'org' : 'full')
+  const [sure, setSure] = useState(false)
+  const [orgs, setOrgs] = useState<string[]>(slug ? [slug] : [])
   const [valid, setValid] = useState<Validity>('1d')
   const [note, setNote] = useState('')
   const [address, setAddress] = useState('')
@@ -31,7 +67,12 @@ export function CreateInviteDialog({ slug, shared, door, toast, close, made }: {
     if (busy) return
     setBusy(true); setError('')
     try {
-      const file = await makeInvite({ access: 'org', orgs, valid, ...(note.trim() ? { note: note.trim() } : {}), ...(address.trim() ? { addresses: [address.trim()] } : {}) })
+      if (access === 'full' && !fullOn) {
+        // the switch for full access goes on with the first invite to it: Windows may ask to let the door in
+        const refused = await turnOnFullAccess()
+        if (refused) { setError(refused); return }
+      }
+      const file = await makeInvite({ ...(access === 'org' ? { access, orgs } : { access }), valid, ...(note.trim() ? { note: note.trim() } : {}), ...(address.trim() ? { addresses: [address.trim()] } : {}) })
       downloadInviteFile(owner, file.file_name, file.content)
       // the code is in the file now and stays nowhere here
       setDone({ ...file, content: '' })
@@ -49,18 +90,14 @@ export function CreateInviteDialog({ slug, shared, door, toast, close, made }: {
   </ProviderDialog>
   return <ProviderDialog title="Create invite file" busy={busy} close={close}>
     <div className="ls-add orgtree-invite" role="group" aria-label="Create invite file">
-      <SetBlock label="Organizations" hint="What the other computer can open. Organizations with remote access on are listed.">
-        <ul className="orgtree-invite-orgs">{shared.map((o) => <li key={o.slug}><label>
-          <input type="checkbox" checked={orgs.includes(o.slug)} disabled={busy}
-            onChange={(e) => setOrgs((now) => e.target.checked ? [...now, o.slug] : now.filter((s) => s !== o.slug))} /> {o.name}
-        </label></li>)}</ul>
-      </SetBlock>
+      {fullOn !== undefined && <AccessChoice access={access} sure={sure} busy={busy} change={setAccess} confirm={setSure} />}
+      {access === 'org' && <OrgTicks shared={shared} orgs={orgs} busy={busy} change={setOrgs} />}
       <SetRow label="Valid for" hint="It works once, for one computer.">
         <select aria-label="Valid for" value={valid} disabled={busy} onChange={(e) => setValid(e.target.value as Validity)}>
           {VALID.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
         </select>
       </SetRow>
-      <SetRow label="Addresses in the file" hint={reachable.length ? undefined : door.addresses.length
+      <SetRow label="Addresses in the file" hint={reachable.length ? undefined : access === 'full' && door.state === 'closed' ? 'This computer starts to listen when you create the file. Its addresses are added then.' : door.addresses.length
         ? 'This computer listens only on itself, so give the address of your tunnel or proxy.' : doorTrouble(door) ?? 'This computer is not listening yet.'}>
         <span className="orgtree-invite-addresses">{reachable.map((a) => <span key={a.url}><span className="mono-sm" data-streamer-field="ip">{a.url}</span> <span className="dim">{addressNote(a)}</span></span>)}</span>
       </SetRow>
@@ -71,10 +108,11 @@ export function CreateInviteDialog({ slug, shared, door, toast, close, made }: {
       <SetRow label="Note" hint="Shown to the person who opens it (optional).">
         <input type="text" aria-label="Note" maxLength={500} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
       </SetRow>
-      <FullAccessWarning text="Whoever connects can do in these organizations what you can. Their agents run commands on this computer with your account's rights. Treat the file like a password until it has been used." />
+      {access === 'org' && <FullAccessWarning text="Whoever connects can do in these organizations what you can. Their agents run commands on this computer with your account's rights. Treat the file like a password until it has been used." />}
+      {access === 'full' && <SetBlock><p>Treat the file like a password until it has been used.</p></SetBlock>}
       {error && <p className="ask-warn" role="alert">{error}</p>}
       <div className="ls-actions">
-        <button type="button" className="primary" disabled={busy || !orgs.length || !(reachable.length || address.trim())}
+        <button type="button" className="primary" disabled={busy || (access === 'org' ? !orgs.length : !sure) || !(reachable.length || address.trim() || (access === 'full' && !fullOn))}
           onClick={(e) => { void create(e.currentTarget.ownerDocument) }}>{busy ? 'Creating...' : 'Create file'}</button>
         <button type="button" className="acct-secondary-btn" disabled={busy} onClick={close}>Cancel</button>
       </div>

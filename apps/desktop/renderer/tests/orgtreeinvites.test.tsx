@@ -12,8 +12,9 @@ import { InviteFileDialogHost, requestOfFile } from '../src/canvas/invitefiledia
 import { inviteStatus } from '../src/canvas/orgtreeinvitecard'
 import { CreateInviteDialog, OpenInvites } from '../src/canvas/orgtreeinvitemake'
 import { doneSentence, givesSentence, isOrgtreeInviteName, type InviteLook, type OpenInvite } from '../src/orgtreeinvites'
-import type { DoorView, SharedOrgView } from '../src/remoteaccess'
+import type { DoorView, RemoteAccessView, SharedOrgView } from '../src/remoteaccess'
 import { accessOf } from '../src/remotes'
+import { askForSettings, settingsAsked } from '../src/remotehere'
 
 const CODE = 'oti1_0123456789ABCDEFGHJKMNPQRS'
 const FILE = JSON.stringify({ format: 'orgtree-invite', code: CODE })
@@ -24,6 +25,8 @@ const look = (extra: Partial<InviteLook> = {}): InviteLook => ({
 })
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
 Object.assign(globalThis, { CustomEvent: window.CustomEvent })
+
+const overview = (on: boolean): RemoteAccessView => ({ computer: 'PC1', port: 7431, default_port: 7431, lan: false, orgs: shared, door: door(), full: { on, limit: 32, computers: [] } })
 
 let n = 0
 /** The engine's answers, and every request in order. */
@@ -40,6 +43,8 @@ function served(t: TestContext, seen: InviteLook | Response, accept: () => Respo
     if (url === '/api/remote-access/invites' && init?.method === 'POST') return json({ file_name: 'pc1-8f0c12.org-invite', content: FILE, addresses: [],
       invite: { id: 'i1', access: 'org', orgs: [{ slug: 'shop', name: 'Garden shop' }], note: null, created_at: '', expires_at: '2099-01-04T20:00:00Z' } })
     if (url.startsWith('/api/remote-access/invites')) return json({ invites: [] })
+    if (url === '/api/remote-access?fresh=1') return json({ ...overview(false), refusal: null })
+    if (url.startsWith('/api/remote-access')) return json(overview(true))
     return json({})
   }) as typeof fetch
   t.after(() => { globalThis.fetch = before })
@@ -182,4 +187,39 @@ test('open invites are listed with their kind and are taken back after a questio
   assert.equal(left, null, 'asked first')
   await click(button(dialog()!, 'Revoke')!)
   assert.deepEqual([s.whats().at(-1), left], ['DELETE /api/remote-access/invites/i1', []])
+})
+
+test('full access is the second choice, asks for a yes of its own, and switches itself on first', async (t) => {
+  const s = served(t, look())
+  Object.assign(window.URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} })
+  const v = await mountView(<CreateInviteDialog slug="shop" shared={shared} door={door()} fullOn={false} toast={() => {}} close={() => {}} made={() => {}} />, (el) => el)
+  t.after(() => v.unmount())
+  const kinds = [...dialog()!.querySelectorAll<HTMLInputElement>('input[type="radio"]')]
+  assert.deepEqual(kinds.map((k) => k.checked), [true, false], 'org access is chosen first')
+  assert.doesNotMatch(dialog()!.textContent!, /provider sign-ins/)
+  await click(kinds[1]!)
+  assert.match(dialog()!.querySelector('.orgtree-full-warning')!.textContent!, /every organization, now and later, change the app settings and use the provider sign-ins/)
+  assert.ok(button(dialog()!, 'Create file')!.disabled, 'not before the yes')
+  const sure = dialog()!.querySelector<HTMLInputElement>('.access-sure input')!
+  await click(sure)
+  await click(button(dialog()!, 'Create file')!)
+  const changes = s.asked.filter((a) => !a.what.startsWith('GET'))
+  assert.deepEqual(changes, [{ what: 'PUT /api/remote-access/full', body: { on: true } }, { what: 'POST /api/remote-access/invites', body: { access: 'full', valid: '1d' } }])
+})
+
+test('a full invite from a desktop says what stays with its owner', async (t) => {
+  const s = served(t, look({ access: 'full' }))
+  const el = await card(t, s, 'pc1.orgtree-invite')
+  await click(el.querySelector<HTMLElement>('.orgtree-invitecard button, button.orgtree-invitecard, .orgtree-invitecard')!)
+  assert.match(dialog()!.textContent!, /can't invite others there or change its remote access/)
+})
+
+test('App settings asked for in another window are shown once, by the window that was asked', () => {
+  askForSettings('shop')
+  assert.equal(settingsAsked('web'), false)
+  assert.equal(settingsAsked(null), false)
+  assert.equal(settingsAsked('shop'), true)
+  assert.equal(settingsAsked('shop'), false, 'used up')
+  localStorage.setItem('orgtree-open-app-settings', JSON.stringify({ alias: 'shop', at: Date.now() - 120_000 }))
+  assert.equal(settingsAsked('shop'), false, 'too old')
 })
