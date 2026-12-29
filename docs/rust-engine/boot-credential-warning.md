@@ -74,6 +74,11 @@ only a second ahead. It never happened in the VM, where data encrypted before
 the restart stayed readable each time. The user's PC has a Microsoft account;
 whether that matters is unknown. This gate may not prevent it.
 
+**For all code that can run before the first sign-in:** one question to Credential
+Manager is enough to lose every saved sign-in, whatever name is asked for, even
+one that does not exist. Ask nothing there, and start no program that might,
+before `vault_gate` says so.
+
 **The rule** (`vault_gate.rs`, the one place that decides). It applies to an
 engine in Session 0; a per-user engine, a standalone engine and other systems
 are always open.
