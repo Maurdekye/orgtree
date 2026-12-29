@@ -512,6 +512,8 @@ export interface NetHub {
    *  ones, which still work. Absent: it announces none, and mentions keep the id form. */
   hub_slug?: string | null
   hub_former_slugs?: string[] | null
+  /** the hub never answered, so its short names are not known: a mention is written with digits of the id beside it */
+  hub_names_unknown?: boolean
   /** the most posts a feed subscription may ask for on this hub, when it advertises it (Mail hub 2.11.0) */
   max_feed_history?: number | null
   /** Mail hub 2.10.0 access-token state (never carries raw tokens). */

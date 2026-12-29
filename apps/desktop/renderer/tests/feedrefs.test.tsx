@@ -41,8 +41,8 @@ const FIXTURE = JSON.parse(readFileSync(path.join(__SRC_DIR__, '..', 'tests', 'f
   hub_slug: Record<string, boolean>
   parse: Record<string, Record<string, string> | null>
   prose: Record<string, [string, string][]>
-  write: { hubs: string[]; hub: string; slug: string; mention: string }[]
-  resolve: { hubs: string[]; mention: string; via?: string; writer?: string[]; feeds?: Record<string, string[]>; result: { hub?: string; error?: string } }[]
+  write: { hubs: string[]; hub: string; slug: string; unknown?: string[]; mention: string }[]
+  resolve: { hubs: string[]; mention: string; via?: string; writer?: string[]; unknown?: string[]; feeds?: Record<string, string[]>; result: { hub?: string; error?: string } }[]
   hash_trigger: { text: string; caret?: number; open: boolean; query?: string }[]
 }
 const HUB_A = '96f6f426-0b1c-4d2e-8f30-123456789abc'
@@ -263,6 +263,8 @@ test('§8 the shared fixture: grammar, writer, reader and the # trigger agree wi
   // a row names a hub by its fixture letter, or gives the hub id itself (the capitals row)
   const H = (k: string): string => (FIXTURE._hubs as Record<string, string>)[k] ?? k
   const named = (k: string) => ({ hub_id: H(k), hub_slug: FIXTURE._names[k]?.slug, hub_former_slugs: FIXTURE._names[k]?.former })
+  // a hub of the row's `unknown` is known by its id alone
+  const shown = (r: { unknown?: string[] }) => (k: string) => r.unknown?.includes(k) ? { hub_id: H(k), hub_names_unknown: true } : named(k)
   for (const [slug, ok] of Object.entries(FIXTURE.hub_slug)) assert.equal(validHubSlug(slug), ok, `hub_slug ${JSON.stringify(slug)}`)
   let parsed = 0
   for (const [token, want] of Object.entries(FIXTURE.parse)) {
@@ -277,11 +279,11 @@ test('§8 the shared fixture: grammar, writer, reader and the # trigger agree wi
   assert.ok(parsed >= 10 && Object.values(FIXTURE.parse).filter(v => v === null).length >= 10, 'both halves are really there')
   for (const [text, want] of Object.entries(FIXTURE.prose)) assert.deepEqual(findRefs(text), want, `prose ${JSON.stringify(text)}`)
   for (const w of FIXTURE.write) {
-    assert.equal(feedMention(named(w.hub), w.slug, w.hubs.map(named)), w.mention, `write ${JSON.stringify(w)}`)
+    assert.equal(feedMention(named(w.hub), w.slug, w.hubs.map(shown(w))), w.mention, `write ${JSON.stringify(w)}`)
   }
   for (const r of FIXTURE.resolve) {
     // the reader's hubs as rows named by their fixture letter
-    const hubs = r.hubs.map(k => ({ id: k, ...named(k) }))
+    const hubs = r.hubs.map(k => ({ id: k, ...shown(r)(k) }))
     const feeds = r.feeds && new Map(Object.entries(r.feeds).map(([k, slugs]) => [k, slugs]))
     const got = resolveFeedMention(parseRef(r.mention)!, hubs, { via: r.via, feeds, writer: r.writer })
     const norm = (v: unknown) => (v && typeof v === 'object' && 'hub' in v) ? { hub: (v as { hub: { id: string } }).hub.id } : v
@@ -474,6 +476,24 @@ test('§13 a mention shows the hub\'s short name; the hover adds it with the add
   assert.match(feedRefAnswer('acme', parseRef('@feed:star-hub/shop-app')!).title ?? '', /Star hub \(turned off\)/)
   setHubFeeds('acme', { feeds: [], hubs: [{ ...STAR, enabled: false }, STAR2] })
   assert.match(feedRefAnswer('acme', parseRef('@feed:star-hub/shop-app')!).title ?? '', /matches more than one/)
+})
+
+test('§13 a hub that never answered may have any name: digits when writing, nothing opens when reading', (t: TestContext) => {
+  resetHubFeeds()
+  t.after(() => resetHubFeeds())
+  const silent = { id: 'h3', address: 'http://new.example:7370', hub_names_unknown: true }
+  const feeds = [feedRow({ ref: '' })]
+  setHubFeeds('acme', { feeds, hubs: [STAR, silent] })
+  const read = (token = '@feed:star-hub/shop-app') => feedRefAnswer('acme', parseRef(token)!)
+  assert.equal(read().outcome, 'absent')
+  assert.equal(read().title, "#shop-app: one of this org's hubs can't be asked for its name now, and it may be the one that is meant")
+  assert.equal(read('@feed:96f6f426/shop-app').full, '@feed:star-hub_96f6f4/shop-app')
+  // the same hub under a second URL that has not answered is known by the first
+  setHubFeeds('acme', { feeds, hubs: [STAR, { ...silent, hub_id: HUB_A.toUpperCase() }] })
+  assert.equal(read().full, '@feed:star-hub/shop-app')
+  // it answered, and announces none: an older hub
+  setHubFeeds('acme', { feeds, hubs: [STAR, { ...silent, hub_id: HUB_B, hub_names_unknown: undefined }] })
+  assert.equal(read().full, '@feed:star-hub/shop-app')
 })
 
 test('§14 somebody else\'s short mention opens only a hub its writer is on, and opens exactly that one', async (t: TestContext) => {

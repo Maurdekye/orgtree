@@ -40,12 +40,15 @@ export interface FeedHub {
   /** the short name the hub announces, and its earlier ones; absent: it announces none */
   hub_slug?: string | null
   hub_former_slugs?: readonly string[] | null
+  /** its names were never known, because it has not answered yet: it may have any short name (K18). Not set for a hub
+   *  that answered and announces none */
+  hub_names_unknown?: boolean
   /** false: turned off for this org; it keeps its name (K18), so no other hub with that name opens instead */
   enabled?: boolean
   /** the people and organizations on it (`net.hubs[].roster`): where the writer of a text is known to be */
   roster?: readonly { slug: string; local_org?: string | null }[] | null
 }
-type HubNames = Pick<FeedHub, 'hub_id' | 'hub_slug' | 'hub_former_slugs'>
+type HubNames = Pick<FeedHub, 'hub_id' | 'hub_slug' | 'hub_former_slugs' | 'hub_names_unknown'>
 
 /** Where a text with mentions comes from, when somebody outside the org wrote it: its writer's address (`@net:…`,
  *  `@org:…`) and the hub row that carried it. Neither: the org's own text (its agents, projects and user). */
@@ -63,18 +66,22 @@ export function bareHubId(hubId: string | null | undefined): string | null {
 export const validHubSlug = (s: string): boolean =>
   s.length <= 32 && /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(s) && !/^[0-9a-f]{8,}$/.test(s)
 
+/** Is this hub's name unknown? One saved under two URLs is known when either row is. */
+const nameUnknown = (h: HubNames, hubs: readonly HubNames[]): boolean => !!h.hub_names_unknown
+  && !(bareHubId(h.hub_id) && hubs.some(x => !x.hub_names_unknown && bareHubId(x.hub_id) === bareHubId(h.hub_id)))
 /** Has or had this hub the short name `slug`? */
 const hubNamed = (h: HubNames, slug: string): boolean => h.hub_slug === slug || !!h.hub_former_slugs?.includes(slug)
 
-/** THE WRITER'S HUB PART (K18): the hub's short name alone; when another of `others` has or once had it, `_` and 6
- *  digits of the hub's id, 4 more at a time while one of those shares them. A hub without a short name: 8 digits of
+/** THE WRITER'S HUB PART (K18): the hub's short name alone; when another of `others` has, once had or may have it
+ *  (its names are not known), `_` and 6 digits of the hub's id, 4 more at a time while one of those shares them. A hub without a short name: 8 digits of
  *  its id, 4 more at a time while any of `others` shares them. At most all 32; `others` may hold the hub itself. */
 export function feedHubPart(hub: HubNames, others: readonly HubNames[]): string | null {
   const own = bareHubId(hub.hub_id)
   if (!own) return null
   const slug = hub.hub_slug && validHubSlug(hub.hub_slug) ? hub.hub_slug : null
-  const rest = others.filter(h => !slug || hubNamed(h, slug)).map(h => bareHubId(h.hub_id)).filter((h): h is string => !!h && h !== own)
-  if (slug && !rest.length) return slug
+  const same = others.filter(h => bareHubId(h.hub_id) !== own && (!slug || hubNamed(h, slug) || nameUnknown(h, others)))
+  if (slug && !same.length) return slug
+  const rest = same.map(h => bareHubId(h.hub_id)).filter((h): h is string => !!h)
   let len = slug ? 6 : 8
   while (len < 32 && rest.some(h => h.startsWith(own.slice(0, len)))) len += 4
   return (slug ? slug + '_' : '') + own.slice(0, len)
@@ -88,33 +95,39 @@ export function feedMention(hub: HubNames, slug: string, others: readonly HubNam
 
 /** THE READER (K18): the one hub of `hubs` a hub part names. Id digits decide alone, as a prefix of the hyphen-free
  *  id. A short name alone: the hubs that have or once had it; in somebody else's text (`writer`: the hub rows its
- *  writer is known to be on) only those and `via`, the hub that carried it. One hub saved under two URLs is still
- *  one hub (the first of its rows). */
+ *  writer is known to be on) only those and `via`, the hub that carried it. `unsure`: a hub whose names are not known
+ *  may be the one that is meant; in somebody else's text only one its writer is on, and only when it is on no hub
+ *  known to have the name (on both, it would have added digits). One hub saved under two URLs is still one hub (the
+ *  first of its rows). */
 export function resolveFeedHub<H extends FeedHub>(part: string, hubs: readonly H[],
   text: { writer?: readonly string[] | null; via?: string | null } = {}):
-  { hub: H } | { none: true } | { unproven: true } | { ambiguous: string[] } {
+  { hub: H } | { none: true } | { unproven: true } | { unsure: true } | { ambiguous: string[] } {
   const want = String(part ?? '').toLowerCase()
   const key = (h: FeedHub) => bareHubId(h.hub_id) ?? h.id
   const digits = /^(?:.*_)?([0-9a-f]+)$/.exec(want)?.[1]
   const byId = digits && (want.includes('_') || /^[0-9a-f]{8,}$/.test(want)) ? digits : null
   let hits = hubs.filter(h => byId ? !!bareHubId(h.hub_id)?.startsWith(byId) : !!want && hubNamed(h, want))
-  if (!hits.length) return { none: true }
+  const unknown = byId ? [] : hubs.filter(h => nameUnknown(h, hubs))
   if (!byId && text.writer) {
     const there = new Set(hubs.filter(h => h.id === text.via || text.writer!.includes(h.id)).map(key))
+    const named = hits.length > 0
     hits = hits.filter(h => there.has(key(h)))
-    if (!hits.length) return { unproven: true }
-  }
+    if (!hits.length && unknown.some(h => there.has(key(h)))) return { unsure: true }
+    if (!hits.length && named) return { unproven: true }
+  } else if (unknown.length && new Set(hits.map(key)).size < 2) return { unsure: true }
+  if (!hits.length) return { none: true }
   if (new Set(hits.map(h => bareHubId(h.hub_id))).size > 1) return { ambiguous: hits.map(h => h.id) }
   return { hub: hits[0]! }
 }
 
 /** Why a mention names no hub, in the shared fixture's words (its `_reasons`) with the org as the reader. */
-export type FeedMentionError = 'no_hub' | 'ambiguous' | 'missing' | 'unproven'
+export type FeedMentionError = 'no_hub' | 'ambiguous' | 'missing' | 'unproven' | 'unsure'
 export const FEED_MENTION_REASON: Record<FeedMentionError, string> = {
   no_hub: "not on a hub this org is connected to",
   ambiguous: "matches more than one of this org's hubs",
   missing: "no feed with that name on this org's hubs",
   unproven: "this org is on a hub with this name, but the writer isn't, so this may be a different one",
+  unsure: "one of this org's hubs can't be asked for its name now, and it may be the one that is meant",
 }
 
 /** Which of the reader's `hubs` a mention names (the shared fixture's `resolve` rows). The full form by its hub
@@ -125,7 +138,7 @@ export function resolveFeedMention<H extends FeedHub>(ref: TypedRef, hubs: reado
   opts: { via?: string | null; writer?: readonly string[] | null; feeds?: ReadonlyMap<string, readonly string[]> | null } = {}): { hub: H } | { error: FeedMentionError } {
   if (ref.hub) {
     const found = resolveFeedHub(ref.hub, hubs, opts)
-    return 'hub' in found ? found : { error: 'none' in found ? 'no_hub' : 'unproven' in found ? 'unproven' : 'ambiguous' }
+    return 'hub' in found ? found : { error: 'none' in found ? 'no_hub' : 'unproven' in found ? 'unproven' : 'unsure' in found ? 'unsure' : 'ambiguous' }
   }
   if (opts.via) {
     const hub = hubs.find(h => h.id === opts.via)
@@ -194,9 +207,9 @@ export function setHubFeeds(org: string, value: { feeds?: readonly HubFeed[] | n
 
 /** Everything a rendered feed surface depends on, in one string, so an unchanged poll touches nothing. */
 function feedsSig(k: Known): string {
-  return JSON.stringify([k.feeds, k.threads, k.hubs.map(h => [h.id, h.hub_id ?? null, h.name ?? null, h.address ?? null, h.features ?? null, h.enabled !== false,
+  return JSON.stringify([k.feeds, k.threads, k.hubs.map(h => [h.id, h.hub_id ?? null, h.name ?? null, h.address ?? null, h.features ?? null, h.enabled !== false, !!h.hub_names_unknown,
     // who is on it matters only where a short name can be written
-    ...(h.hub_slug ? [h.hub_slug, h.hub_former_slugs ?? null, (h.roster ?? []).map(p => p.local_org ? [p.slug, p.local_org] : p.slug)] : [])])])
+    ...(h.hub_slug || h.hub_names_unknown ? [h.hub_slug ?? null, h.hub_former_slugs ?? null, (h.roster ?? []).map(p => p.local_org ? [p.slug, p.local_org] : p.slug)] : [])])])
 }
 
 /** The hub rows whose people include the writer `from` of a text; null for the org's own text (an agent, a project,
