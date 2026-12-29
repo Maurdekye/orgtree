@@ -321,7 +321,7 @@ impl Iterator for Walk {
 
 /// An SQLite database whose log cannot be folded away or restarted: an open
 /// read transaction. Writers go on.
-pub struct Held(Mutex<rusqlite::Connection>);
+pub struct Held(#[expect(dead_code, reason = "held, not used: closing it lets go")] Mutex<rusqlite::Connection>);
 
 impl Held {
     fn hold(path: &Path) -> rusqlite::Result<Self> {

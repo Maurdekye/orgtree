@@ -36,10 +36,7 @@ pub struct Repo {
 impl Repo {
     pub fn open(dir: &Path, key: &str, create: bool) -> Result<Self> {
         let store = Arc::new(Store::new(dir).map_err(lib)?);
-        let backends = RepositoryBackends::new(store.clone(), None);
-        // its own cache would be a second copy of a repository that is a local folder anyway
-        let opts = RepositoryOptions::default().no_cache(true);
-        let new = Repository::new(&opts, &backends).map_err(lib)?;
+        let new = Self::closed(&store)?;
         let there = new.config_id().map_err(lib)?.is_some();
         let pass = Credentials::password(key);
         let base = if there {
@@ -56,8 +53,18 @@ impl Repo {
         Ok(Self { base, ids: None, store, made: !there })
     }
 
+    fn closed(store: &Arc<Store>) -> Result<Repository<()>> {
+        // its own cache would be a second copy of a repository that is a local folder anyway
+        Repository::new(&RepositoryOptions::default().no_cache(true), &RepositoryBackends::new(store.clone(), None)).map_err(lib)
+    }
+
+    /// Opened once more, to read the index as it is now. With the key itself: deriving it takes a second.
+    fn again(&self) -> Result<Repository<OpenStatus>> {
+        Self::closed(&self.store)?.open(&Credentials::Masterkey(self.base.key())).map_err(lib)
+    }
+
     pub fn full(&self) -> Result<Repository<IndexedFullStatus>> {
-        self.base.clone().to_indexed().map_err(lib)
+        self.again()?.to_indexed().map_err(lib)
     }
 
     fn snapshot(label: &str, run: &str, description: Option<String>) -> Result<SnapshotFile> {
@@ -73,7 +80,7 @@ impl Repo {
         all.sort_by(|a, b| b.time.cmp(&a.time));
         let whole: Vec<String> = all.iter().filter(|s| s.label == WHOLE).flat_map(|s| s.tags.iter().cloned().collect::<Vec<_>>()).collect();
         let mine: Vec<_> = all.iter().filter(|s| s.label == label).collect();
-        let mut ids: Vec<String> = mine.first().into_iter().chain(mine.iter().find(|s| whole.iter().any(|run| s.tags.contains(run)))).map(|s| s.id.to_string()).collect();
+        let mut ids: Vec<String> = mine.first().into_iter().chain(mine.iter().find(|s| whole.iter().any(|run| s.tags.contains(run)))).map(|s| s.id.to_hex().to_string()).collect();
         ids.dedup();
         Ok(ids)
     }
@@ -87,7 +94,7 @@ impl Repo {
             watch.clear_problems();
             let ids = match self.ids.take() {
                 Some(r) => r,
-                None => self.base.clone().to_indexed_ids().map_err(lib)?,
+                None => self.again()?.to_indexed_ids().map_err(lib)?,
             };
             let parents = ParentOptions::default().group_by(SnapshotGroupCriterion::new()).parents(self.before(name)?);
             let force = parents.parents.is_empty();
@@ -105,7 +112,7 @@ impl Repo {
             }
             if !stopped_early.load(Relaxed) {
                 return Ok(json!({
-                    "part": name, "snapshot": snap.id.to_string(), "files": sum.total_files_processed, "bytes": sum.total_bytes_processed,
+                    "part": name, "snapshot": snap.id.to_hex().to_string(), "files": sum.total_files_processed, "bytes": sum.total_bytes_processed,
                     "stored": stored, "new_files": sum.files_new, "changed_files": sum.files_changed, "points": points, "problems": watch.problems(),
                 }));
             }
@@ -116,11 +123,11 @@ impl Repo {
     }
 
     pub fn finish(&mut self, run: &str, info: &Value) -> Result<Value> {
-        let ids = self.base.clone().to_indexed_ids().map_err(lib)?;
+        let ids = self.again()?.to_indexed_ids().map_err(lib)?;
         let src = Source { what: Arc::default(), watch: Arc::default(), until: None, stopped_early: Arc::default() };
         let opts = BackupOptions::default().no_scan(true).parent_opts(ParentOptions::default().force(true));
         let snap = ids.archive(&opts, &src, Self::snapshot(WHOLE, run, Some(info.to_string()))?, &[PathBuf::from(WHOLE)]).map_err(lib)?;
-        Ok(json!({"snapshot": snap.id.to_string()}))
+        Ok(json!({"snapshot": snap.id.to_hex().to_string()}))
     }
 
     pub fn list(&self) -> Result<Value> {

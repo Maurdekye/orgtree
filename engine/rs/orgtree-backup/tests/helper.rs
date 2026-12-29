@@ -255,6 +255,7 @@ fn a_killed_run_keeps_what_it_had_saved() {
     drop(h);
     let mut h = Helper::start(&d.repo);
     let p = h.backup("r2", &d.src);
+    assert_eq!(p["snapshot"].as_str().unwrap().len(), 64, "a shortened id can stand for two");
     let (stored, all) = (p["stored"].as_u64().unwrap(), 600_000_000);
     assert!(stored < all * 97 / 100, "{stored} of {all} stored a second time");
     assert!(p["new_files"].as_u64().unwrap() < 60, "{p}");

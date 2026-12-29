@@ -122,7 +122,7 @@ pub fn restore(repo: &Repo, parts: &[String], want: &Wanted, watch: &Arc<Watch>)
                         }
                         let _ = tx.send((name, to, node));
                     }
-                    t @ (NodeType::Symlink { .. }) => {
+                    t @ NodeType::Symlink { .. } => {
                         if let Err(e) = link(t.to_link(), &to) {
                             watch.problem(&name, format!("the link to {} was not made: {e}", t.to_link().display()));
                         }
