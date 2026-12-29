@@ -171,6 +171,23 @@ pub fn next_of(engine: &Engine, tier: &str, account: Option<&str>, pin: Option<&
     }
 }
 
+/// The harness of a language model server or an OpenRouter key changed: the seats that follow it are shown with the one
+/// their next turn runs on (`next_harness` in the tree), which the feed reads again for each.
+#[logged]
+pub async fn followers_changed(engine: &Engine) -> Result<()> {
+    let client = engine.db.get().await?;
+    let rows = client.query("SELECT org_id, id FROM ot.agents WHERE state = 'live' AND provider IN ('openrouter', 'langserver')
+        AND NOT coalesce((extra->>'harness_pin')::boolean, false)", &[]).await?;
+    drop(client);
+    for org in engine.orgs.all() {
+        let seats: Vec<_> = rows.iter().filter(|r| r.get::<_, i64>(0) == org.id).map(|r| crate::changes::Change::Agent(r.get(1))).collect();
+        if !seats.is_empty() {
+            crate::changes::notify(engine, &org, seats);
+        }
+    }
+    Ok(())
+}
+
 /// `next_of` for the stored seat `id`, on `tier`.
 #[nolog]
 pub async fn next_of_seat<C: tokio_postgres::GenericClient>(engine: &Engine, client: &C, id: i64, tier: &str, account: Option<&str>) -> Result<Option<String>> {

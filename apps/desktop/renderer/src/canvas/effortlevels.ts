@@ -17,7 +17,7 @@ export const EFFORT_LEVELS: readonly string[] =
 
 /** What an agent on a model of the user's own server can pick while OpenCode runs it (the engine's
  *  `catalog::OWN_SERVER_EFFORTS`; user 2026-12-27). `none` turns thinking off; no level picked sends nothing. */
-export const OWN_SERVER_LEVELS: readonly string[] = ['none', 'low', 'medium', 'high', 'max']
+export const OWN_SERVER_LEVELS: readonly string[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
 /** What the controls say for an agent that takes only its own level (`ownEffort`) and has none. */
 export const NOTHING_SENT = 'Nothing sent'

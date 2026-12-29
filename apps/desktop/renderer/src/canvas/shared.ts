@@ -1589,6 +1589,8 @@ export interface CanvasNode {
   ask?: AskInfo | null
   elicitations?: AskInfo[]
   native_tool_harness?: string | null
+  /** an OpenRouter or own-server agent: the harness its next turn runs on */
+  next_harness?: string | null
   /** FR-03: presented documents — metadata only; the reader fetches the
    *  body on open */
   documents_count?: number

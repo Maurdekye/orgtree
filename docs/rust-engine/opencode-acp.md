@@ -105,8 +105,8 @@ shell switch, exact/reserved MCP names, bypass and no persistent approvals. They
 include readiness observed/timeout controls, Chat Completions path routing and
 strict-template reminder preservation. Engine integration, credential changes,
 Quit races and the isolated
-engine rig still require verification. No effort option is configured yet for
-custom providers: a saved effort is not evidence that the provider applied it.
+engine rig still require verification. The thinking level of an
+agent is sent in the model's request body: [opencode-thinking.md](opencode-thinking.md).
 Prompt content currently uses text blocks, including the existing attachment
 path references in the turn envelope; it does not send native ACP image blocks.
 Generic ACP error codes do not establish a provider quota/reset time, so this

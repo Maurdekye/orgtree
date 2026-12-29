@@ -923,6 +923,8 @@ export interface TreeNode {
   elicitations?: AskInfo[]
   /** Backend-resolved current native harness, including custom-provider routes. */
   native_tool_harness?: string | null
+  /** an OpenRouter or own-server agent: the harness its next turn runs on */
+  next_harness?: string | null
   last_error: string | null
   /** G4: what the agent is doing this instant, derived server-side from the
    *  live tail. The client used to build this itself from websocket events. */

@@ -311,6 +311,11 @@ export function tierEffortLevels(org: string, tier: string | undefined | null, v
   return effortLevelsFor(peekStaffingOptions(org)?.tiers?.find((t) => t.tier === tier), version)
 }
 
+/** The harness a seat's thinking level goes by: the one its next turn runs on, which can already differ from its
+ *  session's (its server, its key or the seat itself was given another). */
+export const seatHarness = (node: { next_harness?: string | null; native_tool_harness?: string | null } | undefined | null): string | null =>
+  node?.next_harness ?? node?.native_tool_harness ?? null
+
 /** `tierEffortLevels` for a seat whose harness is known: a model of the user's own server takes a level only while
  *  OpenCode runs it, and a seat can have a harness of its own. */
 export function seatEffortLevels(org: string, tier: string | undefined | null, version?: string | null,

@@ -62,7 +62,7 @@ import { ToolFilePath } from './toolfilepath'
 import { EFFORT_CHANGE_HELP, effortChangeToast, EffortLevelBadge, QueuedEffortBadge, useOrgDefaultEffort } from './effort'
 import { EffortBar } from './effortbar'
 import { levelName, NOTHING_SENT } from './effortlevels'
-import { ownEffort, seatEffortLevels } from './staffingoptions'
+import { ownEffort, seatEffortLevels, seatHarness } from './staffingoptions'
 import { museEffortLevels } from './shared'
 import { useAgyModelsRefresh } from './shared'
 import { downJumpTargets, upJumpTargets } from './shared'
@@ -4248,15 +4248,15 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
           effortLevels={MUSE_TIERS.includes(node.tier ?? '')
             ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null,
               node.pending_account?.account ?? node.account ?? null)
-            : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, node.native_tool_harness)}
-            own={ownEffort(slug, node.tier, node.native_tool_harness)} />
+            : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, seatHarness(node))}
+            own={ownEffort(slug, node.tier, seatHarness(node))} />
         <QueuedFastBadge node={node} />
         {node.pending_effort && <EffortLevelBadge node={node}
           effortLevels={MUSE_TIERS.includes(node.tier ?? '')
             ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null,
               node.pending_account?.account ?? node.account ?? null)
-            : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, node.native_tool_harness)}
-            own={ownEffort(slug, node.tier, node.native_tool_harness)} />}
+            : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, seatHarness(node))}
+            own={ownEffort(slug, node.tier, seatHarness(node))} />}
         <DndBadge active={node.dnd} nextTurn={node.dnd_next_turn} />
         <SessionZeroBadge node={node} />
         <SignInWaitBadge node={node} />
@@ -5739,11 +5739,11 @@ export function AgentEffortButton({ node, slug, toast }: { node: CanvasNode; slu
       // (an account change queued behind a turn: the next turn's), its pin's
       levels={MUSE_TIERS.includes(node.tier ?? '')
         ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null, node.pending_account?.account ?? node.account ?? null)
-        : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, node.native_tool_harness)}
-      own={ownEffort(slug, node.tier, node.native_tool_harness)}
+        : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, seatHarness(node))}
+      own={ownEffort(slug, node.tier, seatHarness(node))}
       onSet={(lvl) => saveScope(slug, node.id, { effort: lvl })
         // Quick chat's effort follows the last level selected by hand
-        .then((r) => { rememberEffort(slug, lvl, node.tier); toast([effortChangeToast(node.id, lvl, r, ownEffort(slug, node.tier, node.native_tool_harness))]) })
+        .then((r) => { rememberEffort(slug, lvl, node.tier); toast([effortChangeToast(node.id, lvl, r, ownEffort(slug, node.tier, seatHarness(node)))]) })
         .catch((e: Error) => toast([`error: ${e.message}`]))} />
   )
 }

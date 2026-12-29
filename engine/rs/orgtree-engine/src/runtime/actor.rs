@@ -599,6 +599,8 @@ struct Turn {
     agy_acp_cancel_due: Option<Instant>,
     /// Antigravity ACP: effort level sent mid-turn (takes effect from the next turn).
     agy_acp_applied_effort: Option<String>,
+    /// OpenCode: thinking text arrived although Off was sent, and that was looked after this turn.
+    thinking_off_seen: bool,
     /// One persisted runner-startup diagnostic and steer attempt per turn.
     codex_runner_hint: bool,
     /// approvals declined during the turn
@@ -937,6 +939,7 @@ impl Turn {
             agy_acp_steer: None,
             agy_acp_cancel_due: None,
             agy_acp_applied_effort: None,
+            thinking_off_seen: false,
             codex_runner_hint: false,
             denials: Vec::new(),
             agy_text: HashMap::new(),
@@ -5080,7 +5083,13 @@ impl Actor {
     }
 
     /// Thinking text arrived although the agent's level is Off: its chat says so once, until another level is used.
+    /// The database is asked once a turn, not for every piece of a thought.
     async fn note_thinking_off_ignored(&mut self) -> Result<()> {
+        if self.sent_thinking_level().as_deref()!=Some("none") {return Ok(())}
+        match self.turn.as_mut() {
+            Some(turn) if !turn.thinking_off_seen => turn.thinking_off_seen=true,
+            _ => return Ok(()),
+        }
         let client=self.engine.db.get().await?;
         let first=client.execute("UPDATE ot.agents SET extra=coalesce(extra,'{}'::jsonb)||'{\"thinking_off_noted\":true}'::jsonb
             WHERE id=$1 AND NOT coalesce(extra,'{}'::jsonb) ? 'thinking_off_noted'",&[&self.id]).await?==1;
@@ -5090,6 +5099,15 @@ impl Actor {
             self.convo.append(&client,row).await?;
         }
         Ok(())
+    }
+
+    /// The level the running OpenCode really sends; None when it sends none (nothing picked, or a model without reasoning).
+    #[nolog]
+    fn sent_thinking_level(&self) -> Option<String> {
+        match &self.proc {
+            Some(Proc::Acp(p)) if p.thinking_sent => self.proc_effort.clone(),
+            _ => None,
+        }
     }
 
     async fn forget_thinking_off_note(&self) {
@@ -5120,7 +5138,7 @@ impl Actor {
             return self.end_turn(error,json!({"acp":true})).await;
         }
         if let Some(error)=event["error"].as_str() {
-            let level=self.proc_effort.clone().unwrap_or_default();
+            let level=self.sent_thinking_level().unwrap_or_default();
             let said=if event["thinking_refused"]==true {opencodert::refused_text(&level)} else {None};
             return self.end_turn(Some(said.unwrap_or_else(||error.to_string())),json!({"acp":true})).await;
         }

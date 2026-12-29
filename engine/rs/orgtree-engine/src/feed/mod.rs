@@ -472,6 +472,11 @@ impl Actor {
             if raw["kind"] != "project" {
                 projected["native_tool_harness"] = json!(crate::domain::compaction::node_harness(&self.engine,
                     raw["tier"].as_str().unwrap_or(""),raw["account"].as_str(),&raw["x_extra"]));
+                // its thinking level goes by the harness of its next turn, as the engine checks a saved one
+                if let Some(next) = crate::harnesses::next_of(&self.engine, raw["tier"].as_str().unwrap_or(""), raw["account"].as_str(),
+                    crate::harnesses::seat_pin(&raw["x_extra"]).as_deref()) {
+                    projected["next_harness"] = json!(next);
+                }
             }
             projected["elicitations"] = json!(self.engine.elicitations.agent_cards(self.org_row["id"].as_i64().unwrap_or(0),id));
             let body = Arc::new(projected);

@@ -14,8 +14,11 @@ fn a_level_becomes_the_servers_field_and_none_sends_nothing() {
     let vllm = Target::Server("vllm".into());
     assert_eq!(sent(&vllm, ""), json!({}));
     assert_eq!(sent(&vllm, "high"), json!({ "reasoning_effort": "high" }));
-    // a level of another model that was never picked for this one is sent as the nearest offered
-    assert_eq!(sent(&vllm, "xhigh"), json!({ "reasoning_effort": "high" }));
+    for level in ["minimal", "low", "medium", "high", "xhigh", "max"] {
+        assert_eq!(sent(&vllm, level), json!({ "reasoning_effort": level }), "sent under its own name");
+    }
+    // Codex's own mode is not one of them
+    assert_eq!(sent(&vllm, "persistent"), json!({ "reasoning_effort": "max" }));
     let off = json!({ "reasoning_effort": "none", "chat_template_kwargs": { "enable_thinking": false, "thinking": false } });
     for preset in ["vllm", "llamacpp", "custom", ""] {
         assert_eq!(sent(&Target::Server(preset.into()), "none"), off, "{preset}");
@@ -49,7 +52,7 @@ fn only_a_picked_level_counts_for_these_seats() {
     for (tier, harness) in [("or-some-model", Some("claude-code")), ("or-some-model", Some("codex-cli")), ("opus", None)] {
         assert_eq!(seat_effort(tier, harness, &json!({}), &org), "low", "{tier}");
     }
-    assert_eq!(own_server_efforts(Some("opencode")), ["none", "low", "medium", "high", "max"]);
+    assert_eq!(own_server_efforts(Some("opencode")), ["none", "minimal", "low", "medium", "high", "xhigh", "max"]);
     assert!(own_server_efforts(Some("claude-code")).is_empty() && own_server_efforts(Some("codex-cli")).is_empty());
 }
 
@@ -70,6 +73,6 @@ fn a_move_to_an_own_server_model_clears_the_level() {
 #[test]
 fn the_refusal_names_the_level_as_the_screens_do() {
     assert_eq!(refused_text(""), None, "nothing was sent, so the level is not to blame");
-    assert!(refused_text("max").unwrap().contains("thinking level Max."));
-    assert!(refused_text("none").unwrap().contains("thinking level Off."));
+    assert!(refused_text("max").unwrap().contains("thinking level \"max\"."));
+    assert!(refused_text("none").unwrap().contains("thinking level \"off\"."));
 }

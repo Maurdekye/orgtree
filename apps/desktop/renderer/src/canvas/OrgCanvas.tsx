@@ -46,7 +46,7 @@ import { AttentionDeskWindows } from '../attention/deskwindows'
 import type { AttentionPanelProps } from '../attention/deskwindows'
 import { DeskHosts, revealExistingDesk, useDeskActionsNow } from './deskhosts'
 import { normalizeUserEnteredName } from './nameinput'
-import { formatOpWarnings, ownEffort, seatEffortLevels, useHireTierLimitWarnings } from './staffingoptions'
+import { formatOpWarnings, ownEffort, seatEffortLevels, seatHarness, useHireTierLimitWarnings } from './staffingoptions'
 import { newHirePlacement, useNewHirePosition } from '../hireposition'
 // canvas/OrgCanvas.tsx — the canvas core: the OrgCanvas component itself —
 // camera (pan/zoom/springs/follow), tree layout orchestration, wires and
@@ -526,11 +526,11 @@ function AgentNavHost({ map, op, slug, toast, goTo, build, providers, accounts, 
     return n ? build(n, () => goTo(id), setAsking, deskNow, target) : []
   }, (id: string): AgentTooltipInfo | null => agentTooltipInfo(
     map.get(id), providers, accounts,
-    ownEffort(slug, map.get(id)?.tier, map.get(id)?.native_tool_harness) ? '' : defaultEffort,
+    ownEffort(slug, map.get(id)?.tier, seatHarness(map.get(id))) ? '' : defaultEffort,
     MUSE_TIERS.includes(map.get(id)?.tier ?? '')
       ? museEffortLevels(map.get(id)?.tier ?? '', map.get(id)?.scope?.model_version ?? null,
         map.get(id)?.account ?? null)
-      : seatEffortLevels(slug, map.get(id)?.tier, map.get(id)?.scope?.model_version ?? null, map.get(id)?.native_tool_harness), tree, listenersLive(map)),
+      : seatEffortLevels(slug, map.get(id)?.tier, map.get(id)?.scope?.model_version ?? null, seatHarness(map.get(id))), tree, listenersLive(map)),
   // a plain click on an agent link: its chat, when it has an audience with the user
   (id: string) => { const n = map.get(id); return !!n && agentLinkChat(slug, n) })
   // the CARD's confirm — same wording, same op, same undo toast — portaled

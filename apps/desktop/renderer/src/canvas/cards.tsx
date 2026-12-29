@@ -70,7 +70,7 @@ import { CardName } from './cardname'
 import { FarZoomName, useFarZoomReveal } from './farzoomname'
 import { ConfirmModal, DraftScopeModal } from './modals'
 import { firstUseName, useFirstUse } from './firstuse'
-import { peekStaffingOptions, tierEffortLevels, ownEffort, seatEffortLevels, useHireTierLimitWarnings } from './staffingoptions'
+import { peekStaffingOptions, tierEffortLevels, ownEffort, seatEffortLevels, seatHarness, useHireTierLimitWarnings } from './staffingoptions'
 import { EFFORT_LEVELS } from './effortlevels'
 import { normalizeUserEnteredName } from './nameinput'
 import type { SlotLease } from './slots'
@@ -2264,8 +2264,8 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
           <QueuedModelBadge node={node} />
           <QueuedEffortBadge node={node} effortLevels={MUSE_TIERS.includes(node.tier ?? '')
             ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null, node.account ?? null)
-            : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, node.native_tool_harness)}
-            own={ownEffort(slug, node.tier, node.native_tool_harness)} />
+            : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, seatHarness(node))}
+            own={ownEffort(slug, node.tier, seatHarness(node))} />
           <QueuedFastBadge node={node} />
           {/* NON-DEFAULT THINKING EFFORT (docket
               `show-non-default-effort-level-on-agent-headers`), on the card's
@@ -2278,8 +2278,8 @@ export const NodeSquare = memo(function NodeSquare({ node, pos, lod, focused: de
               ones this whole `.sq-badges` block already carries. */}
           <EffortLevelBadge node={node} effortLevels={MUSE_TIERS.includes(node.tier ?? '')
             ? museEffortLevels(node.tier ?? '', node.scope?.model_version ?? null, node.account ?? null)
-            : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, node.native_tool_harness)}
-            own={ownEffort(slug, node.tier, node.native_tool_harness)} />
+            : seatEffortLevels(slug, node.tier, node.scope?.model_version ?? null, seatHarness(node))}
+            own={ownEffort(slug, node.tier, seatHarness(node))} />
           <DndBadge active={node.dnd} nextTurn={node.dnd_next_turn} />
           <SessionZeroBadge node={node} />
           <SignInWaitBadge node={node} />

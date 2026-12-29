@@ -119,6 +119,7 @@ pub struct PatchBody {
 /// on or off, and pick which models are offered and with which window.
 #[logged]
 pub async fn update(State(e): State<Arc<Engine>>, Path(id): Path<String>, Json(b): Json<PatchBody>) -> ApiResult<Json<Value>> {
+    let harness_named = b.harness.is_some();
     let rec = langserver::update_server(
         &e,
         &id,
@@ -137,6 +138,7 @@ pub async fn update(State(e): State<Arc<Engine>>, Path(id): Path<String>, Json(b
     // a new price reaches the agents already on this server's models
     let repriced = if b.seat.is_some() { langserver::reprice_everywhere(&e).await } else { Vec::new() };
     langserver::publish(&e).await;
+    if harness_named { crate::harnesses::followers_changed(&e).await?; }
     Ok(Json(serde_json::json!({ "server": rec, "doc": langserver::doc(&e).await, "repriced": repriced })))
 }
 

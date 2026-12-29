@@ -8,7 +8,7 @@ import http from 'node:http'
 import { Proof } from '../proof.mjs'
 
 const OFF = 'Thinking is set to Off, but this model still thinks.'
-const REFUSED = 'The server refused the thinking level Max.'
+const REFUSED = 'The server refused the thinking level'
 
 /** An OpenAI-compatible server: records what it gets, refuses Max, and can think although it was told not to. */
 async function startServer() {
@@ -67,7 +67,7 @@ export default async function (rig) {
     const chat = async name => JSON.stringify(await rig.api('GET', `${node(name)}/chat`))
     const count = (text, what) => text.split(what).length - 1
     const levels = async () => (await rig.api('GET', `/api/orgs/${rig.org}/staffing-options`)).tiers?.find(t => t.tier === thinker)?.efforts
-    p.check('the hire form is offered the five levels', JSON.stringify(await levels()) === JSON.stringify(['none', 'low', 'medium', 'high', 'max']), await levels())
+    p.check('the hire form is offered the seven levels', JSON.stringify(await levels()) === JSON.stringify(['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']), await levels())
 
     await rig.op({ op: 'hire', name: 'quiet', parent: 'boss', tier: thinker, grant: 0, charter: 'Answer.' })
     let r = await turn('quiet', 'NOTHING_PICKED')
@@ -76,6 +76,14 @@ export default async function (rig) {
     const high = await save('quiet', { effort: 'high' })
     r = await turn('quiet', 'HIGH_PICKED')
     p.check('High reaches the server', high.ok && r.sent?.reasoning_effort === 'high' && !('chat_template_kwargs' in r.sent) && !r.error, { high, r })
+
+    // the model's entry in the launch settings names no reasoning capability and no variants: OpenCode must not care
+    const own = []
+    for (const level of ['minimal', 'low', 'medium', 'xhigh']) {
+      await save('quiet', { effort: level })
+      own.push((await turn('quiet', `LEVEL_${level}`)).sent?.reasoning_effort ?? null)
+    }
+    p.check('Minimal to Extra high reach the server under their own names', own.join() === 'minimal,low,medium,xhigh', own)
 
     const off = await save('quiet', { effort: 'none' })
     r = await turn('quiet', 'OFF_PICKED')
@@ -95,12 +103,12 @@ export default async function (rig) {
 
     await save('quiet', { effort: 'max' })
     r = await turn('quiet', 'MAX_REFUSED')
-    p.check('a refused level is named in the chat, without the server\'s own words', String(r.error).includes(REFUSED)
+    p.check('a refused level is named in the chat, without the server\'s own words', String(r.error).includes(`${REFUSED} "max".`)
       && (await chat('quiet')).includes(REFUSED) && !(await chat('quiet')).includes('SERVER_TEXT_CANARY'), r)
     const cleared = await save('quiet', { effort: '' })
     r = await turn('quiet', 'CLEARED')
     p.check('back to nothing sent, the agent works again', cleared.ok && r.sent && Object.keys(r.sent).length === 0 && !r.error, { cleared, r })
-    p.check('a level its server is not offered is refused', !(await save('quiet', { effort: 'xhigh' })).ok)
+    p.check('a level its server is not offered is refused', !(await save('quiet', { effort: 'persistent' })).ok)
 
     // a level left over from another model
     await rig.op({ op: 'hire', name: 'mover', parent: 'boss', tier: 'haiku', grant: 0, effort: 'high', charter: 'Answer.' })
@@ -130,10 +138,25 @@ export default async function (rig) {
     }
 
     // the same server on another harness takes no level
+    const before = await rig.api('GET', '/api/langservers').then(d => new Set(d.servers.map(s => s.id)))
     const [claude] = await add('Mine on Claude Code', 'claude-code', ['thinker'])
+    const claudeServer = (await rig.api('GET', '/api/langservers')).servers.find(s => !before.has(s.id)).id
     await rig.op({ op: 'hire', name: 'plain', parent: 'boss', tier: claude, grant: 0, charter: 'Answer.' })
     const no = await save('plain', { effort: 'high' })
     p.check('on Claude Code a level is refused, with the reason', !no.ok && no.e.includes('only with OpenCode'), no)
+    // the server moves to OpenCode: the tree says so at once, and a level can be picked before the next turn
+    const next = async name => {
+      const tree = await rig.api('GET', `/api/orgs/${rig.org}`)
+      const find = n => n?.id === name ? n : (n?.children ?? []).map(find).find(Boolean)
+      return (tree.roots ?? []).map(find).find(Boolean)?.next_harness
+    }
+    const was = await rig.waitFor(() => next('plain'), { what: 'the tree to show the new agent', timeout: 15000 })
+    await rig.api('PATCH', `/api/langservers/${claudeServer}`, { harness: 'opencode', base_path: 'v1' })
+    const now = await rig.waitFor(async () => await next('plain') === 'opencode' ? 'opencode' : null, { what: 'the tree to show the new harness', timeout: 15000 }).catch(e => String(e))
+    const early = await save('plain', { effort: 'low' })
+    p.check('a server moved to OpenCode shows on its agents at once, and takes a level', was === 'claude-code' && now === 'opencode' && early.ok, { was, now, early })
+    await save('plain', { effort: '' })
+    await rig.api('PATCH', `/api/langservers/${claudeServer}`, { harness: 'claude-code', base_path: 'v1' })
     const seen = await rig.tool('boss', 'orgtree_state_inspect', { nodes: ['quiet', 'plain', 'mover'] })
     p.check('orgtree_state_inspect says nothing is sent', /"source":\s*"nothing sent"/.test(seen.text) && /"source":\s*"unsupported"/.test(seen.text), seen.text.slice(0, 600))
     // the update: a level an own-server agent still carries was never sent, and is cleared once

@@ -2256,8 +2256,9 @@ fn parse_and_merge(
 // ---------------------------------------------------------------------------
 
 /// The levels an agent on a model of the user's own server can pick while OpenCode runs it (user 2026-12-27
-/// mc50afa1b4a2a). `none` turns thinking off. No level picked sends nothing, which is a choice of its own.
-pub const OWN_SERVER_EFFORTS: &[&str] = &["none", "low", "medium", "high", "max"];
+/// mc50afa1b4a2a). `none` turns thinking off. Each model knows only some of them (a Qwen model: low, medium, xhigh), and
+/// Orgtree can't tell which, so all are offered and sent under their own names. No level picked sends nothing, which is a choice of its own.
+pub const OWN_SERVER_EFFORTS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /// Where a level name stands in `EFFORT_ORDER`.
 #[nolog]

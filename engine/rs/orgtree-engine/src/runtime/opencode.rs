@@ -31,6 +31,8 @@ pub struct OpenCodeProc {
     /// The session it was asked to go on with could not be loaded, and it is on a new one.
     pub lost_session: bool,
     pub model: String,
+    /// its launch configuration carries a thinking level (`thinking`)
+    pub thinking_sent: bool,
     pub mcp_observed: bool,
     pub mail_owner: uuid::Uuid,
     mail_supported: bool,
@@ -69,6 +71,7 @@ impl OpenCodeProc {
         let name = crate::bridge::serve_observed(engine, caller, pipe.clone(), Some(ready_tx), crate::tools::defs::MailShape::Split)?;
         spec.servers = servers(&name, &spec.servers)?;
         let cwd = spec.cwd.to_string_lossy().to_string();
+        let thinking_sent = !spec.thinking.is_empty();
         let prepared = Launch::prepare_with_mail(spec,mail_endpoint.as_deref());
         let mut launch = match prepared { Ok(v) => v, Err(e) => { pipe.cancel(); return Err(e); } };
         let mut acp_spec = launch.take_spec()?;
@@ -154,7 +157,7 @@ impl OpenCodeProc {
             active_worker.store(false, Ordering::Release);
         });
         startup_pipe.disarm();
-        Ok(Self { process:inner.process,pid:inner.pid,session_id,lost_session,model:launch.model.clone(),mcp_observed,
+        Ok(Self { process:inner.process,pid:inner.pid,session_id,lost_session,model:launch.model.clone(),thinking_sent,mcp_observed,
             mail_owner,mail_supported,mail_ready,inner,launch:Some(launch),pipe,active,commands,worker:Some(worker) })
     }
 
@@ -242,12 +245,13 @@ pub const OFF_IGNORED: &str = "Thinking is set to Off, but this model still thin
 /// The turn's error when the provider refused the level it was sent; None when none was sent.
 #[nolog]
 pub fn refused_text(level: &str) -> Option<String> {
+    // as the level bar names it
     let name = match level {
         "" => return None,
-        "none" => "Off".to_string(),
-        l => l[..1].to_uppercase() + &l[1..],
+        "none" => "off",
+        l => l,
     };
-    Some(format!("The server refused the thinking level {name}. Choose another level for this agent, or Nothing sent."))
+    Some(format!("The server refused the thinking level \"{name}\". Choose another level for this agent, or Nothing sent."))
 }
 
 /// Sensitive by construction: do not add Debug/Serialize or logged arguments.

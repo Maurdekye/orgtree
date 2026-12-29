@@ -54,7 +54,7 @@ export async function startOpenCodeSynthetic() {
     }
     if (res.destroyed) return
     const frames = call
-      ? [{ choices: [{ delta: { role: 'assistant', tool_calls: [call] }, finish_reason: null }] },
+      ? [...(phase.text ? [{ choices: [{ delta: { role: 'assistant', content: phase.text }, finish_reason: null }] }] : []), { choices: [{ delta: { role: 'assistant', tool_calls: [call] }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: 'tool_calls' }] }]
       : [{ choices: [{ delta: { role: 'assistant', content: 'Synthetic mail proof complete.' }, finish_reason: null }] },
         { choices: [{ delta: {}, finish_reason: 'stop' }] }]
@@ -79,9 +79,9 @@ export async function startOpenCodeSynthetic() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   return {
     url: `http://127.0.0.1:${server.address().port}`, requests, errors,
-    arm(token, file, toolRounds = 1) {
+    arm(token, file, toolRounds = 1, text = '') {
       if (active) { active.releaseFirst.resolve(); active.releaseSecond.resolve(); active.releaseThird.resolve() }
-      active = { token, file, toolRounds, requests: [], first: deferred(), second: deferred(), third: deferred(),
+      active = { token, file, toolRounds, text, requests: [], first: deferred(), second: deferred(), third: deferred(),
         releaseFirst: deferred(), releaseSecond: deferred(), releaseThird: deferred() }
       const phase = active
       return {
