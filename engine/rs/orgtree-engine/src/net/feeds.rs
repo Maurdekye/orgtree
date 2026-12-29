@@ -763,8 +763,12 @@ pub(crate) async fn keep_hub_name(engine: &Engine, org_id: i64, hub: &str, healt
 pub(crate) fn load_hub_names(engine: &Engine, org_id: i64, net: &Value) {
     let rows = |id: &str| net["hubs"].as_array().is_some_and(|a| a.iter().any(|h| h["id"] == id));
     let names = engine.net.hub_names.pin();
-    for id in net["hubs"].as_array().into_iter().flatten().filter_map(|h| h["id"].as_str()) {
+    let addresses = engine.net.hub_addresses.pin();
+    for (id, address) in net["hubs"].as_array().into_iter().flatten().filter_map(|h| Some((h["id"].as_str()?, h["address"].as_str().unwrap_or("").trim()))) {
         let key = (org_id, id.to_string());
+        if !address.is_empty() && addresses.get(&key).is_none_or(|a| a != address) {
+            addresses.insert(key.clone(), address.to_string());
+        }
         if names.get(&key).is_some_and(|n| !n.unknown) {
             continue;
         }
@@ -777,6 +781,7 @@ pub(crate) fn load_hub_names(engine: &Engine, org_id: i64, net: &Value) {
     let gone: Vec<(i64, String)> = names.iter().filter(|((o, id), _)| *o == org_id && !rows(id)).map(|(k, _)| k.clone()).collect();
     for k in gone {
         names.remove(&k);
+        addresses.remove(&k);
     }
 }
 
@@ -803,10 +808,12 @@ pub(crate) fn writer_hubs(engine: &Engine, org_id: i64, from: &str) -> Vec<Strin
 #[nolog]
 pub(crate) fn label(engine: &Engine, org_id: i64, hub: &str) -> String {
     let parts = engine.net.parts.load_full();
-    let addr = parts.iter().find(|p| p.org_id == org_id).and_then(|p| p.hubs.iter().find(|(h, _)| h == hub).map(|(_, a)| a.clone()));
+    let addr = parts.iter().find(|p| p.org_id == org_id).and_then(|p| p.hubs.iter().find(|(h, _)| h == hub).map(|(_, a)| a.clone()))
+        // turned off, or not taking part for another reason: never by the row's own id, which nobody knows
+        .or_else(|| engine.net.hub_addresses.pin().get(&(org_id, hub.to_string())).cloned());
     match addr {
         Some(a) => format!("mail hub {}", engine.net.names.pin().get(&a).cloned().unwrap_or(a)),
-        None => format!("mail hub {}", hub_name(engine, org_id, hub).slug.unwrap_or_else(|| hub.to_string())),
+        None => format!("mail hub {hub}"),
     }
 }
 
@@ -852,9 +859,16 @@ pub(crate) async fn supports(engine: &Engine, org_id: i64) -> Vec<HubSupport> {
 }
 
 /// `supports`, and the org's hubs that take no part now: a mention that means one of them says so, and no other hub with
-/// its short name is used instead (K18). Nothing for an org that takes no part at all.
+/// its short name is used instead (K18). The hub list is read as saved now: a hub added a moment ago counts before the
+/// network pass has seen it. Nothing for an org that takes no part at all.
 #[logged]
 pub(crate) async fn supports_all(engine: &Engine, org_id: i64) -> Vec<HubSupport> {
+    let saved = async { anyhow::Ok(engine.db.get().await?.query_opt("SELECT net FROM ot.orgs WHERE id = $1", &[&org_id]).await?.map(|r| r.get::<_, Value>(0))) };
+    match saved.await {
+        Ok(Some(net)) => load_hub_names(engine, org_id, &net),
+        Ok(None) => {}
+        Err(e) => tracing::warn!(org = org_id, error = %format!("{e:#}"), "feeds: the saved hub list could not be read; the last pass's is used"),
+    }
     let mut out = supports(engine, org_id).await;
     if !out.is_empty() {
         for (hub, name) in org_hub_rows(engine, org_id) {

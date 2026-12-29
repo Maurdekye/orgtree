@@ -226,6 +226,8 @@ pub struct Net {
     pollers: papaya::HashMap<String, (String, CancellationToken)>,
     /// (org id, hub id) → the hub's id and short names as last known, also while it is down (`feeds::keep_hub_name`)
     pub(crate) hub_names: papaya::HashMap<(i64, String), crate::domain::hub_names::HubName>,
+    /// (org id, hub id) → the row's saved address, also of a hub that takes no part: how `feeds::label` names it
+    pub(crate) hub_addresses: papaya::HashMap<(i64, String), String>,
     /// the participants of the last pass
     pub(crate) parts: ArcSwap<Vec<Part>>,
     /// Typing heartbeats for Hubchat (`typing`): memory only.

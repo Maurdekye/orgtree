@@ -65,15 +65,21 @@ async fn a_short_name_outlives_its_connection() {
     let f = FeedRef { hub: "h1".into(), hub_id: STAR.into(), slug: "build".into() };
     assert_eq!(hub_feeds::ref_text(&w.e, w.org, &f).await, "@feed:c4d1e2f3/build", "nothing read yet");
     wire::supports(&w.e, w.org).await;
-    // a second hub that is turned off and was never known: digits until it is
-    wire::load_hub_names(&w.e, w.org, &json!({ "hubs": [{ "id": "h1" }, { "id": "h2", "enabled": false }, { "id": "local" }] }));
-    assert_eq!(hub_feeds::ref_text(&w.e, w.org, &f).await, "@feed:star-hub_c4d1e2/build");
+    // a second hub that is turned off and was never known, saved this moment: digits until it is
+    let save = |hubs: serde_json::Value| {
+        let (c, org) = (&w.c, w.org);
+        async move { c.execute("UPDATE ot.orgs SET net = jsonb_set(net, '{hubs}', $2) WHERE id = $1", &[&org, &hubs]).await.unwrap() }
+    };
+    let h1 = json!({ "id": "h1", "address": star.url });
+    save(json!([h1, { "id": "h2", "address": "http://office.example:7370", "enabled": false }, { "id": "local" }])).await;
     let no = hub_feeds::locate(&w.e, w.org, Some("star-hub"), "build", true).await.unwrap_err().to_string();
-    assert!(no.contains("may be on mail hub h2") && no.contains("write @feed:star-hub_c4d1e2/build"), "{no}");
+    assert!(no.contains("may be on mail hub http://office.example:7370,") && no.contains("write @feed:star-hub_c4d1e2/build"), "{no}");
+    assert_eq!(hub_feeds::ref_text(&w.e, w.org, &f).await, "@feed:star-hub_c4d1e2/build");
     w.e.net.hub_names.pin().insert((w.org, "h2".into()), hub(OFFICE, "office"));
     let no = hub_feeds::locate(&w.e, w.org, Some("office"), "build", true).await.unwrap_err().to_string();
     assert!(no.contains("turned off"), "a hub that is turned off says so: {no}");
     assert_eq!(hub_feeds::locate(&w.e, w.org, Some("star-hub"), "build", true).await.unwrap(), f, "the computer's own hub, never used, doesn't count");
+    save(json!([h1])).await;
     assert_eq!(hub_feeds::ref_text(&w.e, w.org, &f).await, "@feed:star-hub/build");
     w.e.net.presence.forget(w.org, "h1");
     assert_eq!(hub_feeds::ref_text(&w.e, w.org, &f).await, "@feed:star-hub/build", "the hub went down");

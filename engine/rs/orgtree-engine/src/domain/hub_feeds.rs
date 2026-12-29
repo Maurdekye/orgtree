@@ -1810,17 +1810,17 @@ pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, mut a: 
         }
     };
     // the post is the org's own: stored with its writer, read for the writer, the feed inspected (P-6)
-    let feed = {
+    let (feed, nameless) = {
         let mut c = e.db.get().await?;
         let tx = c.transaction().await?;
-        let feed: i64 = tx
+        let r = tx
             .query_one(
                 "INSERT INTO ot.hub_feeds (org_id, hub, hub_id, slug, inspected_at) VALUES ($1, $2, $3, $4, now())
-                 ON CONFLICT (org_id, hub, slug) DO UPDATE SET hub_id = EXCLUDED.hub_id, inspected_at = now() RETURNING id",
+                 ON CONFLICT (org_id, hub, slug) DO UPDATE SET hub_id = EXCLUDED.hub_id, inspected_at = now() RETURNING id, name IS NULL",
                 &[&org, &f.hub, &h.hub_id, &f.slug],
             )
-            .await?
-            .get(0);
+            .await?;
+        let feed: i64 = r.get(0);
         let post = crate::net::feeds::WPost {
             id: sent.post_id.clone(),
             seq: sent.seq,
@@ -1842,9 +1842,20 @@ pub async fn send(e: &Arc<Engine>, org: i64, agent_id: i64, f: &FeedRef, mut a: 
         .await?;
         mark_seqs(&tx, feed, agent_id, &[sent.seq as i64]).await?;
         tx.commit().await?;
-        feed
+        (feed, r.get::<_, bool>(1))
     };
     changed(e, org);
+    if nameless {
+        // the receipt doesn't say the feed's name, and a feed that is only posted to is never read: asked beside the
+        // answer, which never waits for it or fails with it
+        let (e, f) = (e.clone(), f.clone());
+        tokio::spawn(async move {
+            match open(&e, org, &f).await {
+                Ok(_) => changed(&e, org),
+                Err(err) => tracing::warn!(org, feed = %f.slug, error = %format!("{err:#}"), "feeds: the name of a feed that was posted to could not be read; the next post or read asks again"),
+            }
+        });
+    }
     let mut out = SendResult {
         post_id: sent.post_id.clone(),
         seq: sent.seq,
