@@ -262,3 +262,96 @@ pub fn start(engine: &Arc<Engine>, inbox: SchedInbox) {
         }
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use serde_json::{json, Value};
+
+    use super::*;
+
+    const ORG: i64 = 1;
+
+    fn settings(agents_at_once: i64) -> Value {
+        json!({ "language_servers": { "servers": { "ollama": { "id": "ollama", "max_agents": agents_at_once } } } })
+    }
+
+    /// An engine whose queue runs, with one model server.
+    fn engine(agents_at_once: i64) -> Arc<Engine> {
+        let mut e = Engine::for_tests("synthetic-unused-sched".into());
+        let engine = Arc::get_mut(&mut e).unwrap();
+        engine.settings = crate::settings::AppSettings::new(settings(agents_at_once));
+        let (sched, inbox) = Scheduler::new(16);
+        engine.sched = sched;
+        start(&e, inbox);
+        e
+    }
+
+    /// A turn that asks for a place on the server, as an agent does: with the number as it is then.
+    fn turn(e: &Engine, org: i64, agent: i64) -> oneshot::Receiver<Slot> {
+        let cap = e.settings.get().pointer("/language_servers/servers/ollama/max_agents").and_then(Value::as_i64).unwrap_or(1);
+        e.sched.want(org, agent, Some(("langserver:ollama".into(), cap as usize)))
+    }
+
+    /// The user saves another number.
+    fn save(e: &Engine, agents_at_once: i64) {
+        e.settings.publish_for_tests(settings(agents_at_once));
+        e.sched.set_limit(16);
+    }
+
+    async fn runs(turn: &mut oneshot::Receiver<Slot>) -> Slot {
+        tokio::time::timeout(Duration::from_secs(5), turn).await.expect("the turn starts").expect("a slot")
+    }
+
+    /// Everything asked so far was looked at, and this turn still waits.
+    async fn waits(e: &Engine, turn: &mut oneshot::Receiver<Slot>) -> bool {
+        e.sched.stats().await;
+        matches!(turn.try_recv(), Err(oneshot::error::TryRecvError::Empty))
+    }
+
+    #[tokio::test]
+    async fn raising_agents_at_once_starts_the_turns_that_already_wait_in_their_order() {
+        let e = engine(1);
+        let mut turns: Vec<_> = (1..=5).map(|agent| turn(&e, ORG, agent)).collect();
+        let _first = runs(&mut turns[0]).await;
+        assert!(waits(&e, &mut turns[1]).await);
+        save(&e, 3);
+        let _second = runs(&mut turns[1]).await;
+        let _third = runs(&mut turns[2]).await;
+        assert!(waits(&e, &mut turns[3]).await && waits(&e, &mut turns[4]).await, "up to the new number and no further");
+    }
+
+    #[tokio::test]
+    async fn lowering_agents_at_once_starts_nothing_until_fewer_run() {
+        let e = engine(3);
+        let mut turns: Vec<_> = (1..=5).map(|agent| turn(&e, ORG, agent)).collect();
+        let mut running = Vec::new();
+        for turn in &mut turns[..3] {
+            running.push(runs(turn).await);
+        }
+        save(&e, 1);
+        for left in [2, 1] {
+            running.pop();
+            assert!(waits(&e, &mut turns[3]).await, "{left} still run");
+        }
+        running.pop();
+        let _next = runs(&mut turns[3]).await;
+        assert!(waits(&e, &mut turns[4]).await);
+    }
+
+    /// A server that was switched off or removed holds nobody back for ever: its waiting turns start as places
+    /// come free, and then say what is wrong.
+    #[tokio::test]
+    async fn turns_that_wait_for_a_removed_or_switched_off_server_still_get_their_place() {
+        for after in [json!({}), json!({ "language_servers": { "servers": { "ollama": { "id": "ollama", "max_agents": 1, "enabled": false } } } })] {
+            let e = engine(1);
+            let (mut one, mut two) = (turn(&e, ORG, 1), turn(&e, 2, 2));
+            let first = runs(&mut one).await;
+            e.settings.publish_for_tests(after);
+            assert!(waits(&e, &mut two).await);
+            drop(first);
+            runs(&mut two).await;
+        }
+    }
+}
