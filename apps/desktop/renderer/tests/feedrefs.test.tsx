@@ -486,7 +486,7 @@ test('§13 a hub that never answered may have any name: digits when writing, not
   setHubFeeds('acme', { feeds, hubs: [STAR, silent] })
   const read = (token = '@feed:star-hub/shop-app') => feedRefAnswer('acme', parseRef(token)!)
   assert.equal(read().outcome, 'absent')
-  assert.equal(read().title, "#shop-app: one of this org's hubs can't be asked for its name now, and it may be the one that is meant")
+  assert.equal(read().title, "#shop-app: one of this org's hubs can't be asked for its name now, and it may be the one that is meant\nNo answer yet from http://new.example:7370")
   assert.equal(read('@feed:96f6f426/shop-app').full, '@feed:star-hub_96f6f4/shop-app')
   // the same hub under a second URL that has not answered is known by the first
   setHubFeeds('acme', { feeds, hubs: [STAR, { ...silent, hub_id: HUB_A.toUpperCase() }] })

@@ -447,7 +447,10 @@ export function feedRefAnswer(org: string, ref: TypedRef, text: FeedText = {}): 
   for (const f of k.feeds) if (!f.gone) feeds.set(f.hub, [...(feeds.get(f.hub) ?? []), f.slug])
   const found = resolveFeedMention(ref, k.hubs, { via: text.via, writer: writerHubs(k.hubs, text.from), feeds })
   if ('error' in found) {
-    const absent = (): FeedRefAnswer => ({ outcome: 'absent', title: `#${slug}: ${FEED_MENTION_REASON[found.error]}` })
+    // which hub doesn't answer: the one to repair or remove
+    const silent = found.error === 'unsure' ? k.hubs.filter(h => nameUnknown(h, k.hubs)).map(hubWord) : []
+    const absent = (): FeedRefAnswer => ({ outcome: 'absent', title: `#${slug}: ${FEED_MENTION_REASON[found.error]}`
+      + (silent.length ? `\nNo answer yet from ${silent.join(', ')}` : '') })
     // a bare `@feed:<slug>` that no hub in the list has: the engine may find it on one of the org's hubs
     return !ref.hub && found.error === 'missing' ? lookedUpAnswer(org, k, ref, null, absent) : absent()
   }
