@@ -105,6 +105,15 @@ pub async fn stop(State(e): State<Arc<Engine>>) -> Json<Value> {
     Json(json!({ "stopping": service::stop(&e) }))
 }
 
+/// `POST /api/desktop/backups/go-back`: the database from before the last
+/// update comes back when this engine ends. Answers which version it is for.
+#[logged]
+pub async fn go_back(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
+    let (_, info) = crate::backup::before_update::list(&e.cfg.path("pg")).into_iter().next().ok_or_else(|| ApiError::not_found("there is no copy from before an update"))?;
+    crate::backup::restore::GO_BACK_AT_END.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(Json(info))
+}
+
 /// `GET /api/desktop/backups/list`
 #[logged]
 pub async fn list(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {

@@ -216,6 +216,10 @@ pub fn swap_if_waiting(cfg: &Config) -> Result<()> {
     Ok(std::fs::remove_file(order)?)
 }
 
+/// The user asked to go back while the engine runs: `main` does it once the
+/// database has stopped. Lost with a crash, and then nothing has happened.
+pub static GO_BACK_AT_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Undoes an update: the copy made before it takes the place of the database.
 /// The engine is not running. Answers what the copy says of itself.
 #[logged]

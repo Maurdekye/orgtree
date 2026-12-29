@@ -84,6 +84,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/desktop/backups/key", get(backups::recovery_key))
         .route("/api/desktop/backups/run", post(backups::run))
         .route("/api/desktop/backups/stop", post(backups::stop))
+        .route("/api/desktop/backups/go-back", post(backups::go_back))
         .route("/api/desktop/backups/list", get(backups::list))
         .route("/api/desktop/backups/list/{run}", get(backups::browse).post(backups::act))
         .route("/api/desktop/phone", get(desktop::phone_get))

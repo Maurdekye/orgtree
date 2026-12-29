@@ -214,9 +214,15 @@ async fn run(cfg: Config) -> Result<()> {
         cluster.stop().await;
         return Err(e);
     }
+    let here = cfg.clone();
     let result = run_with_cluster(cfg, &cluster, listener, port, &progress, &mut startup).await;
     progress("engine-stop-database");
     cluster.stop().await;
+    if backup::restore::GO_BACK_AT_END.load(std::sync::atomic::Ordering::Relaxed) {
+        if let Err(e) = backup::restore::go_back(&here) {
+            tracing::error!(error = %format!("{e:#}"), "the database from before the update could not be put back");
+        }
+    }
     result
 }
 
