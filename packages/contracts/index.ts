@@ -244,6 +244,8 @@ export interface DataLocationMoveOptions {
   targetPath: string
   deletePrevious: boolean
   skipUnreadablePaths?: string[]
+  /** `targetPath` holds a finished restore of a backup: Orgtree switches to it and copies nothing */
+  restored?: boolean
 }
 export interface DataLocationMoveResult {
   ok: boolean
@@ -377,6 +379,8 @@ export interface DesktopBridge {
   chooseDataLocation?(defaultPath?: string | null, popoutName?: string | null): Promise<string | null>
   preflightDataLocation?(targetPath: string): Promise<DataLocationPreflight>
   cancelDataLocationPreflight?(): Promise<{ ok: boolean }>
+  /** Check a folder for a restore and get it ready, before the long part */
+  prepareRestoreFolder?(pickedPath: string): Promise<{ ok: boolean; folder: string; error?: string }>
   moveDataLocation?(options: DataLocationMoveOptions): Promise<DataLocationMoveResult>
   cancelDataLocationMove?(): Promise<{ ok: boolean }>
   deletePreviousDataLocation?(): Promise<DataLocationDeletePreviousResult>

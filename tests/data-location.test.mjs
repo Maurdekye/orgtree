@@ -296,6 +296,54 @@ test('real NTFS owner-only DACL + canonical verifyDescriptorTrust and verifyData
   }
 })
 
+test('restored data: a bad folder is refused before the restore, the switch copies nothing, and a failed switch keeps what came back', async () => {
+  const { policy, datalocation: dl } = await loadDataLocationModules()
+  const datalocation = requireDatalocation(dl)
+  const { dir, userData, defaultData, forbidden } = makeSandbox()
+  fs.mkdirSync(defaultData, { recursive: true })
+  fs.writeFileSync(path.join(defaultData, 'in-use.txt'), 'now')
+  const base = { currentRoot: defaultData, userData, forbiddenRoot: forbidden, trustCheck: async () => ({ ok: true, detail: 'trusted' }) }
+  const check = (pickedPath, forRestore) => datalocation.preflightDataLocation({ ...base, pickedPath, forRestore,
+    measureDirectory: async () => assert.fail('the folder in use is not measured for a restore') })
+
+  assert.equal((await check(path.join(defaultData, 'inside'), 'before')).ok, false)
+  const target = path.join(dir, 'Back')
+  const ready = await check(target, 'before')
+  assert.equal(ready.ok, true, ready.error)
+  assert.equal(ready.resolvedRoot, target)
+  assert.ok(fs.existsSync(target), 'the checked folder stays for the restore')
+
+  // halfway: the restore may go on, the switch may not happen
+  fs.writeFileSync(path.join(target, '.restoring.json'), '{"run":"r1"}')
+  fs.writeFileSync(path.join(target, 'came-back.txt'), 'then')
+  assert.equal((await check(target, 'before')).resolvedRoot, target)
+  assert.match((await check(target, 'after')).error, /finished restore/)
+  fs.unlinkSync(path.join(target, '.restoring.json'))
+  fs.writeFileSync(path.join(target, '.backup-restored.json'), '{}')
+
+  let oldStarted = 0
+  const move = startAndVerifyNewEngine => datalocation.executeDataLocationMove({ ...base,
+    options: { targetPath: target, deletePrevious: true, restored: true }, changeWatchMs: 60000,
+    stopOldEngine: async () => true, startAndVerifyNewEngine, restartOldEngineOnRollback: async () => { oldStarted += 1 } })
+  const failed = await move(async () => {
+    // as the engine does at its first start
+    fs.renameSync(path.join(target, '.backup-restored.json'), path.join(target, 'backup-restored.json'))
+    throw new Error('did not start')
+  })
+  assert.equal(failed.ok, false)
+  assert.equal(oldStarted, 1)
+  assert.equal(policy.readDataLocationConfig(userData), null)
+  assert.equal(fs.readFileSync(path.join(target, 'came-back.txt'), 'utf8'), 'then')
+
+  assert.equal((await move(async () => {})).ok, true)
+  const config = policy.readDataLocationConfig(userData)
+  assert.equal(config.dataRoot, target)
+  assert.equal(config.previousRoot, defaultData)
+  assert.ok(!fs.existsSync(path.join(target, 'in-use.txt')) && !fs.existsSync(path.join(target, '.data-location-moved.json')))
+  assert.ok(fs.existsSync(path.join(defaultData, 'in-use.txt')), 'the data that was in use stays')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 test('executeDataLocationMove copies & verifies (skipping ephemerals), stamps relocation variants, supports mid-copy Cancel & post-switch failure rollback, and handles previous-folder cleanup', async () => {
   const { policy, datalocation: dl } = await loadDataLocationModules()
   const datalocation = requireDatalocation(dl)

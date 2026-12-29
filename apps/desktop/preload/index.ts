@@ -127,6 +127,7 @@ if (process.isMainFrame && expectedOrigin && location.origin === expectedOrigin 
       ),
     preflightDataLocation: (targetPath: string) => ipcRenderer.invoke('desktop:data-location-preflight', targetPath),
     cancelDataLocationPreflight: () => ipcRenderer.invoke('desktop:data-location-preflight-cancel'),
+    prepareRestoreFolder: (pickedPath: string) => ipcRenderer.invoke('desktop:data-location-restore-folder', pickedPath),
     moveDataLocation: (options: DataLocationMoveOptions) => ipcRenderer.invoke('desktop:data-location-move', options),
     cancelDataLocationMove: () => ipcRenderer.invoke('desktop:data-location-cancel'),
     deletePreviousDataLocation: () => ipcRenderer.invoke('desktop:data-location-delete-previous'),

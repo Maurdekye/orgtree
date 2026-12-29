@@ -3318,12 +3318,27 @@ else {
           return { ok: false, error: err instanceof Error ? err.message : String(err) }
         }
       })
+      // Before a restore starts: a folder that Orgtree could not use later is refused now.
+      handleApp('desktop:data-location-restore-folder', async (picked: unknown) => {
+        const checked = await preflightDataLocation({
+          pickedPath: typeof picked === 'string' ? picked : '',
+          currentRoot: engineOptions.dataRoot,
+          userData: app.getPath('userData'),
+          forbiddenRoot: engineOptions.forbiddenRoot,
+          installDirectory: app.isPackaged ? installDirectory() : undefined,
+          envOverride: isDataRootFromEnv(),
+          forRestore: 'before',
+        })
+        return { ok: checked.ok, folder: checked.resolvedRoot, ...(checked.error ? { error: checked.error } : {}) }
+      })
       handleApp('desktop:data-location-move', async (rawOptions: unknown) => {
         const opts = (rawOptions && typeof rawOptions === 'object' ? rawOptions : {}) as {
           targetPath?: unknown
           deletePrevious?: unknown
           skipUnreadablePaths?: unknown
+          restored?: unknown
         }
+        const restored = opts.restored === true
         if (typeof opts.targetPath !== 'string' || !opts.targetPath.trim() || typeof opts.deletePrevious !== 'boolean') {
           return { ok: false, error: 'Invalid data location move options.' }
         }
@@ -3360,6 +3375,7 @@ else {
               targetPath: opts.targetPath,
               deletePrevious: opts.deletePrevious,
               ...(skipUnreadablePaths ? { skipUnreadablePaths } : {}),
+              ...(restored ? { restored } : {}),
             },
             currentRoot: engineOptions.dataRoot,
             userData: app.getPath('userData'),
@@ -3550,8 +3566,8 @@ else {
                   buttons: ['OK', 'Open move log'],
                   defaultId: 0,
                   cancelId: 0,
-                  message: 'Orgtree could not move its data folder.',
-                  detail: `${outcome.error}\n\nYour original data folder was not changed.`,
+                  message: restored ? 'Orgtree could not switch to the restored data.' : 'Orgtree could not move its data folder.',
+                  detail: `${outcome.error}\n\n${restored ? 'Orgtree goes on with the data it had. The restored folder is still there.' : 'Your original data folder was not changed.'}`,
                 }).then(res => {
                   if (res.response === 1) {
                     void openDataLocationMoveLogFile(app.getPath('userData'), openMoveLogWithFallback).catch(() => {})
