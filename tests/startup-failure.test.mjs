@@ -73,6 +73,21 @@ test('the record is one JSON line in diagnostics/desktop-engine-exits.jsonl, mes
   await recordStartupFailure(path.join(temp, 'a-file', 'nested'), 'y').catch(() => assert.fail('never rejects'))
 })
 
+test('a new version that does not start can go back only to the copy made for it', async () => {
+  const { copyBeforeUpdate } = await load()
+  const root = path.join(temp, 'updated')
+  assert.equal(copyBeforeUpdate(root, '4.20.0'), null)
+  const copy = (name, info) => {
+    fs.mkdirSync(path.join(root, 'pg', 'before-update', name), { recursive: true })
+    if (info) fs.writeFileSync(path.join(root, 'pg', 'before-update', name, 'copy.json'), JSON.stringify(info))
+  }
+  copy('20261201-000000-4.18.0', { version: '4.18.0', at: 'a', for: '4.19.0' })
+  copy('20261229-000000-4.19.0', { version: '4.19.0', at: 'b', for: '4.20.0' })
+  copy('20261230-000000-4.20.0.partial')
+  assert.deepEqual(copyBeforeUpdate(root, '4.20.0'), { version: '4.19.0', at: 'b' })
+  assert.equal(copyBeforeUpdate(root, '4.21.0'), null, 'a later version that failed for another reason has no copy of its own')
+})
+
 test('main wires it: the startup catch reports through it, and the tray offers the error', () => {
   const main = fs.readFileSync('apps/desktop/main/index.ts', 'utf8').replace(/\r\n/g, '\n')
   const catchAt = main.indexOf("    } catch (error) {\n      await reportStartupFailure(error, {")

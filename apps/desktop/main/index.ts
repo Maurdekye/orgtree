@@ -68,7 +68,7 @@ import { WINDOW_EVENTS_LOG, WindowEventLog, watchWindowEvents } from './window-e
 import { STALL_LOG, StallLog, shouldRecordRendererLoaf } from './stall-log'
 import { StallTracer, TRACE_DIR, processTrace } from './stall-trace'
 import { startShaderWarmup } from './shader-warmup-window'
-import { recordStartupFailure, reportStartupFailure } from './startup-failure'
+import { copyBeforeUpdate, recordStartupFailure, reportStartupFailure } from './startup-failure'
 import { GpuSampler, IpcTracker, LazyStackWorker, MainLagProbe, MainStackStore, PingWatchdog, stallSwitches, stallWatchEnabled, trackIpc, withStackPolicy } from './stall-probe'
 import type { IpcLike } from './stall-probe'
 import { MAIN_STACK_WORKER_SOURCE } from './stall-worker-source'
@@ -322,7 +322,33 @@ else {
   let trayMenu: rawMenu | undefined
   // set when start-up failed (main/startup-failure.ts): the tray says so and can show the error again
   let startupFailure: string | undefined
-  const showStartupFailure = (detail: string) => dialog.showMessageBox({ type: 'error', message: 'Orgtree could not start its engine.', detail })
+  const showStartupFailure = async (detail: string) => {
+    const root = engineRestartOptions?.dataRoot
+    const copy = root ? copyBeforeUpdate(root, app.getVersion()) : null
+    const { response } = await dialog.showMessageBox({ type: 'error', message: 'Orgtree could not start its engine.', noLink: true, defaultId: 0, cancelId: 0,
+      buttons: ['OK', ...(copy ? [`Go back to Orgtree ${copy.version}…`] : [])],
+      detail: copy ? `${detail}
+
+The database from before the last update is still there (${new Date(copy.at).toLocaleString()}).` : detail })
+    if (response === 1 && copy && root) await goBackAfterFailedStart(root, copy.version)
+  }
+  /** No engine runs, so its command does it on the stopped database; it refuses while one does. */
+  const goBackAfterFailedStart = async (root: string, version: string) => {
+    const page = `https://github.com/Maurdekye/orgtree/releases/tag/v${version}`
+    const { response } = await dialog.showMessageBox({ type: 'question', noLink: true, buttons: ['Go back and quit', 'Cancel'], defaultId: 0, cancelId: 1,
+      message: `Go back to Orgtree ${version}?`,
+      detail: `Orgtree puts the database from before the update back, opens the download page of ${version} and quits. Install that version before you open Orgtree again.
+
+What happened since the update is missing then. The database that is in use now is kept beside it.` })
+    const binary = engineRestartOptions?.binary
+    if (response !== 0 || !binary) return
+    const failed = await new Promise<string | null>(resolve => execFile(binary, ['backup', 'go-back'],
+      { windowsHide: true, timeout: 120000, env: { ...process.env, ORGTREE_DATA: root } },
+      (error, _out, said) => resolve(error ? String(said).trim() || error.message : null)))
+    if (failed) { await dialog.showMessageBox({ type: 'error', message: 'The database was not changed.', detail: failed }); return }
+    await shell.openExternal(page).catch(() => {})
+    quitOrgtree()
+  }
   let trayMenuOpen = false
   let quitting = false, quitComplete = false, downloaded = false, updateApplying = false
   /** The discard confirmation has been answered for this shutdown, or a
