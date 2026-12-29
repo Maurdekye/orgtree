@@ -443,7 +443,7 @@ pub async fn act(engine: &Arc<Engine>, run: &str, what: Act) -> Result<Value> {
 
 /// The names in a backup start with `data`; the user names what is in the data folder.
 fn stored(path: &str) -> String {
-    let p = path.replace('\', "/");
+    let p = path.replace('\\', "/");
     let p = p.trim_matches('/');
     if p.is_empty() { "data".into() } else { format!("data/{p}") }
 }
@@ -572,7 +572,7 @@ mod tests {
 
     #[test]
     fn files_are_named_as_in_the_data_folder() {
-        assert_eq!(["", "scratch/one", "/scratch/one/", "scratch\one"].map(stored), ["data", "data/scratch/one", "data/scratch/one", "data/scratch/one"]);
+        assert_eq!(["", "scratch/one", "/scratch/one/", "scratch\\one"].map(stored), ["data", "data/scratch/one", "data/scratch/one", "data/scratch/one"]);
     }
 
     #[test]
