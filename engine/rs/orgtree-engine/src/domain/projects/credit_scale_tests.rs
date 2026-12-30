@@ -27,50 +27,48 @@ async fn thousand_nodes_twenty_levels_canonical_creation() {
                 "charter":{"text":"Synthetic template role"},
                 "tools":{"bash":level!=0}});
             if level==0 { slot["org_visibility"]=json!("self");slot["permission_mode"]=json!("plan"); }
-            if level>0&&level<19 { slot["slots"]=json!(0);slot["peer_mail"]=json!(true); }
+            if level>0&&level<19 {
+                slot["slots"]=json!(0);slot["peer_mail"]=json!(true);
+                slot["settings"]=json!({"mail_queue":"round_robin","exclude_sender":false,"ack_timeout":true,
+                    "max_attempts":3,"ack_reminders":3,"turn_end_reminder":true,"event_listeners":false});
+            }
             if let Some(next)=child { slot["reports"]=json!([next]); }
             child=Some(slot);
         }
         roots.push(child.unwrap());
     }
     // The base's template validation limit is not under test. The normal plan,
-    // requests and per-node transaction loop are, with the peer's exact shape.
+    // requests and batched template node creation (`templates::create_nodes`)
+    // are, with the same 50 chains of 20 and full default project settings.
     let template:templates::Template=serde_json::from_value(json!({"id":"credit-scale","name":"Credit scale","agents":roots})).unwrap();
     let availability=templates::avail(&e,"credit-scale");
     let (planned,blocked)=templates::plan(&template,&templates::Choices::default(),&availability,&[]).unwrap();
     assert!(blocked.is_empty(),"synthetic cached staffing must be available");
     assert_eq!(planned.len(),1000);
+    let planned_ops:usize=planned.iter().map(|p|templates::creation_requests(p,false).len()).sum();
+    assert_eq!(planned_ops,1900);
     let output=fixture.engine_root("credit-scale-results");
     let tx=client.transaction().await.unwrap();
     let uuid=uuid::Uuid::new_v4();let slug=format!("credit-scale-{uuid}");
     let org:i64=tx.query_one("INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES($1,$2,$2,'{\"max_top_grant\":0}') RETURNING id",&[&uuid,&slug]).await.unwrap().get(0);
     let handle=crate::orgs::provisional(org,uuid.to_string(),slug.clone(),slug);
-    let mut effects=ops::Effects::default();let mut count=0;
+    let mut effects=ops::Effects::default();
     let clock=std::time::Instant::now();
-    let result=tokio::time::timeout(std::time::Duration::from_secs(180),async {
-        for p in &planned {
-            for mut req in templates::creation_requests(p,false) {
-                // Match the peer's full default project settings, supported by
-                // the base canonical configure operation too.
-                if req["op"]=="configure_project" {
-                    req["settings"]=json!({"slots":0,"peer_mail":true,"mail_queue":"round_robin",
-                        "exclude_sender":false,"ack_timeout":true,"max_attempts":3,"ack_reminders":3,
-                        "turn_end_reminder":true,"event_listeners":false});
-                }
-                crate::util::boxed(|| ops::run_in_tx(&e,&handle,&tx,&ops::Actor::User,&req,&mut effects)).await?;
-                count+=1;
-                if count%100==0 {std::fs::write(output.join("progress.json"),json!({"operations":count,"seconds":clock.elapsed().as_secs_f64()}).to_string()).unwrap();}
-            }
-        }
-        Ok::<_,anyhow::Error>(())
-    }).await;
+    let result=tokio::time::timeout(
+        std::time::Duration::from_secs(180),
+        crate::util::boxed(|| templates::create_nodes(&e,&handle,&tx,&planned,false,&mut effects)),
+    ).await;
     let seconds=clock.elapsed().as_secs_f64();
-    let completed=matches!(result,Ok(Ok(())));
+    let completed=matches!(result,Ok(Ok(_)));
+    let count=if completed {planned_ops} else {0};
     let error=match &result {Ok(Err(e))=>Some(e.to_string()),Err(_)=>Some("180 second creation timeout".into()),_=>None};
     std::fs::write(output.join("creation.json"),json!({"nodes":1000,"levels":20,"chains":50,
         "operations":count,"completed":completed,"seconds":seconds,"error":error,"effects_applied":false}).to_string()).unwrap();
-    assert!(completed,"canonical creation did not complete: {error:?}");
-    assert_eq!(count,1900);
+    let (hired,projects)=match result {
+        Ok(Ok(created))=>created,
+        _=>panic!("canonical creation did not complete: {error:?}"),
+    };
+    assert_eq!((hired.len(),projects.len()),(100,900));
     let ledger=tx.query("SELECT p.name,p.seat::text,p.grant_credits::text,c.seat::text,c.grant_credits::text FROM ot.agents p JOIN ot.agents c ON c.org_id=p.org_id AND c.name='node-'||(((substring(p.name from 6)::int-1)/20)*20+20) WHERE p.org_id=$1 AND p.kind='project' ORDER BY p.id",&[&org]).await.unwrap();
     assert_eq!(ledger.len(),900);
     let ledger:Vec<Value>=ledger.iter().map(|r| {
