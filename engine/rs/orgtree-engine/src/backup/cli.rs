@@ -19,8 +19,9 @@ const HELP: &str = "\
 orgtree-engine backup <command>        (ORGTREE_DATA names the data folder)
 
 With the standalone engine running:
-  place <folder>              where backups go; prints the recovery key once
-  key                         print the recovery key again
+  place <folder> [--replace-key]
+                              where backups go; prints the recovery key once
+  key                         print the recovery key again, and those of earlier folders
   now [--without <org>]...    make a backup and wait for it
   status                      how the last ones went, and what runs now
   list                        the backups in the folder
@@ -33,7 +34,9 @@ With the engine stopped:
   restore --from <folder> [<backup>]
                               bring everything back into ORGTREE_DATA, which must be empty;
                               without <backup>, the newest one
-  go-back                     undo the last update: the database as it was before it
+  go-back [--yes]             undo the last update: the database as it was before it;
+                              --yes also when the mail hub then stays off
+  go-back --prepare           only tell what it would mean, as JSON
 
 A folder that already holds backups needs their recovery key, and so does restore:
 in ORGTREE_BACKUP_KEY, or typed in when asked.
@@ -88,15 +91,23 @@ async fn command(args: &[String]) -> Result<()> {
     let (name, rest) = args.split_first().map_or(("help", args), |(n, r)| (n.as_str(), r));
     match name {
         "place" => {
-            let said = read(rest, &[], &[])?;
+            let said = read(rest, &[], &["replace-key"])?;
             let folder = PathBuf::from(said.word(0, "which folder")?);
-            let made = Api::new()?.put("/place", json!({"folder": folder, "key": std::env::var("ORGTREE_BACKUP_KEY").ok()})).await?;
+            let replace = said.one("replace-key").is_some();
+            let made = Api::new()?.put("/place", json!({"folder": folder, "key": std::env::var("ORGTREE_BACKUP_KEY").ok(), "replace_key": replace})).await
+                .map_err(|e| if e.to_string().contains("another recovery key") { anyhow!("{e:#}. Say --replace-key to use this folder") } else { e })?;
             println!("Backups go to {}.", folder.display());
             if let Some(k) = made["recovery_key"].as_str() {
                 println!("Recovery key: {k}\nKeep it somewhere else than on this computer. Nobody can open the backups without it.");
             }
         }
-        "key" => println!("{}", Api::new()?.get("/key").await?["recovery_key"].as_str().unwrap_or_default()),
+        "key" => {
+            let k = Api::new()?.get("/key").await?;
+            println!("{}", k["recovery_key"].as_str().unwrap_or_default());
+            for e in k["earlier"].as_array().into_iter().flatten() {
+                println!("{}  (an earlier folder's)", e.as_str().unwrap_or_default());
+            }
+        }
         "status" => status(&Api::new()?.get("").await?),
         "list" => {
             for b in Api::new()?.get("/list").await?["backups"].as_array().into_iter().flatten() {
@@ -149,7 +160,20 @@ async fn command(args: &[String]) -> Result<()> {
         "go-back" => {
             let cfg = Config::from_env(false)?;
             let _lock = nobody_uses(&cfg)?;
-            let was = restore::go_back(&cfg)?;
+            let said = read(rest, &[], &["yes", "prepare"])?;
+            let was = restore::prepare_to_go_back(&cfg).await?;
+            if said.one("prepare").is_some() {
+                println!("{}", json!({"version": was["version"], "at": was["at"], "hub_off": was["hub_off"]}));
+                return Ok(());
+            }
+            if let Some(why) = was["hub_off"].as_str() {
+                let note = format!("The mail hub on this computer stays off in that version, so that no app loses messages: {why}.\nIts mail is safe, and it starts again when a newer version is installed.");
+                if said.one("yes").is_none() {
+                    bail!("nothing was changed yet.\n{note}\nSay go-back --yes to go back all the same");
+                }
+                println!("{note}");
+            }
+            restore::go_back(&cfg)?;
             println!(
                 "The database is as it was on {}. Start Orgtree {} now: a newer version would update it again.\nEvery organization starts stopped. The database that was in use is kept in {}.",
                 was["at"].as_str().unwrap_or("the day of the update"),
@@ -194,6 +218,9 @@ async fn now(said: &Said) -> Result<()> {
         bail!("no backup was made: {}", after["error"].as_str().unwrap_or("it was stopped"));
     }
     println!("{run}: {} saved, {} of it new.", size(&after["last_good"]["bytes"]), size(&after["last_good"]["stored"]));
+    if let Some(why) = after["last_good"]["nothing_deleted"].as_str() {
+        println!("Old backups were not deleted: {why}.");
+    }
     if after["last_good"]["problem_count"].as_u64().unwrap_or(0) > 0 {
         println!("{} files could not be read; the backup names them.", after["last_good"]["problem_count"]);
     }

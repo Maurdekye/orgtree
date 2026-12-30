@@ -16,9 +16,20 @@ fn said(e: anyhow::Error) -> ApiError {
     ApiError::unprocessable(format!("{e:#}"))
 }
 
-/// `GET /api/desktop/backups`
+#[derive(Debug, Deserialize)]
+pub struct Asked {
+    /// every window asks this when it opens, and the whole state measures folders
+    #[serde(default)]
+    copy_failed: bool,
+}
+
+/// `GET /api/desktop/backups`; with `?copy_failed=true` only why the last
+/// update has no copy from before it, until the user has seen that
 #[logged]
-pub async fn get(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
+pub async fn get(State(e): State<Arc<Engine>>, Query(q): Query<Asked>) -> ApiResult<Json<Value>> {
+    if q.copy_failed {
+        return service::unseen_copy_failure(&e).await.map(|v| Json(json!({ "copy_failed": v }))).map_err(said);
+    }
     service::status(&e).await.map(Json).map_err(said)
 }
 
@@ -31,6 +42,8 @@ pub struct Choices {
     keep_weekly: Option<u64>,
     left_out: Option<Vec<String>>,
     copy_before_update: Option<bool>,
+    /// the user has read that there is no copy from before the last update
+    copy_failure_seen: Option<bool>,
 }
 
 /// `PUT /api/desktop/backups`: any of the choices; the others stay.
@@ -57,6 +70,9 @@ pub async fn put(State(e): State<Arc<Engine>>, Json(b): Json<Choices>) -> ApiRes
     let mut c = e.conn().await.map_err(said)?;
     e.settings.merge(&mut c, json!({ "backups": p })).await.map_err(said)?;
     drop(c);
+    if b.copy_failure_seen == Some(true) {
+        service::copy_failure_seen(&e).await.map_err(said)?;
+    }
     service::status(&e).await.map(Json).map_err(said)
 }
 
@@ -66,21 +82,25 @@ pub struct Place {
     folder: PathBuf,
     /// of the backups that are already there
     key: Option<String>,
+    /// the user knows that this key takes the place of the one in use
+    #[serde(default)]
+    replace_key: bool,
 }
 
 /// `PUT /api/desktop/backups/place {folder, key?}` (holds a secret: not
 /// logged). Answers a new recovery key once, when one was made.
 #[nolog]
 pub async fn place(State(e): State<Arc<Engine>>, Json(b): Json<Place>) -> ApiResult<Json<Value>> {
-    let made = service::choose_folder(&e, &b.folder, b.key.as_deref().filter(|k| !k.trim().is_empty())).await.map_err(said)?;
+    let made = service::choose_folder(&e, &b.folder, b.key.as_deref().filter(|k| !k.trim().is_empty()), b.replace_key).await.map_err(said)?;
     Ok(Json(json!({ "recovery_key": made })))
 }
 
 /// `GET /api/desktop/backups/key` (a secret: not logged)
 #[nolog]
 pub async fn recovery_key(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
-    let k = key::load(&e.cfg.path("secrets")).ok_or_else(|| ApiError::not_found("there is no recovery key on this computer yet"))?;
-    Ok(Json(json!({ "recovery_key": k })))
+    let secrets = e.cfg.path("secrets");
+    let k = key::load(&secrets).ok_or_else(|| ApiError::not_found("there is no recovery key on this computer yet"))?;
+    Ok(Json(json!({ "recovery_key": k, "earlier": key::earlier(&secrets) })))
 }
 
 #[derive(Debug, Deserialize)]
@@ -112,13 +132,24 @@ pub async fn seen(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
     service::status(&e).await.map(Json).map_err(said)
 }
 
-/// `POST /api/desktop/backups/go-back`: the database from before the last
-/// update comes back when this engine ends. Answers which version it is for.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoBack {
+    #[serde(default)]
+    confirm: bool,
+}
+
+/// `POST /api/desktop/backups/go-back`: readies the copy from before the last
+/// update. Answers which version it is for, and in `hub_off` why its mail hub
+/// will not start, so that the user reads that first. With `confirm` it takes
+/// the database's place when this engine ends.
 #[logged]
-pub async fn go_back(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
-    let (_, info) = crate::backup::before_update::list(&e.cfg.path("pg")).into_iter().next().ok_or_else(|| ApiError::not_found("there is no copy from before an update"))?;
-    crate::backup::restore::GO_BACK_AT_END.store(true, std::sync::atomic::Ordering::Relaxed);
-    Ok(Json(info))
+pub async fn go_back(State(e): State<Arc<Engine>>, Json(b): Json<GoBack>) -> ApiResult<Json<Value>> {
+    if b.confirm {
+        return crate::backup::restore::confirm_go_back(&e.cfg).map(Json).map_err(said);
+    }
+    // on a task of its own: a window that closes meanwhile does not stop it
+    tokio::spawn(async move { service::go_back(&e).await }).await.map_err(|x| said(x.into()))?.map(Json).map_err(said)
 }
 
 /// `GET /api/desktop/backups/list`

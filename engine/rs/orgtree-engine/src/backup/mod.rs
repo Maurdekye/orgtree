@@ -35,6 +35,9 @@ const NOT_SAVED: &[&str] = &[
     "install.json",
     ".port", ".desktop-engine.lock", "engine-attach.json", "boot-host.lock", "core-handover.lock", "mailhub/hub.pid", "mailhub/hub.log", "mailhub/hub.log.1",
 ];
+/// in `<data>/pg`, by the start of their names: databases that wait for the next start or that a crash left. Restored
+/// with the order beside them, one would take the place of the restored database.
+const NOT_SAVED_PG: &[&str] = &["restored-", "restoring-", "swap."];
 /// named in the summary; more than this and only their number is
 const NAMED_PROBLEMS: usize = 200;
 
@@ -53,6 +56,8 @@ pub struct Plan {
     pub left_out: BTreeSet<String>,
     /// their agents' conversations, as names in the backup
     pub left_out_files: Vec<String>,
+    /// made by hand without an organization that the nightly one has: it stands in for no day's backup
+    pub partial: bool,
 }
 
 fn part(name: &str, run: &str, src: &Path, at: &str, exclude: &[String]) -> Value {
@@ -66,8 +71,9 @@ fn org_folders(data: &Path) -> BTreeSet<String> {
         .filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.file_name().to_string_lossy().into_owned()).collect()
 }
 
-/// Makes one backup. `progress` gets the part's name with the helper's own
-/// numbers. The summary it returns is also what the backup says of itself.
+/// Saves everything. `progress` gets the part's name with the helper's own
+/// numbers. The summary it returns is what the backup will say of itself; it
+/// is one only once it was checked and `finish` was called.
 #[logged]
 pub async fn make(plan: &Plan, h: &mut helper::Helper, stop: &CancellationToken, progress: &mut (dyn FnMut(&Value) + Send)) -> Result<Value> {
     let started = Utc::now();
@@ -82,6 +88,10 @@ pub async fn make(plan: &Plan, h: &mut helper::Helper, stop: &CancellationToken,
             progress(&v);
         }).await.with_context(|| format!("saving {name}"))?;
         let found = done["problems"].as_array().cloned().unwrap_or_default();
+        // one file short, and the restored database is damaged or does not start
+        if let Some(p) = found.first().filter(|_| name.starts_with("database")) {
+            anyhow::bail!("the database could not be saved: {} ({})", p["path"].as_str().unwrap_or_default(), p["why"].as_str().unwrap_or_default());
+        }
         done["problems"] = json!(found.len());
         problems.extend(found);
         parts.push(done);
@@ -97,6 +107,8 @@ pub async fn make(plan: &Plan, h: &mut helper::Helper, stop: &CancellationToken,
     let names = |l: &[&str]| l.iter().map(|n| format!("data/{n}")).collect::<Vec<_>>();
     let mut settings = names(NOT_SAVED);
     settings.extend(names(&["scratch", "workspaces", "profiles"]));
+    settings.extend(std::fs::read_dir(plan.data_root.join("pg")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|n| NOT_SAVED_PG.iter().any(|p| n.starts_with(p))).map(|n| format!("data/pg/{n}")));
     run_part(h, part("settings", &plan.run, &plan.data_root, "data", &settings)).await?;
     let mut profiles = names(NOT_SAVED);
     profiles.extend(plan.left_out_files.iter().cloned());
@@ -116,15 +128,21 @@ pub async fn make(plan: &Plan, h: &mut helper::Helper, stop: &CancellationToken,
     let info = json!({
         "format": 1, "run": plan.run, "by": plan.by, "started": crate::util::iso(started), "ended": crate::util::now_iso(),
         "version": env!("CARGO_PKG_VERSION"), "migration": crate::migrate::MIGRATIONS.last().map(|m| m.0), "hub_schema": crate::hub_backup::HUB_SCHEMA,
-        "os": std::env::consts::OS, "series": plan.series, "data_root": plan.data_root, "orgs": saved, "left_out": left,
+        "os": std::env::consts::OS, "series": plan.series, "data_root": plan.data_root, "orgs": saved, "left_out": left, "partial": plan.partial,
         "files": sum("files"), "bytes": sum("bytes"), "stored": sum("stored"),
         "problem_count": problems.len(), "problems": problems.iter().take(NAMED_PROBLEMS).collect::<Vec<_>>(), "parts": parts,
     });
     if stop.is_cancelled() {
         anyhow::bail!("stopped");
     }
-    h.call(json!({"cmd": "finish", "run": plan.run, "info": info}), &mut |_| {}).await?;
     Ok(info)
+}
+
+/// From here on it is a backup.
+#[logged]
+pub async fn finish(h: &mut helper::Helper, info: &Value) -> Result<()> {
+    h.call(json!({"cmd": "finish", "run": info["run"], "info": info}), &mut |_| {}).await?;
+    Ok(())
 }
 
 /// The runs to keep of `have`: the last `daily` days' newest and the last

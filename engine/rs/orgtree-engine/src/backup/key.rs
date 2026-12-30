@@ -53,6 +53,34 @@ pub fn store(secrets: &Path, recovery: &str) -> Result<()> {
     Ok(std::fs::rename(tmp, secrets.join(FILE))?)
 }
 
+/// The keys of earlier backup folders, newest last.
+const EARLIER: &str = "backup-recovery-earlier.json";
+
+#[nolog]
+fn sealed_earlier(secrets: &Path) -> Vec<serde_json::Value> {
+    std::fs::read_to_string(secrets.join(EARLIER)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+#[nolog]
+pub fn earlier(secrets: &Path) -> Vec<String> {
+    let Ok(key) = seal::load_or_create_named(secrets, KEY_FILE) else { return vec![] };
+    sealed_earlier(secrets).iter()
+        .filter_map(|v| String::from_utf8(seal::unseal_with_aad(&key, AAD, &base64::engine::general_purpose::STANDARD.decode(v.as_str()?).ok()?).ok()?).ok()).collect()
+}
+
+#[nolog]
+pub fn keep_earlier(secrets: &Path, recovery: &str) -> Result<()> {
+    if earlier(secrets).iter().any(|k| k == recovery) {
+        return Ok(());
+    }
+    let key = seal::load_or_create_named(secrets, KEY_FILE).map_err(|e| anyhow!(e))?;
+    let mut all = sealed_earlier(secrets);
+    all.push(base64::engine::general_purpose::STANDARD.encode(seal::seal_with_aad(&key, AAD, recovery.as_bytes()).map_err(|e| anyhow!(e))?).into());
+    let tmp = secrets.join(format!("{EARLIER}.tmp"));
+    std::fs::write(&tmp, serde_json::Value::from(all).to_string())?;
+    Ok(std::fs::rename(tmp, secrets.join(EARLIER))?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,6 +94,13 @@ mod tests {
         store(&dir, &k).unwrap();
         assert!(!std::fs::read_to_string(dir.join(FILE)).unwrap().contains(&k[..5]));
         assert_eq!(load(&dir).as_deref(), Some(k.as_str()));
+        let next = new().unwrap();
+        for _ in 0..2 {
+            keep_earlier(&dir, &k).unwrap();
+        }
+        store(&dir, &next).unwrap();
+        assert_eq!((earlier(&dir), load(&dir)), (vec![k.clone()], Some(next)));
+        assert!(!std::fs::read_to_string(dir.join(EARLIER)).unwrap().contains(&k[..5]));
         assert_eq!(read(&format!(" {} ", k.to_lowercase().replace('-', " "))).as_deref(), Some(k.as_str()));
         assert_eq!(read(&k[1..]), None);
         std::fs::remove_dir_all(dir).unwrap();

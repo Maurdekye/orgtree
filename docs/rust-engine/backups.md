@@ -48,8 +48,14 @@ restic itself is not used because on Windows it blocks renaming and deleting a f
 
 - **One process writes** to a backup folder (`orgtree.lock`); reading needs no lock, so the list opens during a
   backup. Without it, opening the list deleted what the running backup had half written.
-- **Two installations may share a folder.** Each one's backups carry its `series` (`ot.kv`), and old ones are chosen
-  for deletion per series. Together, the later one of a day would push out the other's.
+- **Two installations may share a folder.** Each one's backups carry its `series` (`ot.kv`), and an installation deletes
+  its own only, also when the disk is full.
+- **A folder that cannot be locked is never cleaned** (some network folders). Another Orgtree may be saving something
+  there that needs the pieces. The result says so (`nothing_deleted`).
+- **The recovery key is in answers and requests of `/api/desktop/backups`**, so those bodies are never logged
+  (`quiet_body`). `#[nolog]` alone keeps it out of the function's own line only.
+- **`pg/swap.json` names a folder inside `pg/`, never a full path**, and neither it nor a waiting database is saved. A
+  full path in a restored copy would have moved the original's waiting database.
 
 ## The database
 
@@ -65,7 +71,26 @@ A restored cluster is an old data folder like any other: a newer engine migrates
 
 Each part is a snapshot labelled with the part's name and tagged with the run. One more snapshot, labelled
 `orgtree-backup`, holds the summary (parts, organizations, problems) in its description. Only that one makes the run a
-backup. Files that could not be read are named in the summary; a database that could not be saved ends the run.
+backup, and it is written last. Files that could not be read are named in the summary, and so is an SQLite database that
+could not be held still; one unreadable file of the PostgreSQL database ends the run.
+
+Before it is written:
+
+1. Everything written since the last time is read back, also by runs that were killed (`orgtree-unproven.txt` in the
+   folder). A bad new piece is taken away, so that the next run saves those files again.
+2. The structure and a thirtieth of all pieces are checked. A damaged one is noted in `orgtree-damaged.txt`.
+3. Once a month, and after a failed test until one passes, the saved database is started in a folder of a random name
+   inside the backup folder.
+
+While a noted piece is damaged, no new backup is made in that folder and nothing in it is deleted: the user is told to
+choose a new folder. A run that a check by hand found bad is marked in `ot.kv` and counts for nothing when old ones are
+chosen.
+
+A backup made by hand without an organization that the nightly one has is `partial`. It stands in for no day's backup,
+and the nightly one is still due.
+
+The last two complete backups of an installation always stay. When the next one will not fit, the run fails and says
+how much is missing.
 
 Left out: what Orgtree makes again (`NOT_SAVED`), `node_modules`, `__pycache__` and folders marked with a
 `CACHEDIR.TAG`. A folder that is only called `target` may be someone's work and stays in. `install.json` is left out so
@@ -78,10 +103,27 @@ chats, tickets and settings are always in.
 
 A version with new migrations stops the cluster once at its first start, copies it to `pg/before-update/` and starts it
 again. The last two copies are kept. Without room for it the update goes on, and the reason is kept in `ot.kv`
-(`before_update_copy_failed`). `copy_before_update: false` under `backups` in the app settings turns it off.
+(`before_update_copy_failed`). A window says so once, with the missing space and a button to the Backups tab
+(`copyfailurenotice.tsx`); opening the tab or dismissing it marks it `seen`. `copy_before_update: false` under `backups` in the app settings turns it off.
 
-`orgtree-engine backup go-back` puts the newest copy in place while no engine runs. The data counts as restored:
-organizations start stopped, and the hub moves its numbers ahead.
+The copy reports how far it is every two seconds, and its step has an hour between two reports in the desktop
+(`COPY_PHASE`) and the boot host (`long_step`). With the ordinary limit, a slow disk ended every start.
+
+Until the migrations have succeeded (`finished` in `copy.json`), the copy stays the only one: another one made at the
+next try would hold half of the update.
+
+Versions up to 4.20.0 did not write down which one they are, so `LAST_WITH` names the last version for each of their
+newest migrations.
+
+Going back has two steps, because the older version knows nothing of restores. The user reads what the first one
+answers, also that the mail hub will stay off, before saying yes to the second:
+
+1. `prepare_to_go_back` starts the copy where it lies, beside the engine if one runs. It stops every organization there
+   and has the hub's numbers moved ahead (`orgtree-mailhub restored <id>`, which never upgrades the database). That
+   works from Orgtree 4.20.0 (Mail hub 2.14.0) on. For an older version, or when it fails, the hub's database is closed
+   to connections. The older hub then does not start, and the next version that knows this opens it again
+   (`mailhub::ensure_database`).
+2. `go_back` renames the copy into place once the engine has ended.
 
 ## Without the desktop
 
@@ -95,9 +137,11 @@ An interrupted restore goes on when it is started again with the same backup and
 refuses to start in such a folder.
 
 Nothing in use is overwritten. Everything goes into a new folder; the restored cluster is started there, all its tables
-and B-tree indexes are checked (`amcheck`, rolled back), and only then may the data folder be switched, as **Data
+(with the ones for long texts) and B-tree indexes are checked (`amcheck`, rolled back), and only then may the data folder be switched, as **Data
 location** does it. The database alone goes to `pg/restored-<id>` and takes its place at the next start
-(`pg/swap.json`); the one that was in use stays in `pg/replaced`.
+(`pg/swap.json`); the one that was in use stays in `pg/replaced` for 30 days, and only the newest one. What a crash left
+in `pg/` goes at the next start (`clear_leftovers`). With damaged database files, a restore of everything is refused
+too; single files can still be copied out.
 
 The first start on restored data finds `.backup-restored.json`. Before any organization is loaded, each one gets the
 **Stop all** latch, its panels and watchdogs stop, and its event log gets `backup_restored`. An organization that was

@@ -26,6 +26,7 @@ const SWAP: &str = "swap.json";
 const REPLACED: &str = "replaced";
 /// in a folder whose restore has not finished: which backup it is
 const UNFINISHED: &str = ".restoring.json";
+const KEEP_REPLACED_DAYS: i64 = 30;
 /// left free after a restore
 const SPARE: u64 = 2 << 30;
 
@@ -91,16 +92,28 @@ pub fn prepare(to: &Path, info: &Value) -> Result<()> {
     write(&note, &json!({"run": info["run"]}))
 }
 
-/// Everything into `to`, a folder that `prepare` accepted. Files that did not come back are in the result, by name.
+fn database_damage(done: &Value) -> Option<&Value> {
+    done["problems"].as_array().into_iter().flatten().find(|p| p["path"].as_str().is_some_and(|p| p == "data/pg" || p.starts_with("data/pg/") || p == "a folder"))
+}
+
+/// What a move of the data folder leaves for the next start: the database and the CLIs' own files name the old one.
+#[logged]
+fn moved(info: &Value, to: &Path) -> Result<Value> {
+    let was = info["data_root"].as_str().unwrap_or_default();
+    Ok(json!({"version": 1, "fromRoot": was, "fromRootVariants": [was], "toRoot": crate::config::canonical(to)?, "movedAt": crate::util::now_iso()}))
+}
+
+/// Everything into `to`, a folder that `prepare` accepted. Files that did not come back are in the result, by name;
+/// without all of the database's own files it is no restore.
 #[logged]
 pub async fn everything(h: &mut Helper, cfg: &Config, info: &Value, to: &Path, progress: &mut (dyn FnMut(&Value) + Send)) -> Result<Value> {
     let done = h.call(json!({"cmd": "restore", "parts": parts(info, |_| true), "to": to, "strip": "data"}), progress).await?;
+    if let Some(p) = database_damage(&done) {
+        bail!("the database in this backup is damaged ({}): choose another backup. Single files can still be copied out of this one", p["why"].as_str().unwrap_or_default());
+    }
     progress(&json!({"part": "check"}));
     prove(cfg, to).await?;
-    // paths in the database and in the CLIs' own files name the old folder
-    let was = info["data_root"].as_str().unwrap_or_default();
-    let now = crate::config::canonical(to)?;
-    write(&to.join(crate::data_relocate::MOVED_MARKER_FILE), &json!({"version": 1, "fromRoot": was, "fromRootVariants": [was], "toRoot": now, "movedAt": crate::util::now_iso()}))?;
+    write(&to.join(crate::data_relocate::MOVED_MARKER_FILE), &moved(info, to)?)?;
     write(&to.join(MARKER), &serde_json::to_value(describe(info, false))?)?;
     let _ = std::fs::remove_file(to.join(UNFINISHED));
     Ok(done)
@@ -124,18 +137,49 @@ pub async fn database_only(h: &mut Helper, cfg: &Config, info: &Value, progress:
         std::fs::copy(pg.join("cluster/secrets/credentials.json"), secrets.join("credentials.json"))?;
         progress(&json!({"part": "check"}));
         prove(cfg, &top).await?;
-        let ready = pg.join(format!("restored-{}", restored.id));
-        std::fs::rename(top.join("pg/cluster/data"), &ready)?;
-        write(&pg.join(SWAP), &json!({"data": ready, "restored": restored}))
+        let ready = format!("restored-{}", restored.id);
+        std::fs::rename(top.join("pg/cluster/data"), pg.join(&ready))?;
+        let away = crate::data_location::comparable_path(Path::new(info["data_root"].as_str().unwrap_or_default())) != crate::data_location::comparable_path(&cfg.data_root);
+        let moved = if away { moved(info, &cfg.data_root)? } else { Value::Null };
+        write(&pg.join(SWAP), &json!({"data": ready, "restored": restored, "moved": moved}))
     }
     .await;
-    let _ = std::fs::remove_dir_all(&top);
+    // this one's folder, and a database from an earlier restore that was still waiting
+    clear_leftovers(cfg);
     out
+}
+
+/// Databases that nothing will use any more, each as large as the one in use: what a crash or a second restore left,
+/// and the ones set aside longer than a month ago. The newest one set aside stays that long. Not while a restore runs.
+#[logged]
+pub fn clear_leftovers(cfg: &Config) {
+    let pg = cfg.path("pg");
+    let order: Value = std::fs::read_to_string(pg.join(SWAP)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+    for e in std::fs::read_dir(&pg).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if name.starts_with("restoring-") || (name.starts_with("restored-") && order["data"] != json!(name)) {
+            if let Err(e) = std::fs::remove_dir_all(e.path()) {
+                tracing::warn!(error = %e, name, "a database that is not needed any more could not be removed");
+            }
+        }
+    }
+    let old = (chrono::Utc::now() - chrono::Duration::days(KEEP_REPLACED_DAYS)).format("%Y%m%d-%H%M%S").to_string();
+    for (n, dir) in replaced(cfg).iter().enumerate() {
+        if n > 0 || dir.file_name().is_some_and(|d| d.to_string_lossy().as_ref() < old.as_str()) {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
 }
 
 /// Start the restored cluster on its own, read all of it and stop it again.
 #[logged]
 pub async fn prove(cfg: &Config, root: &Path) -> Result<()> {
+    with_cluster(cfg, root, |cluster| Box::pin(check_all(cluster))).await.context("the restored database can't be used")
+}
+
+/// Starts the cluster of another data folder beside the one in use, and stops it again.
+#[nolog]
+async fn with_cluster<T: Send + 'static>(cfg: &Config, root: &Path, work: impl for<'a> FnOnce(&'a Cluster) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<T>> + 'a>> + Send + 'static) -> Result<T> {
     let mut there = cfg.clone();
     there.data_root = root.to_path_buf();
     there.pg_bootstrap = false;
@@ -143,10 +187,10 @@ pub async fn prove(cfg: &Config, root: &Path) -> Result<()> {
     let here = tokio::runtime::Handle::current();
     tokio::task::spawn_blocking(move || {
         here.block_on(async {
-            let mut cluster = Cluster::start(&there, &|_| {}).await.context("the restored database did not start")?;
-            let read = check_all(&cluster).await;
+            let mut cluster = Cluster::start(&there, &|_| {}).await.context("it did not start")?;
+            let done = work(&cluster).await;
             cluster.stop().await;
-            read
+            done
         })
     })
     .await?
@@ -157,7 +201,7 @@ async fn check_all(cluster: &Cluster) -> Result<()> {
     let list = |db: &'static str| async move {
         let (c, conn) = cluster.connect_config(db).connect(NoTls).await?;
         let t = tokio::spawn(conn);
-        let names: Vec<String> = c.query("SELECT datname FROM pg_database WHERE NOT datistemplate AND datname LIKE 'orgtree%' ORDER BY 1", &[]).await?.iter().map(|r| r.get(0)).collect();
+        let names: Vec<String> = c.query("SELECT datname FROM pg_database WHERE NOT datistemplate AND datallowconn AND datname LIKE 'orgtree%' ORDER BY 1", &[]).await?.iter().map(|r| r.get(0)).collect();
         t.abort();
         anyhow::Ok(names)
     };
@@ -171,13 +215,14 @@ async fn check_all(cluster: &Cluster) -> Result<()> {
         // rolled back: the check leaves nothing in the restored database
         let tx = c.transaction().await?;
         tx.batch_execute("CREATE EXTENSION IF NOT EXISTS amcheck").await?;
+        // long texts are in tables of their own (`t`, in pg_toast)
         tx.batch_execute(
             "DO $$ DECLARE r record; bad bigint; BEGIN
                FOR r IN SELECT c.oid, c.relkind, c.relam FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
                         LEFT JOIN pg_index i ON i.indexrelid = c.oid
-                        WHERE c.relkind IN ('r', 'i') AND n.nspname !~ '^pg_t' AND c.relpersistence = 'p' AND (i.indisvalid IS NULL OR i.indisvalid) LOOP
-                 IF r.relkind = 'r' THEN
-                   SELECT count(*) INTO bad FROM verify_heapam(r.oid::regclass);
+                        WHERE c.relkind IN ('r', 't', 'i') AND n.nspname !~ '^pg_(toast_)?temp' AND c.relpersistence = 'p' AND (i.indisvalid IS NULL OR i.indisvalid) LOOP
+                 IF r.relkind <> 'i' THEN
+                   SELECT count(*) INTO bad FROM verify_heapam(r.oid::regclass, check_toast := r.relkind = 'r');
                    IF bad > 0 THEN RAISE EXCEPTION 'table % is damaged', r.oid::regclass; END IF;
                  ELSIF r.relam = 403 THEN
                    PERFORM bt_index_check(r.oid::regclass);
@@ -203,8 +248,16 @@ pub fn swap_if_waiting(cfg: &Config) -> Result<()> {
     let order = pg.join(SWAP);
     let Ok(text) = std::fs::read_to_string(&order) else { return Ok(()) };
     let v: Value = serde_json::from_str(&text).context("pg/swap.json is unreadable")?;
-    let (new, live) = (PathBuf::from(v["data"].as_str().unwrap_or_default()), pg.join("cluster/data"));
+    // named from pg/ on: an order that came along in a backup must not reach into another data folder
+    let name = Path::new(v["data"].as_str().unwrap_or_default());
+    if name.as_os_str().is_empty() || !name.components().all(|c| matches!(c, std::path::Component::Normal(_))) {
+        bail!("pg/swap.json names {}, which is not in this data folder", name.display());
+    }
+    let (new, live) = (pg.join(name), pg.join("cluster/data"));
     if new.join("PG_VERSION").is_file() {
+        if !crate::pg::stopped(&new) {
+            bail!("the database {} is running", new.display());
+        }
         if live.join("PG_VERSION").is_file() {
             if live.join("postmaster.pid").exists() && !crate::pg::stopped(&live) {
                 bail!("the database is still running");
@@ -217,8 +270,16 @@ pub fn swap_if_waiting(cfg: &Config) -> Result<()> {
     } else if !live.join("PG_VERSION").is_file() {
         bail!("the restored database {} is missing", new.display());
     }
+    if !v["moved"].is_null() {
+        write(&cfg.path(crate::data_relocate::MOVED_MARKER_FILE), &v["moved"])?;
+    }
     if !v["restored"].is_null() {
         write(&cfg.path(MARKER), &v["restored"])?;
+    }
+    if !v["applied"].is_null() {
+        // an older version starts next and leaves the marker alone: a newer one must not find it long after
+        let _ = std::fs::remove_file(cfg.path(MARKER));
+        write(&cfg.path(APPLIED), &v["applied"])?;
     }
     Ok(std::fs::remove_file(order)?)
 }
@@ -227,15 +288,130 @@ pub fn swap_if_waiting(cfg: &Config) -> Result<()> {
 /// database has stopped. Lost with a crash, and then nothing has happened.
 pub static GO_BACK_AT_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Undoes an update: the copy made before it takes the place of the database.
+/// The first version whose mail hub can go on with numbers that were moved ahead (Mail hub 2.14.0).
+const HUB_MOVES_SINCE: (u32, u32) = (4, 20);
+
+fn at_least(version: &str, (major, minor): (u32, u32)) -> bool {
+    let mut n = version.split(['.', '-']).map(|p| p.parse::<u32>().unwrap_or(0));
+    (n.next().unwrap_or(0), n.next().unwrap_or(0)) >= (major, minor)
+}
+
+/// Readies the copy from before the last update for the older version, which knows nothing of restores: that one would
+/// start every organization and let its hub count over numbers it has given out. So both are done here, in the copy
+/// itself, which is started where it lies. The database in use is not touched, so this may run beside the engine; when
+/// it fails or is never followed by `go_back`, nothing has happened. Answers what the copy says of itself; `hub_off`
+/// says why the older version's mail hub will not start.
+#[logged]
+pub async fn prepare_to_go_back(cfg: &Config) -> Result<Value> {
+    let Some((dir, mut info)) = super::before_update::list(&cfg.path("pg")).into_iter().next() else { bail!("there is no copy from before an update") };
+    let id = crate::util::random_hex(16);
+    let (made, version, of) = (info["at"].as_str().unwrap_or_default().to_string(), info["version"].as_str().unwrap_or_default().to_string(), id.clone());
+    let hub_off = with_cluster(cfg, &dir, move |cluster| {
+        Box::pin(async move {
+            stop_all_in_old(cluster, &made).await?;
+            hub_for_old(cluster, &version, &of).await
+        })
+    })
+    .await
+    .context("the copy from before the update can't be used")?;
+    if let Some(why) = &hub_off {
+        tracing::warn!(why, "the mail hub stays off in the older version");
+    }
+    info["prepared"] = json!(id);
+    info["hub_off"] = json!(hub_off);
+    super::before_update::write_info(&dir, &info)?;
+    Ok(info)
+}
+
+/// Every organization stopped, in a database whose schema may be an old one: only that itself has to work.
+#[logged]
+async fn stop_all_in_old(cluster: &Cluster, made: &str) -> Result<()> {
+    let (c, conn) = cluster.connect_config(ENGINE_DB).connect(NoTls).await?;
+    let t = tokio::spawn(conn);
+    let latch = json!({"at": crate::util::now_iso(), "by": "@user", "why": "restored", "backup": made});
+    c.execute("UPDATE ot.orgs SET killswitch = coalesce(killswitch, $1) WHERE state = 'active'", &[&latch]).await.context("the organizations could not be stopped")?;
+    for sql in ["UPDATE ot.custom_panels SET is_running = false, is_open = false WHERE is_running OR is_open", "UPDATE ot.watchdogs SET state = 'paused' WHERE state = 'armed'"] {
+        if let Err(e) = c.batch_execute(sql).await {
+            tracing::info!(error = %e, "not in this older database");
+        }
+    }
+    drop(c);
+    t.abort();
+    Ok(())
+}
+
+/// Moves the hub's numbers ahead, or closes its database so that the older hub does not start. The next version that
+/// knows restores opens it again (`mailhub::ensure_database`). Answers why it was closed.
+#[logged]
+async fn hub_for_old(cluster: &Cluster, version: &str, id: &str) -> Result<Option<String>> {
+    use crate::mailhub::{HUB_DB, HUB_ROLE};
+    let (c, conn) = cluster.connect_config("postgres").connect(NoTls).await?;
+    let t = tokio::spawn(conn);
+    let mut there = c.query_opt("SELECT 1 FROM pg_database WHERE datname = $1", &[&HUB_DB]).await?.is_some();
+    if there {
+        // closed by an earlier try; and the engine makes this database before any hub has used it
+        c.batch_execute(&format!("ALTER DATABASE {HUB_DB} ALLOW_CONNECTIONS true")).await?;
+        let (h, conn) = cluster.connect_config(HUB_DB).connect(NoTls).await?;
+        let t = tokio::spawn(conn);
+        there = h.query_one("SELECT EXISTS (SELECT 1 FROM pg_class WHERE relname = 'hub_meta' AND relkind = 'r')", &[]).await?.get(0);
+        drop(h);
+        t.abort();
+    }
+    let why = if !there {
+        None
+    } else if !at_least(version, HUB_MOVES_SINCE) {
+        Some("its mail hub is too old to go on after a restore".to_string())
+    } else {
+        move_hub_on(cluster, &format!("postgres://{HUB_ROLE}@127.0.0.1:{}/{HUB_DB}", cluster.port), id).await.err().map(|e| format!("{e:#}"))
+    };
+    if there {
+        c.batch_execute(&format!("ALTER DATABASE {HUB_DB} ALLOW_CONNECTIONS {}", why.is_none())).await.context("the mail hub's database could not be closed")?;
+    }
+    drop(c);
+    t.abort();
+    Ok(why)
+}
+
+/// `orgtree-mailhub restored <id>`: once per id, all or nothing, and never an upgrade of the database.
+#[nolog]
+async fn move_hub_on(cluster: &Cluster, url: &str, id: &str) -> Result<()> {
+    let bin = crate::mailhub::hub_binary().map_err(anyhow::Error::msg)?;
+    let creds: Value = serde_json::from_str(&std::fs::read_to_string(cluster.cluster_dir.join("secrets/credentials.json"))?)?;
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.args(["restored", id]).env("HUB_DATABASE_URL", url).env("HUB_DATABASE_PASSWORD", creds[crate::mailhub::HUB_ROLE].as_str().unwrap_or_default());
+    cmd.env_remove("ORGTREE_V2_TOKEN").env_remove("ORGTREE_DATA").stdin(std::process::Stdio::null()).kill_on_drop(true);
+    crate::winproc::no_window(&mut cmd);
+    let out = tokio::time::timeout(std::time::Duration::from_secs(60), cmd.output()).await.context("the mail hub took too long")?.context("the mail hub program did not start")?;
+    if !out.status.success() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        bail!("{}", said.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("the mail hub could not move its numbers ahead").trim_start_matches("orgtree-mailhub: ").trim());
+    }
+    Ok(())
+}
+
+fn readied(cfg: &Config) -> Result<(PathBuf, Value)> {
+    let ready = super::before_update::list(&cfg.path("pg")).into_iter().next().filter(|(_, i)| i["prepared"].is_string());
+    ready.context("the copy from before the update was not prepared")
+}
+
+/// The user has read what going back means: `go_back` runs when this engine has ended.
+#[logged]
+pub fn confirm_go_back(cfg: &Config) -> Result<Value> {
+    let (_, info) = readied(cfg)?;
+    GO_BACK_AT_END.store(true, std::sync::atomic::Ordering::Relaxed);
+    Ok(info)
+}
+
+/// Undoes an update: the copy that `prepare_to_go_back` readied takes the place of the database.
 /// The engine is not running. Answers what the copy says of itself.
 #[logged]
 pub fn go_back(cfg: &Config) -> Result<Value> {
     let pg = cfg.path("pg");
-    let Some((dir, info)) = super::before_update::list(&pg).into_iter().next() else { bail!("there is no copy from before an update") };
-    // like any older state: organizations start stopped, and the hub moves its numbers ahead
-    let restored = describe(&json!({"run": dir.file_name().map(|n| n.to_string_lossy()), "started": info["at"]}), true);
-    write(&pg.join(SWAP), &json!({"data": dir.join("data"), "restored": restored}))?;
+    let (dir, info) = readied(cfg)?;
+    let name = dir.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let mut restored = describe(&json!({"run": name, "started": info["at"]}), true);
+    restored.id = info["prepared"].as_str().unwrap_or_default().into();
+    write(&pg.join(SWAP), &json!({"data": format!("{}/{name}/{}/data", super::before_update::DIR, super::before_update::CLUSTER), "applied": restored}))?;
     swap_if_waiting(cfg)?;
     let _ = std::fs::remove_dir_all(dir);
     Ok(info)
@@ -327,15 +503,20 @@ mod tests {
             std::fs::write(d.join("PG_VERSION"), v).unwrap();
         }
         let r = describe(&json!({"run": "r", "started": "2026-12-29T02:00:00Z"}), true);
-        write(&pg.join(SWAP), &json!({"data": new, "restored": r})).unwrap();
+        write(&pg.join(SWAP), &json!({"data": "restored-x", "restored": r, "moved": {"version": 1}})).unwrap();
         // ended between the two renames
         std::fs::create_dir_all(pg.join(REPLACED)).unwrap();
         std::fs::rename(pg.join("cluster/data"), pg.join(REPLACED).join("1")).unwrap();
         swap_if_waiting(&cfg).unwrap();
         assert_eq!(std::fs::read_to_string(pg.join("cluster/data/PG_VERSION")).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(replaced(&cfg)[0].join("PG_VERSION")).unwrap(), "old");
-        assert!(!pg.join(SWAP).exists() && t.join(MARKER).exists());
+        assert!(!pg.join(SWAP).exists() && t.join(MARKER).exists() && t.join(crate::data_relocate::MOVED_MARKER_FILE).exists());
         swap_if_waiting(&cfg).unwrap();
+        // an order that names a database of another data folder
+        for elsewhere in [new.to_str().unwrap(), "../../other/pg/restored-y", ""] {
+            write(&pg.join(SWAP), &json!({"data": elsewhere, "restored": r})).unwrap();
+            assert!(swap_if_waiting(&cfg).unwrap_err().to_string().contains("not in this data folder"));
+        }
         std::fs::remove_dir_all(t).unwrap();
     }
 
@@ -345,15 +526,49 @@ mod tests {
         let cfg = crate::engine::Engine::for_tests(t.clone()).cfg.clone();
         let (pg, live) = (t.join("pg"), t.join("pg/cluster/data"));
         std::fs::create_dir_all(&live).unwrap();
-        assert!(go_back(&cfg).unwrap_err().to_string().contains("no copy"));
+        assert!(go_back(&cfg).unwrap_err().to_string().contains("not prepared"));
         std::fs::write(live.join("PG_VERSION"), "before").unwrap();
-        super::super::before_update::take(&live, &pg, &json!({"version": "4.20.0"}), |_| None).unwrap();
+        super::super::before_update::take(&live, &pg, &json!({"version": "4.20.0"}), |_| None, &Default::default()).unwrap().unwrap();
         std::fs::write(live.join("PG_VERSION"), "after").unwrap();
+        assert!(go_back(&cfg).unwrap_err().to_string().contains("not prepared"));
+        let (dir, mut info) = super::super::before_update::list(&pg).remove(0);
+        info["prepared"] = json!("id1");
+        super::super::before_update::write_info(&dir, &info).unwrap();
         assert_eq!(go_back(&cfg).unwrap()["version"], "4.20.0");
         assert_eq!(std::fs::read_to_string(live.join("PG_VERSION")).unwrap(), "before");
         assert_eq!(std::fs::read_to_string(replaced(&cfg)[0].join("PG_VERSION")).unwrap(), "after");
-        assert!(t.join(MARKER).exists() && super::super::before_update::list(&pg).is_empty());
+        // done already: a newer version that starts long after must not stop everything again
+        assert!(!t.join(MARKER).exists() && super::super::before_update::list(&pg).is_empty());
+        assert_eq!(hub_id(&cfg).as_deref(), Some("id1"));
         std::fs::remove_dir_all(t).unwrap();
+    }
+
+    #[test]
+    fn databases_nobody_needs_go() {
+        let t = std::env::temp_dir().join(crate::util::uid("leftovers-"));
+        let cfg = crate::engine::Engine::for_tests(t.clone()).cfg.clone();
+        let pg = t.join("pg");
+        let now = |days: i64| (chrono::Utc::now() - chrono::Duration::days(days)).format("%Y%m%d-%H%M%S").to_string();
+        let (new, older) = (format!("replaced/{}", now(1)), format!("replaced/{}", now(3)));
+        for d in ["cluster/data", "restoring-a", "restored-b", "restored-c", &new, &older] {
+            std::fs::create_dir_all(pg.join(d)).unwrap();
+        }
+        write(&pg.join(SWAP), &json!({"data": "restored-c"})).unwrap();
+        clear_leftovers(&cfg);
+        for (d, there) in [("cluster/data", true), ("restoring-a", false), ("restored-b", false), ("restored-c", true), (new.as_str(), true), (older.as_str(), false)] {
+            assert_eq!(pg.join(d).exists(), there, "{d}");
+        }
+        std::fs::rename(pg.join(&new), pg.join("replaced").join(now(31))).unwrap();
+        clear_leftovers(&cfg);
+        assert!(replaced(&cfg).is_empty());
+        std::fs::remove_dir_all(t).unwrap();
+    }
+
+    #[test]
+    fn versions_are_compared_as_numbers() {
+        for (v, there) in [("4.20.0", true), ("4.21.0-alpha.1", true), ("5.0.0", true), ("4.19.9", false), ("4.9.0", false), ("earlier", false), ("", false)] {
+            assert_eq!(at_least(v, HUB_MOVES_SINCE), there, "{v}");
+        }
     }
 
     #[test]

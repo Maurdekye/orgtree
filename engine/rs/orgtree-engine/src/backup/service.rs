@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use chrono::{DateTime, Datelike, Local, NaiveTime, TimeZone, Utc};
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
@@ -26,6 +26,12 @@ const SERIES: &str = "backup_series";
 const TRY_AGAIN: chrono::Duration = chrono::Duration::hours(1);
 const OLD: chrono::Duration = chrono::Duration::days(3);
 const TEST_EVERY: chrono::Duration = chrono::Duration::days(30);
+/// how the folder of a test begins, inside the backup folder; the rest is random
+const TEST_FOLDER: &str = "orgtree-test-";
+/// always kept, also when the disk is full
+const ALWAYS: usize = 2;
+/// free space that even a small backup needs
+const LEAST: u64 = 1 << 30;
 
 #[derive(Default)]
 pub struct Backups {
@@ -142,10 +148,15 @@ async fn open(engine: &Engine, folder: &Path, stop: &CancellationToken, quiet: b
     Helper::open(&super::helper::program(&engine.cfg.exe_dir), folder, &key, false, quiet, stop.clone()).await
 }
 
+/// How the refusal begins that the user can answer with `replace` (the settings look for it).
+const ANOTHER_KEY: &str = "this folder's backups have another recovery key";
+
 /// Choose the folder, for the first time or another one. A folder that already
 /// holds backups needs their key. Answers the key when a new one was made.
+/// Another key than the one in use takes its place only with `replace`; the
+/// earlier one stays on this computer, because the earlier backups need it.
 #[nolog]
-pub async fn choose_folder(engine: &Arc<Engine>, folder: &Path, typed: Option<&str>) -> Result<Option<String>> {
+pub async fn choose_folder(engine: &Arc<Engine>, folder: &Path, typed: Option<&str>, replace: bool) -> Result<Option<String>> {
     if !folder.is_absolute() {
         bail!("choose a folder with its full path");
     }
@@ -163,7 +174,14 @@ pub async fn choose_folder(engine: &Arc<Engine>, folder: &Path, typed: Option<&s
     };
     let h = Helper::open(&super::helper::program(&engine.cfg.exe_dir), folder, &use_key, !there, false, engine.shutdown.child_token()).await?;
     drop(h);
+    let before = key::load(&secrets).filter(|k| *k != use_key);
+    if before.is_some() && !replace {
+        bail!("{ANOTHER_KEY}. The backups made until now need the present key, which Orgtree keeps");
+    }
     std::fs::create_dir_all(&secrets)?;
+    if let Some(k) = before {
+        key::keep_earlier(&secrets, &k)?;
+    }
     key::store(&secrets, &use_key)?;
     let mut c = engine.conn().await?;
     engine.settings.merge(&mut c, json!({"backups": {"folder": folder}})).await?;
@@ -199,7 +217,11 @@ async fn keep_result(engine: &Engine, made: Result<Value>, stopped: bool) -> Res
         match made {
             Ok(info) => {
                 tracing::info!(stored = %info["stored"], problems = %info["problem_count"], "backup made");
-                s["last_good"] = json!({"at": info["ended"], "run": info["run"], "stored": info["stored"], "bytes": info["bytes"], "problem_count": info["problem_count"], "by": info["by"]});
+                s["last_good"] = json!({"at": info["ended"], "run": info["run"], "stored": info["stored"], "bytes": info["bytes"], "problem_count": info["problem_count"], "by": info["by"],
+                    "partial": info["partial"], "nothing_deleted": info["nothing_deleted"]});
+                if info["partial"] != true {
+                    s["last_whole"] = info["ended"].clone();
+                }
                 s["failures"] = json!(0);
                 s["error"] = Value::Null;
             }
@@ -230,93 +252,164 @@ async fn one(engine: &Arc<Engine>, folder: &Path, run: &str, by: &str, left_out:
     }
     let Some(db) = engine.backups.cluster.get().cloned() else { bail!("the database is not ready yet") };
     let mut h = open(engine, folder, stop, true).await?;
-    make_room(engine, folder, &mut h, run).await?;
+    clear_test(engine, folder).await;
+    let mine = series(engine).await?;
+    let first = kv(engine, SIZES).await?["orgs"].as_object().into_iter().flatten().filter_map(|(_, v)| v.as_u64()).sum::<u64>() / 2;
+    before(&mut h, &mine, first, &|| Some((free_bytes(folder)?, disks::total(folder)?))).await?;
     let wanted: Vec<String> = left_out.iter().cloned().collect();
     let rows = engine.conn().await?.query("SELECT id, slug FROM ot.orgs WHERE uuid::text = ANY($1)", &[&wanted]).await?;
     let ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
+    let s = settings(engine);
     let plan = Plan {
         data_root: engine.cfg.data_root.clone(),
         cluster_data: engine.cfg.path("pg/cluster/data"),
         db,
         run: run.into(),
-        series: series(engine).await?,
+        series: mine.clone(),
         by: by.into(),
         left_out: rows.iter().map(|r| r.get(1)).collect(),
         left_out_files: super::left_out::files(engine, &ids).await?,
+        partial: left_out.iter().any(|o| !s.left_out.contains(o)),
     };
-    let info = super::make(&plan, &mut h, stop, &mut |v| note(engine, v)).await?;
-    // from here on it is a backup; what follows looks after it
+    let mut info = super::make(&plan, &mut h, stop, &mut |v| note(engine, v)).await?;
+    // it counts as a backup only once all of this went well
     note(engine, &json!({"part": "check"}));
-    let read = h.call(json!({"cmd": "verify-new"}), &mut |_| {}).await?;
-    if read["bad"].as_array().is_some_and(|b| !b.is_empty()) {
-        bail!("the backup disk gave back other data than was written: check the disk");
-    }
-    let sound = h.call(json!({"cmd": "check", "n": Local::now().ordinal() % 30, "of": 30}), &mut |_| {}).await?;
-    if sound["sound"] != true {
-        bail!("stored backups are damaged: {}", sound["errors"][0].as_str().unwrap_or_default());
-    }
-    let s = settings(engine);
-    let kept = keep_each(&h.call(json!({"cmd": "list"}), &mut |_| {}).await?, s.daily, s.weekly);
-    h.call(json!({"cmd": "keep", "runs": kept}), &mut |_| {}).await?;
+    sound(&mut h, Local::now().ordinal() % 30, 30, &mut |_| {}).await?;
     let state = kv(engine, STATE).await?;
-    if time(&state["tested"]["at"]).is_none_or(|t| Utc::now() - t > TEST_EVERY) {
+    if !state["tested"]["error"].is_null() || time(&state["tested"]["at"]).is_none_or(|t| Utc::now() - t > TEST_EVERY) {
         note(engine, &json!({"part": "test"}));
         test(engine, folder, &mut h, &info).await?;
+    }
+    super::finish(&mut h, &info).await?;
+    let list = h.call(json!({"cmd": "list"}), &mut |_| {}).await?;
+    // the backup is made; what goes wrong with old ones is told, and takes nothing from it
+    match h.call(json!({"cmd": "forget", "runs": expired(&list, &mine, &bad(&state), s.daily, s.weekly)}), &mut |_| {}).await {
+        Ok(f) if f["no_lock"] == true => info["nothing_deleted"] = json!("this folder can't be locked, so Orgtree never deletes old backups in it"),
+        Ok(f) if f["damaged"].as_u64().unwrap_or(0) > 0 => bail!("the backup disk gave back other data than was written: check the disk"),
+        Ok(_) => {}
+        Err(e) => {
+            tracing::warn!(error = %format!("{e:#}"), "old backups could not be deleted");
+            info["nothing_deleted"] = json!(format!("{e:#}"));
+        }
     }
     Ok(info)
 }
 
-fn runs(list: &Value) -> Vec<(String, DateTime<Utc>)> {
-    list["backups"].as_array().into_iter().flatten().filter_map(|b| Some((b["run"].as_str()?.to_string(), time(&b["finished"])?))).collect()
-}
-
-/// Each installation's backups on their own: two that share a folder must not
-/// count as one, or the later one's would push out the other's.
+/// Before anything is saved: a folder with damaged pieces gets no new backup, because that one would use them, and
+/// keeps all it has. Then room, by deleting the oldest of this installation's own backups.
+/// `first`: what the first backup takes, about; `space`: free and in all.
 #[logged]
-fn keep_each(list: &Value, daily: usize, weekly: usize) -> BTreeSet<String> {
-    let mut of: std::collections::BTreeMap<String, Vec<Value>> = Default::default();
-    for b in list["backups"].as_array().into_iter().flatten() {
-        of.entry(b["info"]["series"].to_string()).or_default().push(b.clone());
+pub(super) async fn before(h: &mut Helper, mine: &str, first: u64, space: &(dyn Fn() -> Option<(u64, u64)> + Send + Sync)) -> Result<()> {
+    let damaged = h.call(json!({"cmd": "damaged"}), &mut |_| {}).await?["damaged"].as_u64().unwrap_or(0);
+    if damaged > 0 {
+        bail!("{damaged} stored pieces in this backup folder are damaged, so no new backup is made there and nothing is deleted. Check the disk and choose a new folder; what is whole in the old one can still be restored");
     }
-    of.into_values().flat_map(|l| super::keep(&runs(&json!({"backups": l})), daily, weekly)).collect()
-}
-
-/// Below a tenth of the disk free, the oldest backups go, never the last two.
-#[logged]
-async fn make_room(engine: &Engine, folder: &Path, h: &mut Helper, run: &str) -> Result<()> {
-    let low = || matches!((free_bytes(folder), disks::total(folder)), (Some(free), Some(all)) if free < all / 10);
-    let mut have = runs(&h.call(json!({"cmd": "list"}), &mut |_| {}).await?);
-    have.sort_by(|a, b| b.1.cmp(&a.1));
-    while low() && have.len() > 2 {
-        have.pop();
-        let mut keep: Vec<_> = have.iter().map(|r| r.0.clone()).collect();
-        keep.push(run.into());
-        h.call(json!({"cmd": "keep", "runs": keep}), &mut |_| {}).await?;
-    }
-    // the first one holds everything; compressed that takes about half (measured 2026-12-29)
-    if have.is_empty() {
-        let need = kv(engine, SIZES).await?["orgs"].as_object().into_iter().flatten().filter_map(|(_, v)| v.as_u64()).sum::<u64>() / 2;
-        if let Some(free) = free_bytes(folder).filter(|f| *f < need) {
-            bail!("the backup disk is too small: the first backup needs about {} GB and {} GB are free", need >> 30, free >> 30);
+    let low = || space().is_some_and(|(free, all)| free < all / 10);
+    let mut list = h.call(json!({"cmd": "list"}), &mut |_| {}).await?;
+    while low() {
+        let Some(oldest) = own(&list, mine).into_iter().skip(ALWAYS).next_back() else { break };
+        let f = h.call(json!({"cmd": "forget", "runs": [oldest.run]}), &mut |_| {}).await?;
+        if f["removed"].as_u64().unwrap_or(0) == 0 {
+            break;
         }
+        list = h.call(json!({"cmd": "list"}), &mut |_| {}).await?;
+    }
+    let have = own(&list, mine);
+    // the first one holds everything; compressed that takes about half (measured 2026-12-29)
+    let need = match have.len() {
+        0 => first,
+        1 => LEAST,
+        _ => have[0].stored.max(LEAST),
+    };
+    if let Some((free, _)) = space().filter(|(f, _)| *f < need) {
+        let gb = |n: u64| format!("{:.1} GB", n as f64 / 1e9);
+        bail!("the backup disk is full: this backup needs about {}, and {} are free. That is {} too few. The backups that are there are kept", gb(need), gb(free), gb(need - free));
     }
     Ok(())
 }
 
+/// Everything that was written is read back, and `n` of every `of` stored pieces.
+#[logged]
+pub(super) async fn sound(h: &mut Helper, n: u32, of: u32, tell: &mut (dyn FnMut(&Value) + Send)) -> Result<()> {
+    let read = h.call(json!({"cmd": "verify-new"}), tell).await?;
+    if read["bad"].as_array().is_some_and(|b| !b.is_empty()) {
+        bail!("the backup disk gave back other data than was written: check the disk");
+    }
+    let c = h.call(json!({"cmd": "check", "n": n, "of": of}), tell).await?;
+    if c["sound"] != true {
+        bail!("stored backups are damaged: {}", c["errors"][0].as_str().unwrap_or_default());
+    }
+    Ok(())
+}
+
+struct Own {
+    run: String,
+    at: DateTime<Utc>,
+    partial: bool,
+    stored: u64,
+}
+
+/// One installation's backups, newest first. Two may share a folder, and neither decides about the other's.
+fn own(list: &Value, mine: &str) -> Vec<Own> {
+    let mut v: Vec<Own> = list["backups"].as_array().into_iter().flatten().filter(|b| b["info"]["series"] == mine)
+        .filter_map(|b| Some(Own { run: b["run"].as_str()?.into(), at: time(&b["finished"])?, partial: b["info"]["partial"] == true, stored: b["info"]["stored"].as_u64().unwrap_or(0) })).collect();
+    v.sort_by(|a, b| b.at.cmp(&a.at));
+    v
+}
+
+/// The runs a check by hand found bad: they count for nothing, and only the user deletes them.
+fn bad(state: &Value) -> BTreeSet<String> {
+    state["bad"].as_object().into_iter().flatten().map(|(k, _)| k.clone()).collect()
+}
+
+/// Which of this installation's backups have had their time. Those without an organization that the nightly one has
+/// are counted apart: such a one never pushes out a complete one of the same day.
+#[logged]
+fn expired(list: &Value, mine: &str, bad: &BTreeSet<String>, daily: usize, weekly: usize) -> Vec<String> {
+    let have: Vec<Own> = own(list, mine).into_iter().filter(|b| !bad.contains(&b.run)).collect();
+    let of = |partial: bool| have.iter().filter(|b| b.partial == partial).map(|b| (b.run.clone(), b.at)).collect::<Vec<_>>();
+    let mut kept = super::keep(&of(false), daily, weekly);
+    kept.extend(super::keep(&of(true), daily, 0));
+    have.into_iter().map(|b| b.run).filter(|r| !kept.contains(r)).collect()
+}
+
 /// The database of a backup, restored on the backup disk, started and read.
+/// In a folder that this run makes, with a name nobody else has.
 #[logged]
 async fn test(engine: &Engine, folder: &Path, h: &mut Helper, info: &Value) -> Result<()> {
-    let to = folder.with_file_name(format!("{}-test", folder.file_name().unwrap_or_default().to_string_lossy()));
-    let _ = std::fs::remove_dir_all(&to);
+    let name = format!("{TEST_FOLDER}{}", crate::util::random_hex(8));
+    let to = folder.join(&name);
+    // noted first: a crash leaves gigabytes, and only what is noted is ever removed
+    change(engine, |s| s["test_folder"] = json!(name)).await?;
     let tried = async {
+        std::fs::create_dir(&to)?;
         h.call(json!({"cmd": "restore", "parts": snapshots(info), "to": to, "strip": "data", "only": ["data/pg"]}), &mut |_| {}).await?;
         restore::prove(&engine.cfg, &to).await
     }
     .await;
-    let _ = std::fs::remove_dir_all(&to);
+    clear_test(engine, folder).await;
     let tested = json!({"at": crate::util::now_iso(), "run": info["run"], "error": tried.as_ref().err().map(|e| format!("{e:#}"))});
     change(engine, |s| s["tested"] = tested).await?;
-    tried
+    tried.context("a test start of the saved database failed")
+}
+
+/// Removes the test folder this installation made last, when it is still there.
+#[logged]
+async fn clear_test(engine: &Engine, folder: &Path) {
+    let name = kv(engine, STATE).await.ok().and_then(|s| s["test_folder"].as_str().map(str::to_string)).unwrap_or_default();
+    if !name.starts_with(TEST_FOLDER) || name.contains(['/', '\\']) {
+        return;
+    }
+    let gone = match std::fs::remove_dir_all(folder.join(&name)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(error = %e, name, "the folder of a backup test could not be removed");
+            false
+        }
+        _ => folder.is_dir(),
+    };
+    if gone {
+        let _ = change(engine, |s| s["test_folder"] = Value::Null).await;
+    }
 }
 
 /// What agents may know: whether it is set up, what runs, how the last ones went.
@@ -392,7 +485,11 @@ pub async fn list(engine: &Arc<Engine>) -> Result<Value> {
         return Ok(l);
     }
     let Some(folder) = settings(engine).folder else { return Ok(json!({"backups": []})) };
-    let l = open(engine, &folder, &engine.shutdown.child_token(), false).await?.call(json!({"cmd": "list"}), &mut |_| {}).await?;
+    let mut l = open(engine, &folder, &engine.shutdown.child_token(), false).await?.call(json!({"cmd": "list"}), &mut |_| {}).await?;
+    let state = kv(engine, STATE).await?;
+    for b in l["backups"].as_array_mut().into_iter().flatten() {
+        b["bad"] = state["bad"][b["run"].as_str().unwrap_or_default()].clone();
+    }
     *engine.backups.list.lock().unwrap() = Some(l.clone());
     Ok(l)
 }
@@ -466,16 +563,31 @@ async fn perform(engine: &Arc<Engine>, run: &str, what: Act) -> Result<Value> {
     let mut tell = |v: &Value| note(engine, v);
     match what {
         Act::Check => {
-            let c = h.call(json!({"cmd": "check", "n": 0, "of": 0}), &mut tell).await?;
-            if c["sound"] != true {
-                bail!("stored backups are damaged: {}", c["errors"][0].as_str().unwrap_or_default());
+            let good = async {
+                sound(&mut h, 0, 1, &mut tell).await?;
+                test(engine, &folder, &mut h, &info).await
             }
-            test(engine, &folder, &mut h, &info).await?;
-            Ok(json!({"sound": true}))
+            .await;
+            if stop.is_cancelled() {
+                bail!("stopped");
+            }
+            let why = good.as_ref().err().map(|e| format!("{e:#}"));
+            change(engine, |s| match why {
+                Some(w) => s["bad"][run] = json!(w),
+                None => {
+                    if let Some(b) = s["bad"].as_object_mut() {
+                        b.remove(run);
+                    }
+                }
+            })
+            .await?;
+            *engine.backups.list.lock().unwrap() = None;
+            good.map(|()| json!({"sound": true}))
         }
         Act::Delete => {
-            let keep: Vec<String> = runs(&h.call(json!({"cmd": "list"}), &mut tell).await?).into_iter().map(|r| r.0).filter(|r| r != run).collect();
-            h.call(json!({"cmd": "keep", "runs": keep}), &mut tell).await?;
+            if h.call(json!({"cmd": "forget", "runs": [run]}), &mut tell).await?["no_lock"] == true {
+                bail!("this folder can't be locked, and another Orgtree may be saving there now: nothing was deleted");
+            }
             *engine.backups.list.lock().unwrap() = None;
             Ok(json!({"deleted": run}))
         }
@@ -515,6 +627,30 @@ pub(super) fn must_be_empty(to: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Readies the copy from before the last update (`restore::confirm_go_back` then lets it take the database's place).
+#[logged]
+pub async fn go_back(engine: &Arc<Engine>) -> Result<Value> {
+    let (_place, _, _) = take(engine, "go-back", "user").map_err(|j| anyhow!("a {} is running: wait for it or stop it first", j["kind"].as_str().unwrap_or("backup")))?;
+    restore::prepare_to_go_back(&engine.cfg).await
+}
+
+/// Why there is no copy from before the last update, until the user has seen it.
+#[logged]
+pub async fn unseen_copy_failure(engine: &Engine) -> Result<Value> {
+    let v = kv(engine, super::before_update::FAILED_KEY).await?;
+    Ok(if v["seen"] == true { Value::Null } else { v })
+}
+
+#[logged]
+pub async fn copy_failure_seen(engine: &Engine) -> Result<()> {
+    let mut v = kv(engine, super::before_update::FAILED_KEY).await?;
+    if v.is_object() {
+        v["seen"] = json!(true);
+        put(engine, super::before_update::FAILED_KEY, &v).await?;
+    }
+    Ok(())
+}
+
 #[logged]
 pub async fn seen(engine: &Engine) -> Result<()> {
     change(engine, |s| s["last_act"] = Value::Null).await
@@ -537,13 +673,19 @@ fn due(now: DateTime<Local>, at: NaiveTime) -> DateTime<Utc> {
 fn owed(state: &Value, due: DateTime<Utc>, now: DateTime<Utc>) -> bool {
     let tried_since = time(&state["last_try"]).filter(|t| *t >= due);
     let again = |t| state["failures"].as_u64().unwrap_or(0) > 0 && now - t >= TRY_AGAIN;
-    time(&state["last_good"]["at"]).is_none_or(|t| t < due) && tried_since.is_none_or(again)
+    // one by hand without an organization does not stand in for the night's
+    let whole = if state["last_whole"].is_null() && state["last_good"]["partial"] != true { &state["last_good"]["at"] } else { &state["last_whole"] };
+    time(whole).is_none_or(|t| t < due) && tried_since.is_none_or(again)
 }
 
 #[logged]
 pub fn start_schedule(engine: &Arc<Engine>) {
     let engine = engine.clone();
     tokio::spawn(async move {
+        {
+            let cfg = engine.cfg.clone();
+            let _ = tokio::task::spawn_blocking(move || restore::clear_leftovers(&cfg)).await;
+        }
         loop {
             tokio::select! {
                 () = engine.shutdown.cancelled() => return,
@@ -575,12 +717,26 @@ mod tests {
         assert_eq!(["", "scratch/one", "/scratch/one/", "scratch\\one"].map(stored), ["data", "data/scratch/one", "data/scratch/one", "data/scratch/one"]);
     }
 
-    #[test]
-    fn two_installations_in_one_folder_keep_their_own() {
+    fn backups(l: &[(&str, &str, i64, bool)]) -> Value {
         let day = Local.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap().with_timezone(&Utc);
-        let b = |run: &str, series: &str, h: i64| json!({"run": run, "finished": crate::util::iso(day - chrono::Duration::hours(h)), "info": {"series": series}});
-        let l = json!({"backups": [b("a1", "A", 0), b("a2", "A", 1), b("a3", "A", 2), b("b1", "B", 3), b("b2", "B", 4), b("b3", "B", 5)]});
-        assert_eq!(keep_each(&l, 1, 0).into_iter().collect::<Vec<_>>(), ["a1", "a2", "b1", "b2"]);
+        json!({"backups": l.iter().map(|(run, series, h, partial)| json!({"run": run, "finished": crate::util::iso(day - chrono::Duration::hours(*h)), "info": {"series": series, "partial": partial}})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn two_installations_in_one_folder_never_delete_each_others() {
+        let l = backups(&[("a1", "A", 0, false), ("a2", "A", 1, false), ("a3", "A", 2, false), ("b1", "B", 3, false), ("b2", "B", 4, false), ("b3", "B", 5, false)]);
+        assert_eq!(expired(&l, "A", &BTreeSet::new(), 1, 0), ["a3"]);
+        assert_eq!(expired(&l, "B", &BTreeSet::new(), 1, 0), ["b3"]);
+        assert!(expired(&l, "C", &BTreeSet::new(), 0, 0).is_empty());
+    }
+
+    #[test]
+    fn one_by_hand_without_an_organization_replaces_no_whole_one() {
+        let l = backups(&[("p", "A", 0, true), ("w1", "A", 8, false), ("w2", "A", 32, false), ("w3", "A", 56, false)]);
+        assert!(expired(&l, "A", &BTreeSet::new(), 3, 0).is_empty());
+        // one that a check found bad counts for nothing and stays until the user deletes it
+        assert!(expired(&l, "A", &BTreeSet::from(["w1".to_string()]), 1, 0).is_empty());
+        assert_eq!(expired(&l, "A", &BTreeSet::new(), 1, 0), ["w3"]);
     }
 
     #[test]
@@ -598,6 +754,9 @@ mod tests {
         let bad = |t| json!({"last_try": iso(t), "failures": 1});
         assert!(!owed(&bad(now - chrono::Duration::minutes(59)), d, now));
         assert!(owed(&bad(now - chrono::Duration::minutes(60)), d, now));
+        // by hand without an organization: the night's is still owed
+        let whole = d - chrono::Duration::hours(24);
+        assert!(owed(&json!({"last_good": {"at": iso(d + chrono::Duration::hours(1)), "partial": true}, "last_whole": iso(whole), "failures": 0}), d, now));
         // stopped by the user: not again before the next night
         assert!(!owed(&json!({"last_try": iso(now - chrono::Duration::hours(3)), "failures": 0}), d, now));
     }

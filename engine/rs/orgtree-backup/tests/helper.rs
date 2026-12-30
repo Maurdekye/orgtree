@@ -161,11 +161,11 @@ fn one_writes_and_others_may_look() {
     fs::write(d.repo.join("unfinished/x"), "half").unwrap();
     let mut second = Helper::start(&d.repo);
     assert_eq!(second.ok(json!({"cmd": "list"}))["backups"].as_array().unwrap().len(), 1);
-    let no = second.call(json!({"cmd": "keep", "runs": []}));
+    let no = second.call(json!({"cmd": "forget", "runs": []}));
     assert!(no["error"].as_str().unwrap().contains("another Orgtree"), "{no}");
     assert!(d.repo.join("unfinished/x").exists());
     drop(h);
-    second.ok(json!({"cmd": "keep", "runs": ["r1"]}));
+    second.ok(json!({"cmd": "forget", "runs": []}));
     assert!(!d.repo.join("unfinished/x").exists());
 }
 
@@ -289,8 +289,7 @@ fn a_damaged_piece_is_found_and_costs_only_its_own_files() {
     fs::write(d.src.join("a"), noise(1, 3_000_000)).unwrap();
     let mut h = Helper::start(&d.repo);
     let one = h.part("r1", &d.src);
-    let packs = |dir: &Path| -> Vec<PathBuf> { fs::read_dir(dir.join("data")).unwrap().flat_map(|x| fs::read_dir(x.unwrap().path()).unwrap()).map(|e| e.unwrap().path()).collect() };
-    let big = packs(&d.repo).into_iter().max_by_key(|p| fs::metadata(p).unwrap().len()).unwrap();
+    let big = walk_files(&d.repo.join("data")).into_iter().max_by_key(|p| fs::metadata(p).unwrap().len()).unwrap();
     fs::write(d.src.join("b"), noise(2, 3_000_000)).unwrap();
     let two = h.backup("r2", &d.src);
     assert_eq!(h.ok(json!({"cmd": "verify-new"}))["bad"], json!([]));
@@ -302,11 +301,42 @@ fn a_damaged_piece_is_found_and_costs_only_its_own_files() {
     let mut h = Helper::start(&d.repo);
     let c = h.ok(json!({"cmd": "check", "n": 0, "of": 1}));
     assert_eq!(c["sound"], false, "{c}");
+    // remembered: the next night's check reads other pieces
+    assert_eq!(h.ok(json!({"cmd": "damaged"}))["damaged"], 1);
+    assert_eq!(h.ok(json!({"cmd": "damaged"}))["damaged"], 1);
     let r = h.restore(&two, &d.out);
     assert_eq!(r["problems"].as_array().unwrap().len(), 1, "{r}");
     assert_eq!(r["problems"][0]["path"], "data/a");
     assert!(fs::read(d.out.join("b")).unwrap() == noise(2, 3_000_000));
     assert!(one["snapshot"].is_string());
+}
+
+/// A piece the disk spoiled while it was written, by a run that was killed too: the next run saves those files again.
+#[test]
+fn a_new_piece_that_went_bad_is_written_again() {
+    let d = dirs();
+    fs::write(d.src.join("a"), noise(1, 3_000_000)).unwrap();
+    let mut h = Helper::start(&d.repo);
+    h.part("r1", &d.src);
+    drop(h);
+    let big = walk_files(&d.repo.join("data")).into_iter().max_by_key(|p| fs::metadata(p).unwrap().len()).unwrap();
+    let mut bytes = fs::read(&big).unwrap();
+    bytes[1_000_000] ^= 1;
+    fs::write(&big, bytes).unwrap();
+    let mut h = Helper::start(&d.repo);
+    h.part("r2", &d.src);
+    assert_eq!(h.ok(json!({"cmd": "verify-new"}))["bad"].as_array().unwrap().len(), 1);
+    // the file is another one by then, so nothing brings the old piece back
+    fs::write(d.src.join("a"), noise(3, 3_000_000)).unwrap();
+    let p = h.backup("r3", &d.src);
+    assert_eq!(h.ok(json!({"cmd": "verify-new"}))["bad"], json!([]));
+    assert_eq!(h.ok(json!({"cmd": "check", "n": 0, "of": 1}))["sound"], true);
+    h.restore(&p, &d.out);
+    assert!(all_files(&d.out) == all_files(&d.src));
+}
+
+fn walk_files(dir: &Path) -> Vec<PathBuf> {
+    fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).flat_map(|p| if p.is_dir() { walk_files(&p) } else { vec![p] }).collect()
 }
 
 fn walk(dir: &Path) -> u64 {
@@ -325,7 +355,7 @@ fn old_backups_go_and_the_kept_one_is_whole() {
     // sizes only: the lock file cannot be read while the helper runs
     let size = || walk(&d.repo);
     let before = size();
-    h.ok(json!({"cmd": "keep", "runs": ["r2"]}));
+    assert_eq!(h.ok(json!({"cmd": "forget", "runs": ["r1"]}))["damaged"], 0);
     assert!(size() + 30_000_000 < before, "{before} -> {}", size());
     assert_eq!(h.ok(json!({"cmd": "list"}))["backups"].as_array().unwrap().len(), 1);
     assert_eq!(h.ok(json!({"cmd": "check", "n": 0, "of": 1}))["sound"], true);

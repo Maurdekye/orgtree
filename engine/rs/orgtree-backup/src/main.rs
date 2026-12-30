@@ -50,7 +50,9 @@ enum Cmd {
     List,
     /// read `n` of every `of` stored pieces (`of` 0: only the structure)
     Check { n: u32, of: u32 },
-    /// read back what this process wrote
+    /// read the pieces again that a check found damaged
+    Damaged,
+    /// read back what was written since the last time
     VerifyNew,
     /// everything that starts with `only` (all when empty) into `to`, each
     /// name's `strip` prefix removed
@@ -66,8 +68,8 @@ enum Cmd {
     },
     /// what is in a folder of a backup
     Ls { parts: Vec<String>, path: String },
-    /// delete all backups but these runs, and what only they used
-    Keep { runs: Vec<String> },
+    /// delete these runs, and what only they used
+    Forget { runs: Vec<String> },
 }
 
 fn ten_minutes() -> u64 {
@@ -138,14 +140,21 @@ fn run(line: &str, repo: &mut Option<repo::Repo>, watch: &Arc<Watch>) -> Result<
         }
         Cmd::Finish { run, info } => r.finish(&run, &info),
         Cmd::List => r.list(),
-        Cmd::Check { n, of } => r.check(n, of),
-        Cmd::VerifyNew => r.verify_new(watch),
+        Cmd::Check { n, of } => {
+            let _ticks = Ticks::start(watch.clone());
+            r.check(n, of, watch)
+        }
+        Cmd::Damaged => r.damaged(watch),
+        Cmd::VerifyNew => {
+            let _ticks = Ticks::start(watch.clone());
+            r.verify_new(watch)
+        }
         Cmd::Restore { parts, to, strip, only, exclude } => {
             let _ticks = Ticks::start(watch.clone());
             back::restore(r, &parts, &back::Wanted { to, strip, only, exclude }, watch)
         }
         Cmd::Ls { parts, path } => back::ls(r, &parts, &path),
-        Cmd::Keep { runs } => r.keep(&runs),
+        Cmd::Forget { runs } => r.forget(&runs, watch),
     }
 }
 

@@ -522,7 +522,8 @@ fn quiet_body(path: &str, headers: &axum::http::HeaderMap) -> bool {
         || path == "/api/remote-access" || path.starts_with("/api/remote-access/")
         // Mail hub invite codes and access tokens: typed, or a whole invite file as one string, in a request; shown once
         // in an answer, also inside a setup or QR address.
-        || ["/api/net/hub-redeem", "/api/net/hub-token", "/api/net/probe", "/api/desktop/hub/invites", "/api/desktop/hub/tokens", "/api/desktop/phone"]
+        // The backups' recovery key: typed in a request, shown in an answer.
+        || ["/api/net/hub-redeem", "/api/net/hub-token", "/api/net/probe", "/api/desktop/hub/invites", "/api/desktop/hub/tokens", "/api/desktop/phone", "/api/desktop/backups"]
             .iter().any(|p| path.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
         || path.strip_prefix("/api/orgs/").and_then(|p| p.split_once('/'))
             .map(|(_, rest)| rest == "net/accept-invite" || rest.starts_with("net/accept-invite/")).unwrap_or(false)
@@ -1044,6 +1045,19 @@ mod reply_selection_wire_tests {
         let headers=axum::http::HeaderMap::new();
         for path in ["/api/orgs/demo/reply-source","/api/orgs/demo/reply-source/unknown"] { assert!(quiet_body(path,&headers)); }
         assert!(!quiet_body("/api/orgs/demo/reply-source-extra",&headers));
+    }
+}
+
+#[cfg(test)]
+mod backup_wire_tests {
+    use super::*;
+    #[test]
+    fn the_recovery_key_never_reaches_the_log() {
+        let headers = axum::http::HeaderMap::new();
+        for path in ["/api/desktop/backups", "/api/desktop/backups/place", "/api/desktop/backups/key", "/api/desktop/backups/unknown-child"] {
+            assert!(quiet_body(path, &headers), "{path}");
+        }
+        assert!(!quiet_body("/api/desktop/backups-extra", &headers));
     }
 }
 

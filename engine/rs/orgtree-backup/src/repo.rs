@@ -9,17 +9,18 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use rustic_core::repofile::SnapshotFile;
 use rustic_core::{
-    BackupOptions, CheckOptions, ConfigOptions, Credentials, FileType, IndexedFullStatus, IndexedIdsStatus, KeyOptions, OpenStatus, ParentOptions,
-    PruneOptions, ReadBackend, ReadSubsetOption, Repository, RepositoryBackends, RepositoryOptions, RusticError, SnapshotGroupCriterion, SnapshotOptions,
+    BackupOptions, CheckOptions, ConfigOptions, Credentials, FileType, Id, IndexedFullStatus, IndexedIdsStatus, KeyOptions, OpenStatus, ParentOptions,
+    PruneOptions, ReadBackend, RepairIndexOptions, Repository, RepositoryBackends, RepositoryOptions, RusticError, SnapshotGroupCriterion, SnapshotOptions, WriteBackend,
 };
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
 
 use crate::source::{Source, Watch, What};
 use crate::store::Store;
 
 /// the label of the snapshot that makes a run a backup
 const WHOLE: &str = "orgtree-backup";
+/// how long a run that did not finish helps the next one
+const UNFINISHED_DAYS: i64 = 7;
 
 pub fn lib(e: Box<RusticError>) -> anyhow::Error {
     let said = e.display_log();
@@ -31,6 +32,8 @@ pub struct Repo {
     ids: Option<Repository<IndexedIdsStatus>>,
     store: Arc<Store>,
     lock: Option<std::fs::File>,
+    /// false once writing began in a folder that cannot lock
+    locked: bool,
     pub made: bool,
 }
 
@@ -51,12 +54,13 @@ impl Repo {
         } else {
             bail!("there are no backups in {}", dir.display());
         };
-        Ok(Self { base, ids: None, store, lock: None, made: !there })
+        Ok(Self { base, ids: None, store, lock: None, locked: false, made: !there })
     }
 
     fn write_here(&mut self) -> Result<()> {
         if self.lock.is_none() {
-            self.lock = Some(self.store.lock()?);
+            let (f, locked) = self.store.lock()?;
+            (self.lock, self.locked) = (Some(f), locked);
         }
         Ok(())
     }
@@ -154,48 +158,116 @@ impl Repo {
         Ok(json!({ "backups": rows }))
     }
 
-    pub fn check(&self, n: u32, of: u32) -> Result<Value> {
-        let opts = CheckOptions::default().read_data(of > 0).read_data_subset(ReadSubsetOption::IdSubSet((n, of.max(1))));
-        let found = self.base.check(opts).map_err(lib)?;
-        let errors: Vec<String> = found.0.iter().filter(|(l, _)| format!("{l:?}") == "Error").map(|(_, e)| e.to_string()).collect();
+    /// The structure of every backup, and the contents of `n` of every `of` pieces (`of` 0: none).
+    /// Damage that is found is remembered: tomorrow's check reads other pieces.
+    pub fn check(&mut self, n: u32, of: u32, watch: &Watch) -> Result<Value> {
+        let found = self.base.check(CheckOptions::default()).map_err(lib)?;
+        let mut errors: Vec<String> = found.0.iter().filter(|(l, _)| format!("{l:?}") == "Error").map(|(_, e)| e.to_string()).collect();
+        if of > 0 {
+            let mine: Vec<Id> = self.store.list(FileType::Pack).map_err(lib)?.into_iter()
+                .filter(|id| u32::from_str_radix(&id.to_hex()[..8], 16).unwrap_or(0) % of == n % of).collect();
+            errors.extend(self.read(&mine, watch)?.iter().map(|id| format!("the piece {} is damaged", &*id.to_hex())));
+        }
         Ok(json!({"sound": errors.is_empty(), "errors": errors.iter().take(20).collect::<Vec<_>>(), "error_count": errors.len()}))
     }
 
-    /// Every stored piece's name is the hash of its contents.
-    pub fn verify_new(&self, watch: &Watch) -> Result<Value> {
-        let written = std::mem::take(&mut *self.store.notes.written.lock().unwrap());
-        let (mut bytes, mut bad) = (0u64, vec![]);
-        for id in &written {
+    /// Reads these packs; the ones that are not what they were, which are remembered.
+    fn read(&self, ids: &[Id], watch: &Watch) -> Result<Vec<Id>> {
+        watch.files.store(0, Relaxed);
+        watch.bytes.store(0, Relaxed);
+        let mut bad = vec![];
+        for id in ids {
             if watch.cancelled() {
                 bail!("stopped");
             }
             let start = Instant::now();
-            match self.store.read_full(FileType::Pack, id) {
-                Ok(b) => {
-                    bytes += b.len() as u64;
-                    if hex::encode(Sha256::digest(&b)) != id.to_hex().as_str() {
-                        bad.push(id.to_hex().to_string());
-                    }
+            match self.store.whole(id) {
+                Some(n) => {
+                    watch.bytes.fetch_add(n, Relaxed);
                 }
-                Err(_) => bad.push(id.to_hex().to_string()),
+                None => bad.push(*id),
             }
+            watch.files.fetch_add(1, Relaxed);
             crate::quiet::breathe(start.elapsed());
         }
-        Ok(json!({"pieces": written.len(), "bytes": bytes, "bad": bad}))
+        if !bad.is_empty() {
+            let mut all = self.store.damaged();
+            all.extend(bad.iter().filter(|id| !self.store.unproven().contains(id)).copied());
+            all.sort();
+            all.dedup();
+            self.store.set_damaged(&all).context("could not write to the backup folder")?;
+        }
+        Ok(bad)
     }
 
-    pub fn keep(&mut self, runs: &[String]) -> Result<Value> {
+    /// Are the pieces that were damaged still so? One whose file is gone or whole again is forgotten.
+    pub fn damaged(&mut self, watch: &Watch) -> Result<Value> {
+        let known = self.store.damaged();
+        if known.is_empty() {
+            return Ok(json!({"damaged": 0}));
+        }
+        let there = self.store.list(FileType::Pack).map_err(lib)?;
+        let known: Vec<Id> = known.into_iter().filter(|id| there.contains(id)).collect();
+        self.store.set_damaged(&[]).context("could not write to the backup folder")?;
+        Ok(json!({"damaged": self.read(&known, watch)?.len()}))
+    }
+
+    /// Reads back everything written since the last time, also by runs that were killed. No finished backup uses
+    /// these pieces yet, so the bad ones are taken away: the next run then reads those files again.
+    pub fn verify_new(&mut self, watch: &Watch) -> Result<Value> {
         self.write_here()?;
         self.ids = None;
+        let there = self.store.list(FileType::Pack).map_err(lib)?;
+        let new: Vec<Id> = self.store.unproven().into_iter().filter(|id| there.contains(id)).collect();
+        let bad = self.read(&new, watch)?;
+        if !bad.is_empty() && self.locked {
+            for id in &bad {
+                self.store.remove(FileType::Pack, id, false).map_err(lib)?;
+            }
+            self.base.repair_index(&RepairIndexOptions::default(), false).map_err(lib)?;
+            // tries that never became a backup may name them, and every later check would find that
+            let all = self.base.get_all_snapshots().map_err(lib)?;
+            let whole: Vec<&str> = all.iter().filter(|s| s.label == WHOLE).flat_map(|s| s.tags.iter().map(String::as_str)).collect();
+            let tries: Vec<_> = all.iter().filter(|s| !s.tags.iter().any(|t| whole.contains(&t.as_str()))).map(|s| s.id).collect();
+            self.base.delete_snapshots(&tries).map_err(lib)?;
+            self.ids = None;
+        }
+        if bad.is_empty() || self.locked {
+            self.store.proven(&self.store.unproven()).context("could not write to the backup folder")?;
+        }
+        Ok(json!({"pieces": new.len(), "bytes": watch.bytes.load(Relaxed), "bad": bad.iter().map(|id| id.to_hex().to_string()).collect::<Vec<_>>()}))
+    }
+
+    /// Deletes these backups, tries older than a week that never became one, and what only they used. Nothing in a
+    /// folder that cannot be locked: another Orgtree may be saving something that needs those pieces.
+    pub fn forget(&mut self, runs: &[String], watch: &Watch) -> Result<Value> {
+        self.write_here()?;
+        if !self.locked {
+            return Ok(json!({"removed": 0, "no_lock": true}));
+        }
+        self.ids = None;
         let all = self.base.get_all_snapshots().map_err(lib)?;
-        let gone: Vec<_> = all.iter().filter(|s| !runs.iter().any(|r| s.tags.contains(r))).map(|s| s.id).collect();
+        let whole: Vec<&str> = all.iter().filter(|s| s.label == WHOLE).flat_map(|s| s.tags.iter().map(String::as_str)).collect();
+        let old = jiff_now() - UNFINISHED_DAYS * 86400;
+        let gone: Vec<_> = all.iter()
+            .filter(|s| runs.iter().any(|r| s.tags.contains(r)) || (s.time.timestamp().as_second() < old && !s.tags.iter().any(|t| whole.contains(&t.as_str()))))
+            .map(|s| s.id).collect();
         if !gone.is_empty() {
             self.base.delete_snapshots(&gone).map_err(lib)?;
         }
+        let before = self.store.unproven();
         // one process writes to the repository, so nothing has to wait for another
         let opts = PruneOptions::default().instant_delete(true);
         let plan = self.base.prune_plan(&opts).map_err(lib)?;
         self.base.prune(&opts, plan).map_err(lib)?;
-        Ok(json!({"removed": gone.len()}))
+        // what it packed anew belongs to finished backups: read back at once, and never taken away
+        let there = self.store.list(FileType::Pack).map_err(lib)?;
+        let new: Vec<Id> = self.store.unproven().into_iter().filter(|id| !before.contains(id) && there.contains(id)).collect();
+        self.store.proven(&new).context("could not write to the backup folder")?;
+        Ok(json!({"removed": gone.len(), "damaged": self.read(&new, watch)?.len()}))
     }
+}
+
+fn jiff_now() -> i64 {
+    rustic_core::jiff::Timestamp::now().as_second()
 }

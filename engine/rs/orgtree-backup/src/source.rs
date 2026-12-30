@@ -289,8 +289,11 @@ impl Walk {
                 self.guard = Some((beside("-wal"), h.clone()));
                 Some(Some(h))
             }
-            // read as an ordinary file then; SQLite repairs most such copies
-            Err(_) => Some(None),
+            // read as an ordinary file then; SQLite repairs most such copies, not all
+            Err(e) => {
+                self.watch.problem(name, format!("a program was writing to this database, and it could not be held still ({e}): the copy may be incomplete"));
+                Some(None)
+            }
         }
     }
 }

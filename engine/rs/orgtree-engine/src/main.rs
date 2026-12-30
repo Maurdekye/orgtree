@@ -255,7 +255,7 @@ async fn run_with_cluster(
         let (mut client, conn) = cluster.connect_config(pg::ENGINE_DB).connect(NoTls).await?;
         let task = tokio::spawn(conn);
         migrate::run(&mut client, progress).await?;
-        backup::before_update::note_version(cluster).await?;
+        backup::before_update::note_version(&cfg, cluster).await?;
         drop(client);
         task.abort();
     }

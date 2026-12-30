@@ -1,5 +1,5 @@
 //! The folder a backup is written to. Around rustic's own access to it:
-//! notes which packs a run wrote, so they can be read back, and keeps the last
+//! notes in the folder which packs were written, so they can be read back, and keeps the last
 //! packs in memory, so a restore reads each one once and not piece by piece.
 //! And it writes each file under another name first: rustic writes in place, so
 //! an abrupt end left half a file under a finished one's name.
@@ -12,10 +12,10 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use rustic_core::{BytesList, ErrorKind, FileType, Id, ReadBackend, RusticError, RusticResult, WriteBackend};
+use sha2::{Digest, Sha256};
 
 #[derive(Debug, Default)]
 pub struct Notes {
-    pub written: Mutex<Vec<Id>>,
     kept: Mutex<VecDeque<(Id, Bytes)>>,
 }
 
@@ -31,6 +31,10 @@ const KEEP: usize = 12;
 /// in the repository's folder; restic does not look at it
 const UNFINISHED: &str = "unfinished";
 const LOCK: &str = "orgtree.lock";
+/// packs that were written and not read back yet, one name per line: also those of a run that was killed
+const UNPROVEN: &str = "orgtree-unproven.txt";
+/// packs known to be damaged, one name per line
+const DAMAGED: &str = "orgtree-damaged.txt";
 
 impl Store {
     pub fn new(dir: &Path) -> RusticResult<Self> {
@@ -40,18 +44,64 @@ impl Store {
 
 impl Store {
     /// The right to write here, for as long as the file is open. Reading needs
-    /// none: the list can be opened while a backup runs.
-    pub fn lock(&self) -> anyhow::Result<File> {
+    /// none: the list can be opened while a backup runs. False: this folder
+    /// cannot lock, so another Orgtree may be writing too.
+    pub fn lock(&self) -> anyhow::Result<(File, bool)> {
         let f = File::options().create(true).truncate(false).write(true).open(self.dir.join(LOCK))?;
         match f.try_lock() {
             Ok(()) => {}
             Err(fs::TryLockError::WouldBlock) => anyhow::bail!("another Orgtree is using this backup folder"),
             // some network folders cannot lock
-            Err(fs::TryLockError::Error(_)) => {}
+            Err(fs::TryLockError::Error(_)) => return Ok((f, false)),
         }
         // what a killed run left
         let _ = fs::remove_dir_all(self.dir.join(UNFINISHED));
-        Ok(f)
+        Ok((f, true))
+    }
+
+    fn noted(&self, file: &str) -> Vec<Id> {
+        let mut ids: Vec<Id> = fs::read_to_string(self.dir.join(file)).unwrap_or_default().lines().filter_map(|l| l.trim().parse().ok()).collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    }
+
+    /// Written since the last time everything written was read back.
+    pub fn unproven(&self) -> Vec<Id> {
+        self.noted(UNPROVEN)
+    }
+
+    /// `proven` were read back whole.
+    pub fn proven(&self, proven: &[Id]) -> std::io::Result<()> {
+        let left: Vec<Id> = self.unproven().into_iter().filter(|id| !proven.contains(id)).collect();
+        self.note(UNPROVEN, &left)
+    }
+
+    pub fn damaged(&self) -> Vec<Id> {
+        self.noted(DAMAGED)
+    }
+
+    pub fn set_damaged(&self, ids: &[Id]) -> std::io::Result<()> {
+        self.note(DAMAGED, ids)
+    }
+
+    fn note(&self, file: &str, ids: &[Id]) -> std::io::Result<()> {
+        let to = self.dir.join(file);
+        if ids.is_empty() {
+            return match fs::remove_file(to) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            };
+        }
+        let tmp = self.dir.join(format!("{file}.{}", std::process::id()));
+        fs::write(&tmp, ids.iter().map(|id| format!("{}\n", &*id.to_hex())).collect::<String>())?;
+        fs::rename(tmp, to)
+    }
+
+    /// Is a pack's name the hash of what it holds? Its size in bytes, None when it is not.
+    pub fn whole(&self, id: &Id) -> Option<u64> {
+        let b = self.inner.read_full(FileType::Pack, id).ok()?;
+        (hex::encode(Sha256::digest(&b)) == id.to_hex().as_str()).then_some(b.len() as u64)
     }
 
     fn place(&self, tpe: FileType, id: &Id) -> PathBuf {
@@ -66,7 +116,8 @@ impl Store {
     fn write(&self, tpe: FileType, id: &Id, content: &BytesList) -> std::io::Result<()> {
         let (to, unfinished) = (self.place(tpe, id), self.dir.join(UNFINISHED));
         fs::create_dir_all(&unfinished)?;
-        let from = unfinished.join(format!("{}-{}", tpe.dirname(), &*id.to_hex()));
+        // with this process in the name: where nothing can be locked, another one may write the same piece
+        let from = unfinished.join(format!("{}-{}-{}", std::process::id(), tpe.dirname(), &*id.to_hex()));
         let mut f = File::create(&from)?;
         for b in content.slice() {
             f.write_all(b)?;
@@ -137,13 +188,15 @@ impl WriteBackend for Store {
         self.inner.create()
     }
     fn write_bytes(&self, tpe: FileType, id: &Id, _cacheable: bool, content: BytesList) -> RusticResult<()> {
+        // before the piece itself: one that is not noted would never be read back after a kill
+        if tpe == FileType::Pack {
+            let noted = File::options().create(true).append(true).open(self.dir.join(UNPROVEN)).and_then(|mut f| f.write_all(format!("{}\n", &*id.to_hex()).as_bytes()));
+            noted.map_err(|e| RusticError::with_source(ErrorKind::InputOutput, "could not write to the backup folder", e))?;
+        }
         self.write(tpe, id, &content).map_err(|e| {
             let full = e.kind() == std::io::ErrorKind::StorageFull;
             RusticError::with_source(ErrorKind::InputOutput, if full { "the backup disk is full" } else { "could not write to the backup folder" }, e)
         })?;
-        if tpe == FileType::Pack {
-            self.notes.written.lock().unwrap().push(*id);
-        }
         Ok(())
     }
     fn remove(&self, tpe: FileType, id: &Id, cacheable: bool) -> RusticResult<()> {
