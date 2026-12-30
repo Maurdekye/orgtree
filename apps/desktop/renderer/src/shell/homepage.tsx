@@ -36,7 +36,16 @@ export interface HomepageViewProps {
   onboarding?: ReactNode
 }
 
+/** The page, and beside it the window of an opened invite file: outside both faces of the page, so that a file opened
+ *  during the first setup shows at once, and stays while connecting ends that setup. */
 export function HomepageView(props: HomepageViewProps) {
+  return <>
+    <HomepagePage {...props} />
+    <InviteFileDialogHost defaultOrg={null} />
+  </>
+}
+
+function HomepagePage(props: HomepageViewProps) {
   const { orgs, freshness, ageMs, error, isOpenElsewhere,
     onOpenOrg, onCreateOrg, onDelete, onboarding } = props
   const [filter, setFilter] = useState('')
@@ -67,7 +76,6 @@ export function HomepageView(props: HomepageViewProps) {
         )}
         <PhoneCard org={null} where="home" />
         <PhonePanelHost defaultOrg={null} />
-        <InviteFileDialogHost defaultOrg={null} />
         {note && <div className="dim org-freshness" role="status">{note}</div>}
         <nav className="shell-homepage-list" aria-label="organizations">
           <OrgRows orgs={shown} slug={null} onPick={onOpenOrg} onDelete={onDelete}
