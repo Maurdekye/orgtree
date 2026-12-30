@@ -319,6 +319,9 @@ export interface DesktopBridge {
   // Domain transport stays relative HTTP/WebSocket; no arbitrary path IPC.
   showMainWindow(): Promise<void>
   quit(): Promise<void>
+  /** Quits, and then the database from before the last update takes its place (the engine readied it). Declined, the
+   *  quit leaves everything as it was. `version`: which one the user goes back to. */
+  goBackAndQuit?(version: string | null): Promise<void>
   minimizeWindow(): Promise<void>
   toggleMaximizeWindow(): Promise<void>
   closeWindow(): Promise<void>

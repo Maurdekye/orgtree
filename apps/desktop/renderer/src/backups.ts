@@ -82,8 +82,6 @@ export const actOnBackup = (run: string, act:
 export const forgetLastAct = (): Promise<BackupStatus> => send('DELETE', '/last')
 /** Readies going back and changes nothing yet. `hub_off`: why the mail hub on this computer will not start in that version. */
 export const goBack = (): Promise<{ version: string | null; at: string; hub_off?: string | null }> => send('POST', '/go-back', {}, 0)
-/** The database from before the update takes its place when Orgtree ends. */
-export const confirmGoBack = (): Promise<unknown> => send('POST', '/go-back', { confirm: true })
 export type CopyFailure = { at: string; for: string; why: string }
 export const getCopyFailure = (): Promise<{ copy_failed: CopyFailure | null }> => req(AT + '?copy_failed=true')
 export const copyFailureSeen = (): Promise<unknown> => send('PUT', '', { copy_failure_seen: true })

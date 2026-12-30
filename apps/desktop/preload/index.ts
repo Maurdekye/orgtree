@@ -79,6 +79,7 @@ if (process.isMainFrame && expectedOrigin && location.origin === expectedOrigin 
     setFrameTheme: theme => ipcRenderer.invoke('desktop:set-frame-theme', theme),
     showMainWindow: () => ipcRenderer.invoke('desktop:show'),
     quit: () => ipcRenderer.invoke('desktop:quit'),
+    goBackAndQuit: version => ipcRenderer.invoke('desktop:go-back-and-quit', version),
     minimizeWindow: () => ipcRenderer.invoke('desktop:window-minimize'),
     toggleMaximizeWindow: () => ipcRenderer.invoke('desktop:window-toggle-maximize'),
     closeWindow: () => ipcRenderer.invoke('desktop:window-close'),

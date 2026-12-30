@@ -11,7 +11,7 @@ import { ProviderDialog } from './providerdialog'
 import { formatDataBytes } from './desktopsettings'
 import { desktop } from '../desktop'
 import { initiatingDocument, popoutNameForDocument } from '../windowlife'
-import { actOnBackup, browseBackup, confirmGoBack, forgetLastAct, getBackups, getRecoveryKey, goBack, listBackups, putBackupPlace, putBackups, startBackup, stopBackup,
+import { actOnBackup, browseBackup, forgetLastAct, getBackups, getRecoveryKey, goBack, listBackups, putBackupPlace, putBackups, startBackup, stopBackup,
   type Backup, type BackupEntry, type BackupJob, type BackupStatus } from '../backups'
 import type { ToastFn } from '../types'
 
@@ -346,7 +346,7 @@ export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boo
         onChange={(copy_before_update) => { void save({ copy_before_update }) }} field="backup-before-update"
         hint="So that you can return to the version before. The first start after such an update takes a little longer. The last two copies are kept in the data folder." />
       {status.copy_failed && <SetBlock><p className="ask-warn">There is no copy from before the update to {status.copy_failed.for}: {status.copy_failed.why}.</p></SetBlock>}
-      {copy && desktop() && <SetRow label="The version before the update" hint={`${copy.version ? `Orgtree ${copy.version} · ` : ''}the database from ${when(copy.at)} · ${formatDataBytes(copy.bytes)}`}>
+      {copy && desktop()?.goBackAndQuit && <SetRow label="The version before the update" hint={`${copy.version ? `Orgtree ${copy.version} · ` : ''}the database from ${when(copy.at)} · ${formatDataBytes(copy.bytes)}`}>
         <button type="button" disabled={busy || running} onClick={() => { void doing(async () => { setOpen({ kind: 'go-back', hubOff: (await goBack()).hub_off ?? null }) }) }}>{busy ? 'Preparing…' : 'Go back…'}</button>
       </SetRow>}
     </SetGroup>
@@ -386,7 +386,7 @@ export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boo
         <p>What happened since the update is missing then. All organizations start stopped. The database that is in use now is kept beside it for 30 days.</p>
         {open.hubOff && <p className="ask-warn" role="alert">The mail hub on this computer stays off in that version: {open.hubOff}. Otherwise, apps connected to it could lose newer messages.
           Its mail is safe, and the hub starts again by itself when you install a newer version of Orgtree.</p>}</>}
-      onConfirm={() => { void doing(async () => { await confirmGoBack(); await desktop()?.quit() }) }} />}
+      onConfirm={() => { void doing(async () => { await desktop()?.goBackAndQuit?.(copy.version) }) }} />}
   </>
 }
 

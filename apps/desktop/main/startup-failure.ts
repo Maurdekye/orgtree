@@ -33,7 +33,7 @@ export async function recordStartupFailure(root: string, message: string, now: (
 export function copyBeforeUpdate(root: string, running: string): { version: string; at: string } | null {
   try {
     const top = path.join(root, 'pg', 'before-update')
-    const newest = fs.readdirSync(top).filter(name => fs.existsSync(path.join(top, name, 'copy.json'))).sort().at(-1)
+    const newest = fs.readdirSync(top).filter(name => fs.existsSync(path.join(top, name, 'copy.json')) && fs.existsSync(path.join(top, name, 'pg', 'cluster', 'data', 'PG_VERSION'))).sort().at(-1)
     if (!newest) return null
     const copy = JSON.parse(fs.readFileSync(path.join(top, newest, 'copy.json'), 'utf8')) as { version?: unknown; at?: unknown; for?: unknown }
     return copy.for === running && typeof copy.version === 'string' && /^[\w.-]+$/.test(copy.version) && typeof copy.at === 'string'

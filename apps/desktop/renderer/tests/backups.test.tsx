@@ -37,7 +37,7 @@ async function tab(t: TestContext, now: { status: BackupStatus }, answer: (call:
     pickFolder: async () => { calls.push({ what: 'pick' }); return 'E:\\Back' },
     prepareRestoreFolder: async (picked: string) => { calls.push({ what: `prepare ${picked}` }); return { ok: true, folder: picked } },
     moveDataLocation: async (body: unknown) => { calls.push({ what: 'move', body }); return { ok: true } },
-    quit: async () => { calls.push({ what: 'quit' }) },
+    goBackAndQuit: async (version: string | null) => { calls.push({ what: 'quit', body: version }) },
   }
   const view = await mountView(<BackupsSettings toast={() => {}} active />, (el) => el)
   t.after(async () => { await view.unmount(); globals.fetch = saved.fetch; host.orgtreeDesktop = saved.bridge })
@@ -153,7 +153,7 @@ test('going back names the version, then quits', async (t) => {
   assert.ok(v.doc.querySelector('a[href$="/releases/tag/v4.19.0"]'))
   assert.doesNotMatch(v.text(), /mail hub on this computer/)
   await v.click(/^Go back and quit/)
-  assert.deepEqual(v.calls.filter((c) => /go-back|quit/.test(c.what)).map((c) => [c.what, c.body]), [['POST /go-back', {}], ['POST /go-back', { confirm: true }], ['quit', undefined]])
+  assert.deepEqual(v.calls.filter((c) => /go-back|quit/.test(c.what)).map((c) => [c.what, c.body]), [['POST /go-back', {}], ['quit', '4.19.0']])
 })
 
 test('that the mail hub will be off is read before the yes, and a no changes nothing', async (t) => {

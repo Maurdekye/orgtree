@@ -69,6 +69,7 @@ import { STALL_LOG, StallLog, shouldRecordRendererLoaf } from './stall-log'
 import { StallTracer, TRACE_DIR, processTrace } from './stall-trace'
 import { startShaderWarmup } from './shader-warmup-window'
 import { followSoftwareDrawing } from './software-drawing'
+import { GoBack, goBackCommand } from './go-back'
 import { copyBeforeUpdate, recordStartupFailure, reportStartupFailure } from './startup-failure'
 import { GpuSampler, IpcTracker, LazyStackWorker, MainLagProbe, MainStackStore, PingWatchdog, stallSwitches, stallWatchEnabled, trackIpc, withStackPolicy } from './stall-probe'
 import type { IpcLike } from './stall-probe'
@@ -320,6 +321,8 @@ else {
    *  and every deadline, for both routes alike. macOS's own app-menu Quit is Electron's `quit` role, which is
    *  app.quit() too. Never give either route a shutdown of its own. */
   const quitOrgtree = () => app.quit()
+  /** asked for with a quit, and forgotten when that quit does not happen (go-back.ts) */
+  const goBack = new GoBack()
   let trayMenu: rawMenu | undefined
   // set when start-up failed (main/startup-failure.ts): the tray says so and can show the error again
   let startupFailure: string | undefined
@@ -339,9 +342,7 @@ The database from before the last update is still there (${new Date(copy.at).toL
     const binary = engineRestartOptions?.binary
     if (!binary) return
     // --prepare changes nothing in use: what it answers belongs into the question
-    const run = (args: string[]) => new Promise<{ failed: string | null; told: string }>(resolve => execFile(binary, ['backup', 'go-back', ...args],
-      { windowsHide: true, timeout: 600000, env: { ...process.env, ORGTREE_DATA: root } },
-      (error, out, said) => resolve({ failed: error ? String(said).trim() || error.message : null, told: String(out) })))
+    const run = (args: string[]) => goBackCommand(execFile, binary, root, args)
     const refused = (detail: string) => dialog.showMessageBox({ type: 'error', message: 'The database was not changed.', detail })
     const ready = await run(['--prepare'])
     if (ready.failed) { await refused(ready.failed); return }
@@ -2340,10 +2341,10 @@ The mail hub on this computer stays off in that version: ${hubOff}. Otherwise, a
       quitPrompting = true
       void confirmDiscardBeforeQuit().then(proceed => {
         quitPrompting = false
-        if (!proceed) return
+        if (!proceed) { goBack.forget(); return }
         quitConfirmed = true
         app.quit()
-      }).catch(() => { quitPrompting = false })
+      }).catch(() => { quitPrompting = false; goBack.forget() })
       return
     }
     // Establish the durable no-recovery barrier before any teardown. If it
@@ -2354,7 +2355,7 @@ The mail hub on this computer stays off in that version: ${hubOff}. Otherwise, a
       void coreLifecycle.cancelRecovery().then(() => {
         coreQuitPrepared = true; quitPrompting = false; app.quit()
       }).catch(async () => {
-        engine.allowLaunches(); quitPrompting = false
+        engine.allowLaunches(); quitPrompting = false; goBack.forget()
         await dialog.showMessageBox({type: 'error', message: 'Orgtree could not safely cancel recovery before quitting.',
           detail: 'No shutdown was started. Try Quit Orgtree again.'})
       })
@@ -2395,6 +2396,15 @@ The mail hub on this computer stays off in that version: ${hubOff}. Otherwise, a
     void bounded(saveWindowLayout(), UPDATE_LAYOUT_MS)
       .then(() => bounded(engine.stopForQuit(QUIT_STOP_BUDGET_MS), QUIT_ENGINE_TOTAL_MS))
       .finally(() => loginsStopped)
+      .finally(() => goBack.finish({
+        swap: async () => {
+          const { binary, dataRoot } = engineRestartOptions ?? {}
+          return binary && dataRoot ? (await goBackCommand(execFile, binary, dataRoot, ['--ready'])).failed : 'the engine program was not found'
+        },
+        say: (version, why) => dialog.showMessageBox({ type: 'error', message: 'Orgtree did not go back. The database was not changed.',
+          detail: `${why}\n\nDon't install ${version ? `Orgtree ${version}` : 'the version before'} now: it can't use this database. Open Orgtree again and try Go back once more.` }),
+        wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
+      }))
       .finally(() => { quitComplete = true; tray?.destroy(); app.quit() })
   })
   app.whenReady().then(async () => {
@@ -2612,6 +2622,7 @@ The mail hub on this computer stays off in that version: ${hubOff}. Otherwise, a
     handleApp('desktop:set-frame-theme', value => artifactThemes.set(value))
     handle('desktop:show', caller => revealWindow(caller))
     handleApp('desktop:quit', () => { quitOrgtree() })
+    handleApp('desktop:go-back-and-quit', version => { goBack.ask(version); quitOrgtree() })
     handleApp('desktop:harnesses', () => harnessCache.fresh())
     handleOwner('desktop:notify', value => {
       if (!Notification.isSupported()) return false

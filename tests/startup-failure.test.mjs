@@ -77,13 +77,18 @@ test('a new version that does not start can go back only to the copy made for it
   const { copyBeforeUpdate } = await load()
   const root = path.join(temp, 'updated')
   assert.equal(copyBeforeUpdate(root, '4.20.0'), null)
-  const copy = (name, info) => {
+  const copy = (name, info, whole = true) => {
     fs.mkdirSync(path.join(root, 'pg', 'before-update', name), { recursive: true })
     if (info) fs.writeFileSync(path.join(root, 'pg', 'before-update', name, 'copy.json'), JSON.stringify(info))
+    if (whole) {
+      fs.mkdirSync(path.join(root, 'pg', 'before-update', name, 'pg', 'cluster', 'data'), { recursive: true })
+      fs.writeFileSync(path.join(root, 'pg', 'before-update', name, 'pg', 'cluster', 'data', 'PG_VERSION'), '18')
+    }
   }
   copy('20261201-000000-4.18.0', { version: '4.18.0', at: 'a', for: '4.19.0' })
   copy('20261229-000000-4.19.0', { version: '4.19.0', at: 'b', for: '4.20.0' })
   copy('20261230-000000-4.20.0.partial')
+  copy('20261230-000001-4.19.0', { version: '4.19.0', at: 'c', for: '4.20.0' }, false)   // its database was put in place already
   assert.deepEqual(copyBeforeUpdate(root, '4.20.0'), { version: '4.19.0', at: 'b' })
   assert.equal(copyBeforeUpdate(root, '4.21.0'), null, 'a later version that failed for another reason has no copy of its own')
 })
