@@ -221,6 +221,10 @@ export function useVisitedTabs<T extends string>(first: T):
  *  surface (a desk banner, a popout) without importing the settings panel.
  *  App.tsx opens the panel; the panel switches to the section. */
 export const OPEN_APP_SETTINGS_EVENT = 'orgtree:open-app-settings'
+/** The sections something outside the settings links to; any other name opens the panel at its first one. */
+const ASKED_TABS = ['runtime', 'display', 'harnesses', 'backups'] as const
+export type AskedTab = typeof ASKED_TABS[number]
+export const askedTab = (tab: string | undefined): AskedTab | undefined => tab === 'general' ? 'display' : ASKED_TABS.find(t => t === tab)
 export function openAppSettings(tab: string, focus?: string): void {
   window.dispatchEvent(new window.CustomEvent(OPEN_APP_SETTINGS_EVENT,
     { detail: { tab, focus } }))

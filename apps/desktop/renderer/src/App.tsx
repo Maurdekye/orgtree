@@ -193,9 +193,10 @@ import { mailRefTarget, refToken, resolveRef, useRefRoutes } from './canvas/refl
 import { useLinkedReference } from './canvas/openreference'
 import type { TypedRef } from './canvas/workrefs'
 import {
-  OPEN_APP_SETTINGS_EVENT, SetBlock, SetGroup, SetRow, SettingsTabPanel,
+  OPEN_APP_SETTINGS_EVENT, askedTab, SetBlock, SetGroup, SetRow, SettingsTabPanel,
   SettingsTabs, SetToggle, useSettingsAsk, useSettingsTarget, useVisitedTabs,
   openSettingsAt,
+  type AskedTab,
 } from './canvas/settingskit'
 import type { SettingsTab, SettingsTarget } from './canvas/settingskit'
 import { SettingsSearch, settingsSearchEscape } from './canvas/settingssearch'
@@ -621,16 +622,14 @@ export default function App() {
   // the section a banner asked Application settings to open at (the queued-
   // for-a-turn-slot banner points at Runtime); the panel follows later asks
   // itself while it is open
-  const [appSettingsTab, setAppSettingsTab] = useState<'runtime' | 'display' | 'harnesses' | undefined>(undefined)
+  const [appSettingsTab, setAppSettingsTab] = useState<AskedTab | undefined>(undefined)
   // …and the row it asked for (the turn-slot banner's "Open settings" names
   // `max_concurrent_turns`): the panel lands on it, `seq` making each ask new
   const [appSettingsTarget, setAppSettingsTarget] = useState<SettingsTarget | null>(null)
   useEffect(() => {
     const open = (e: Event) => {
       const detail = (e as CustomEvent<{ tab?: string; focus?: string }>).detail
-      const tab = detail?.tab
-      const to = tab === 'general' || tab === 'display' ? 'display'
-        : tab === 'runtime' ? 'runtime' : tab === 'harnesses' ? 'harnesses' : undefined
+      const to = askedTab(detail?.tab)
       setAppSettingsTab(to)
       if (to && detail?.focus) setAppSettingsTarget((t) => ({ tab: to, field: detail.focus!, seq: (t?.seq ?? 0) + 1 }))
       // opens it, or raises it where it is pinned (behind another window) or

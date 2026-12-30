@@ -6,6 +6,7 @@ import test from 'node:test'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { BackupsSettings, jobWords, whole } from '../src/canvas/backups'
+import { askedTab } from '../src/canvas/settingskit'
 import { CopyFailureNotice } from '../src/copyfailurenotice'
 import type { Backup, BackupJob, BackupStatus } from '../src/backups'
 
@@ -184,6 +185,8 @@ test('a missing copy is told once, with the way to the Backups tab', async (t) =
   assert.match(view.el.textContent ?? '', /4\.21\.0.*8\.0 GB too few.*backup now/)
   await inAct(async () => { [...view.el.querySelectorAll('button')].find((b) => b.textContent === 'Open Backups')!.click(); await flush(10) })
   assert.deepEqual(asked, [{ tab: 'backups', focus: undefined }])
+  // the window that opens the panel takes only the names it knows: this one opened the first tab instead
+  assert.deepEqual(['backups', 'general', 'runtime', 'nothing', undefined].map(askedTab), ['backups', 'display', 'runtime', undefined, undefined])
   assert.equal(view.el.textContent, '')
   assert.ok(sent.some((x) => x.startsWith('PUT')))
 })
