@@ -223,9 +223,10 @@ export default async function (rig) {
       proof.file('desktop-other.json', { value: o, session: other.session, errors: quiet(other) })
       proof.check('the window of the computer that opens the files ran to its end, without an error', other.ok === true && quiet(other).length === 0, other.ok ? quiet(other).slice(0, 5) : { error: other.error })
       proof.check('the file says what it gives before anything is connected, then connects', /Org access/i.test(o.org?.badge ?? '') && /Far Lab/.test(o.org?.text ?? '') && /The lab we talked about/.test(o.org?.text ?? '') && /Far Lab/.test(String(o.connected)), { org: o.org, connected: o.connected })
-      proof.check('the list shows both kinds of access by badge', (o.badges ?? []).some(t => /PC-HOST.*Org access/i.test(t)) && (o.badges ?? []).some(t => /Build server.*Full access/i.test(t)), o.badges)
+      proof.check('the list shows both kinds of access by badge', (o.badges ?? []).some(t => /PC-HOST.*Org access/i.test(t)) && (o.badges ?? []).some(t => /Build server.*Full access/i.test(t))
+        && o.widths?.length === 2 && o.widths.every(w => w > 0 && w < 160), { badges: o.badges, widths: o.widths })
       proof.check('the second file upgrades that connection', /Full access/i.test(o.full?.badge ?? '') && (o.after ?? []).some(t => /PC-HOST.*Full access/i.test(t)) && o.after.length === 2, { full: o.full, after: o.after })
-      const hosting = await runDesktop({ run: rig.run, dir: rig.dir, url: far.url, token: far.token, org: 'far-lab' }, script, { org: 'far-lab', preset: '1100x800', timeout: 420000, out: shots, args: { part: 'host', version } })
+      const hosting = await runDesktop({ run: rig.run, dir: rig.dir, url: far.url, token: far.token, org: 'far-lab' }, script, { org: 'far-lab', preset: '1100x800', timeout: 420000, out: shots, args: { part: 'host', version, org: 'far-lab' } })
       const h = hosting.value ?? {}
       proof.file('desktop-host.json', { value: h, session: hosting.session, errors: quiet(hosting) })
       proof.check('the owner\'s window ran to its end, without an error', hosting.ok === true && quiet(hosting).length === 0, hosting.ok ? quiet(hosting).slice(0, 5) : { error: hosting.error })
