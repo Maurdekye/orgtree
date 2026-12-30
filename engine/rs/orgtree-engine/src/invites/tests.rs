@@ -53,7 +53,7 @@ fn an_invite_works_once_and_says_why_it_does_not_any_more() {
     assert_eq!(again.get(&first.id).unwrap().standing(now), "used");
     assert_eq!(again.take(&third.id, &code3, PC, now).unwrap().unwrap().id, third.id);
     // a closed one is forgotten after 30 days
-    again.make(Access::Full, vec![], None, day, now + Duration::days(40)).unwrap();
+    again.make(Access::Full, vec![], vec![], None, day, now + Duration::days(40)).unwrap();
     assert!(again.get(&first.id).is_none());
 }
 
@@ -62,20 +62,20 @@ fn invites_are_limited_lose_what_is_not_shared_and_a_broken_file_is_moved_aside(
     let root = Root::new();
     let register = Register::open(&root.0);
     let (now, one, two) = (Utc::now(), org(), org());
-    let (both, _) = register.make(Access::Org, vec![one.clone(), two.clone()], None, Duration::hours(1), now).unwrap();
-    let (single, _) = register.make(Access::Org, vec![one.clone()], None, Duration::hours(1), now).unwrap();
-    let (full, _) = register.make(Access::Full, vec![], None, Duration::hours(1), now).unwrap();
+    let (both, _) = register.make(Access::Org, vec![one.clone(), two.clone()], vec![], None, Duration::hours(1), now).unwrap();
+    let (single, _) = register.make(Access::Org, vec![one.clone()], vec![], None, Duration::hours(1), now).unwrap();
+    let (full, _) = register.make(Access::Full, vec![], vec![], None, Duration::hours(1), now).unwrap();
     register.unshare(&[one], now).unwrap();
     assert_eq!(register.get(&both.id).unwrap().orgs, [two]);
     assert_eq!(register.get(&single.id).unwrap().standing(now), "revoked");
     assert_eq!(register.get(&full.id).unwrap().standing(now), "open");
     for _ in 2..super::MAX_OPEN {
-        register.make(Access::Full, vec![], None, Duration::hours(1), now).unwrap();
+        register.make(Access::Full, vec![], vec![], None, Duration::hours(1), now).unwrap();
     }
-    assert_eq!(register.make(Access::Full, vec![], None, Duration::hours(1), now).unwrap_err().detail, text::TOO_MANY);
+    assert_eq!(register.make(Access::Full, vec![], vec![], None, Duration::hours(1), now).unwrap_err().detail, text::TOO_MANY);
     std::fs::write(root.0.join(FILE), b"{ broken").unwrap();
     let after = Register::open(&root.0);
-    assert!(after.get(&full.id).is_none() && after.make(Access::Full, vec![], None, Duration::hours(1), now).is_ok());
+    assert!(after.get(&full.id).is_none() && after.make(Access::Full, vec![], vec![], None, Duration::hours(1), now).is_ok());
 }
 
 /// A file as an engine writes it.

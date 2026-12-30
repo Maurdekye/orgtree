@@ -317,6 +317,7 @@ test('a key for a script: named, made after what it needs is on, shown once', as
   const dialog = () => doc.querySelector('[role="group"][aria-label="Key for a script"]') as HTMLElement
   assert.match(dialog().textContent!, /can do what you can here/)
   assert.match(dialog().textContent!, /turns on This computer only and Let computers with full access in/)
+  assert.deepEqual([...dialog().querySelectorAll('b')].map((b) => b.textContent), ['This computer only', 'Let computers with full access in'], 'names of settings stand out')
   assert.doesNotMatch(dialog().textContent!, /will also listen on/)
   assert.ok(button('Create key').disabled, 'not without a name and a yes')
   const name = dialog().querySelector('input[aria-label="Name"]') as HTMLInputElement

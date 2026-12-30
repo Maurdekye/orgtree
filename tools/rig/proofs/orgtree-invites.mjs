@@ -36,7 +36,7 @@ const ME = 'PC-SAM'
 const MODEL = 'fake-model:latest'
 const HOLD = 'hold the line'
 const SCENARIO = { agents: {}, default: { turns: [{ match: [HOLD], steps: [{ sleep_ms: 180000 }, { text: 'Held.' }] }, { name: 'default', steps: [{ text: 'OK.' }] }] } }
-const CODE = /[0-9A-HJKMNP-TV-Z]{26}/
+const CODE = /oti1_[0-9A-HJKMNP-TV-Z]{26}/
 
 export function setup() { process.env.COMPUTERNAME = ME; return { fixture: 'basic' } }
 
@@ -93,7 +93,7 @@ export default async function (rig) {
     proof.check('accepted: connected, with org access and that organization only', added.status === 200 && added.json?.happened === 'added' && first?.access === 'org' && JSON.stringify(slugs(first)) === '["far-lab"]',
       { ...short(added), happened: added.json?.happened, access: first?.access, orgs: slugs(first) })
     const spent = await far.door(port, 'POST', '/api/orgtree-invite/redeem', { body: { id: made.invite.id, code: codes[0], name: 'Orgtree desktop (PC-THIRD)' } })
-    proof.check('a second computer gets nothing with it', spent.status === 403 && !spent.text.includes('"token"'), short(spent))
+    proof.check('a second computer gets nothing with it', spent.status === 403 && spent.json?.code === 'invite_used', short(spent))
     const settings = await near('GET', '/api/app-settings/runtime', { remote: id })
     const change = await near('POST', '/api/defaults', { remote: id, body: { default_effort: 'high' } })
     proof.check('org access changes no app setting there', change.status === 403, { read: settings.status, change: short(change) })
@@ -117,10 +117,6 @@ export default async function (rig) {
       { ...short(raised), happened: raised.json?.happened, access: (await viewOf(id))?.access, orgs: slugs(await viewOf(id)) })
     const effort = await near('POST', '/api/defaults', { remote: id, body: { default_effort: 'high' } })
     proof.check('its app settings can be changed from here', effort.status === 200, short(effort))
-    const never = [await near('GET', '/api/remote-access', { remote: id }), await near('POST', '/api/remote-access/keys', { remote: id, body: { name: 'mine' } }),
-      await near('POST', '/api/remote-access/invites', { remote: id, body: { access: 'full', addresses: [door] } })]
-    const direct = await far.door(port, 'POST', '/api/remote-access/keys', { body: { name: 'x' } })
-    proof.check('and never who may come in: no list, no key, no invite', never.every(r => r.status >= 400 || !r.text.includes(HOST)) && direct.status === 403, { through: never.map(short), direct: short(direct) })
 
     // ------------------------------------------------------------ 3. a script's key
     llm = await startFakeLlm({ log: path.join(proof.dir, 'fakellm.jsonl'), models: [{ name: MODEL, context: 131072, running: 65536 }], rules: [] })
@@ -135,6 +131,12 @@ export default async function (rig) {
     await new Promise(r => setTimeout(r, 6000))
     proof.check('one agent at once: one turn runs, two wait', running().length === 1, running())
     const key = (await far.api('POST', '/api/remote-access/keys', { name: 'Night shift' }))
+    const withKey = (method, route, body) => far.door(port, method, route, { token: key.key, body })
+    const app = await withKey('GET', '/api/app-settings/runtime')
+    const never = [await withKey('GET', '/api/remote-access'), await withKey('POST', '/api/remote-access/keys', { name: 'mine' }),
+      await withKey('POST', '/api/remote-access/invites', { access: 'full', addresses: [door] }), await withKey('PUT', '/api/remote-access/full', { on: false })]
+    proof.check('full access reads the app settings, and never who may come in: no list, no key, no invite, no switch', app.status === 200 && never.every(r => r.status === 403 && r.json?.code === 'E17'),
+      { app: app.status, never: never.map(short) })
     const guide = fs.readFileSync(path.join(REPO, 'docs', 'collaborating.md'), 'utf8').replace(/\r\n/g, '\n')
     // the guide's own commands, with this run's folder, port and server id in place of the reader's
     const home = path.join(rig.dir, 'script-home')
@@ -221,9 +223,10 @@ export default async function (rig) {
       proof.file('desktop-other.json', { value: o, session: other.session, errors: quiet(other) })
       proof.check('the window of the computer that opens the files ran to its end, without an error', other.ok === true && quiet(other).length === 0, other.ok ? quiet(other).slice(0, 5) : { error: other.error })
       proof.check('the file says what it gives before anything is connected, then connects', /Org access/i.test(o.org?.badge ?? '') && /Far Lab/.test(o.org?.text ?? '') && /The lab we talked about/.test(o.org?.text ?? '') && /Far Lab/.test(String(o.connected)), { org: o.org, connected: o.connected })
-      proof.check('the list shows both kinds of access by badge', (o.badges ?? []).some(t => /PC-HOST.*Org access/i.test(t)) && (o.badges ?? []).some(t => /Build server.*Full access/i.test(t)), o.badges)
+      proof.check('the list shows both kinds of access by badge', (o.badges ?? []).some(t => /PC-HOST.*Org access/i.test(t)) && (o.badges ?? []).some(t => /Build server.*Full access/i.test(t))
+        && o.widths?.length === 2 && o.widths.every(w => w > 0 && w < 160), { badges: o.badges, widths: o.widths })
       proof.check('the second file upgrades that connection', /Full access/i.test(o.full?.badge ?? '') && (o.after ?? []).some(t => /PC-HOST.*Full access/i.test(t)) && o.after.length === 2, { full: o.full, after: o.after })
-      const hosting = await runDesktop({ run: rig.run, dir: rig.dir, url: far.url, token: far.token, org: 'far-lab' }, script, { org: 'far-lab', preset: '1100x800', timeout: 420000, out: shots, args: { part: 'host', version } })
+      const hosting = await runDesktop({ run: rig.run, dir: rig.dir, url: far.url, token: far.token, org: 'far-lab' }, script, { org: 'far-lab', preset: '1100x800', timeout: 420000, out: shots, args: { part: 'host', version, org: 'far-lab' } })
       const h = hosting.value ?? {}
       proof.file('desktop-host.json', { value: h, session: hosting.session, errors: quiet(hosting) })
       proof.check('the owner\'s window ran to its end, without an error', hosting.ok === true && quiet(hosting).length === 0, hosting.ok ? quiet(hosting).slice(0, 5) : { error: hosting.error })

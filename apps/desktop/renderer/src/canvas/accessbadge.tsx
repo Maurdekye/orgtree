@@ -10,7 +10,8 @@ const WHAT: Record<Access, string> = {
 }
 
 export function AccessBadge({ access, title }: { access: Access; title?: string }) {
-  return <span className={`badge access-badge ${access}`} title={title ?? WHAT[access]}>
+  // (`org` alone is the class of a row in the list of organizations)
+  return <span className={`badge access-badge access-${access}`} title={title ?? WHAT[access]}>
     {access === 'full' ? <FullAccessIcon fontSize="inherit" /> : <OrgAccessIcon fontSize="inherit" />}{ACCESS_WORD[access]}
   </span>
 }

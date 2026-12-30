@@ -80,6 +80,7 @@ test('the badge says the kind in words and with a mark of its own', async (t) =>
   t.after(() => v.unmount())
   const [org, full] = [...v.el.querySelectorAll('.access-badge')]
   assert.deepEqual([org!.textContent, full!.textContent], ['Org access', 'Full access'])
+  assert.ok(!org!.classList.contains('org'), 'that class is a row of the list of organizations: the badge would fill the row and push the name out')
   assert.notEqual(org!.querySelector('path')!.getAttribute('d'), full!.querySelector('path')!.getAttribute('d'))
 })
 

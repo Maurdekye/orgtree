@@ -113,7 +113,7 @@ module.exports = async (page, { args }) => {
     await sleep(800)
     const open = async () => {
       await page.click('.org-remote-add')
-      await page.waitFor('input[type="file"][aria-label="Invite file"]')
+      await page.waitFor('.remote-invite button')
     }
     R.first = await attempt('the dialog', async () => { await open(); return said('.remote-invite button') })
     await shot('01-add-a-remote-engine')
@@ -132,6 +132,7 @@ module.exports = async (page, { args }) => {
     await gone('the dialog to close', '.orgtree-invite').catch(() => {})
     await sleep(1200)
     R.badges = await said('.org-remote-head')
+    R.widths = await page.eval(() => [...document.querySelectorAll('.org-remote-head .access-badge')].map(e => Math.round(e.getBoundingClientRect().width)))
     await shot('04-the-list-with-both-badges')
     R.full = await attempt('the full invite', async () => {
       await open()
@@ -168,6 +169,8 @@ module.exports = async (page, { args }) => {
   })
   await shot('07-app-settings-full-access')
   R.key = await attempt('the key dialog', async () => {
+    await page.eval(s => { [...document.querySelectorAll(`${s} button`)].find(b => /^Create key for a script/.test(b.textContent || ''))?.scrollIntoView({ block: 'center' }); return true }, pageOf)
+    await sleep(300)
     await page.click(button(pageOf, 'Create key for a script...'))
     await page.waitFor('.script-key', { timeout: 10000 })
     return text('.script-key')
@@ -204,7 +207,7 @@ module.exports = async (page, { args }) => {
   })
   await shot('09-create-invite-file')
   R.makeFull = await attempt('full access', async () => {
-    await page.click({ selector: '.access-choice label', text: 'Full access' })
+    await page.click('.access-choice label:nth-child(2) input')
     await page.waitFor('.access-sure')
     return { text: await text('.orgtree-invite'), waits: await page.eval(() => document.querySelector('.orgtree-invite button.primary')?.disabled === true) }
   })
