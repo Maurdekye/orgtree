@@ -185,12 +185,12 @@ async fn fill(c: &Client) -> (i64, i64) {
     (a, b)
 }
 
-/// Every foreign key that points at apps, panels or file grants, by name and definition.
+/// Every foreign key that points at apps, panels or file grants, by owning table, name and definition.
 #[nolog]
-async fn keys(c: &Client) -> Vec<(String, String)> {
-    c.query("SELECT conname::text, pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'f'
+async fn keys(c: &Client) -> Vec<(String, String, String)> {
+    c.query("SELECT conrelid::regclass::text, conname::text, pg_get_constraintdef(oid) FROM pg_constraint WHERE contype = 'f'
               AND confrelid IN ('ot.custom_apps'::regclass, 'ot.custom_panels'::regclass, 'ot.custom_app_file_grants'::regclass)
-              ORDER BY 1", &[]).await.unwrap().iter().map(|r| (r.get(0), r.get(1))).collect()
+              ORDER BY 1, 2", &[]).await.unwrap().iter().map(|r| (r.get(0), r.get(1), r.get(2))).collect()
 }
 
 #[tokio::test]
@@ -245,8 +245,11 @@ async fn staged_pre_0075_apps_and_panels_get_slugs_on_upgrade() {
     assert_eq!(dog(&c, "dog-gone").await, ("app0000000dead".into(), Some("panel000000dead".into())), "a removed source stays");
     assert_eq!(dog(&c, "dog-file").await.0, "app00000000a001", "only app listeners name apps");
     assert_eq!(dog(&c, "dog-other").await.0, "caption-board", "each org's own");
-    // the keys are back exactly as they were, and still cascade
-    assert_eq!(keys(&c).await, before, "every foreign key restored as it was");
+    // every pre-0075 foreign key is still present on the same table with the exact same name and definition
+    // (later migrations such as 0087_app_site_secrets and 0102_app_retained add new tables with their own keys)
+    let after = keys(&c).await;
+    let missing: Vec<_> = before.iter().filter(|k| !after.contains(k)).collect();
+    assert!(missing.is_empty(), "pre-0075 foreign key(s) missing or changed after upgrade: {missing:?}; after={after:?}");
     // references resolve by slug or old id, in their own org only
     assert_eq!(app_ref(&c, a, "app00000000a001").await.as_deref(), Some("caption-board"));
     assert_eq!(app_ref(&c, a, "caption-board").await.as_deref(), Some("caption-board"));
