@@ -61,6 +61,7 @@ async function setup(t: TestContext, org: string | null = null) {
     })) }
     else if (path === '/api/openrouter') body = ORDOC
     else if (path === '/api/openrouter/models') body = { query: '', offset: 0, limit: 8, total: 0, items: [] }
+    else if (path === '/api/desktop/backups') body = { orgs: [], left_out: [], last_choice: [], copies_before_update: [], at: '04:00', keep_daily: 7, keep_weekly: 4 }
     else if (path.endsWith('/identity')) body = { auth: 'authenticated' }
     return new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
   }) as typeof fetch
@@ -109,7 +110,7 @@ test('§1 no footer close button renders under ANY App settings tab', async (t) 
   // the latter absorbing the standalone window the removed sidebar opened;
   // Developer (the engine debug view) followed on 2026-09-26, and Harnesses
   // (the supported-harness list) on 2026-10-13, and Keyboard shortcuts on
-  // 2026-10-14, and Streaming on 2026-11-04. Remote access shows only on a
+  // 2026-10-14, Streaming on 2026-11-04 and Backups on 2026-12-29. Remote access shows only on a
   // computer that can share, which this fixture is not.
   assert.equal(tabs.length, 11, 'every App settings tab renders')
   for (const tab of tabs) {
