@@ -7,7 +7,7 @@
 // computer can share: an organization of its own, on a desktop's own engine.
 // An organization that is itself on a remote engine has no block (no chains),
 // and neither has a standalone engine's page (it has client tokens for this).
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
 import { SetBlock, SetGroup, SetRow, SetToggle } from './settingskit'
 import { ConfirmModal } from './modals'
 import { ProviderDialog } from './providerdialog'
@@ -85,6 +85,9 @@ function ChangeAccessDialog({ computer, overview, close, done }: { computer: Com
 
 const KEY_WARNING = 'Whoever has this key can do what you can here: open every organization, change the app settings and use the provider sign-ins. Agents that may run commands can read it from a file, too. It can\'t make other keys, invite anyone or change remote access.'
 
+/** Names of settings in a sentence, in bold: "turns on This computer only" can't be read otherwise. */
+const settingNames = (names: string[]) => names.map((name, i) => <Fragment key={name}>{i > 0 && ' and '}<b>{name}</b></Fragment>)
+
 /** A full-access key for a script on this computer: shown once, valid until it is revoked in the list. Making one lets
  *  this computer listen on itself, and lets full access in, when they are off. */
 function ScriptKeyDialog({ overview, toast, close }: { overview: RemoteAccessView; toast: ToastFn; close: () => void }) {
@@ -134,8 +137,8 @@ function ScriptKeyDialog({ overview, toast, close }: { overview: RemoteAccessVie
           <input type="text" aria-label="Name" placeholder="Night shift" maxLength={100} value={name} disabled={busy} onChange={(e) => setName(e.target.value)} />
         </SetRow>
         <FullAccessWarning text={KEY_WARNING} />
-        {(!listen.local || !overview.full?.on) && <SetBlock><p className="dim">This also turns on {[...(listen.local ? [] : ['This computer only']), ...(overview.full?.on ? [] : ['Let computers with full access in'])].join(' and ')}.</p></SetBlock>}
-        {wider && <SetBlock><p className="dim">This computer will also listen on {[...(listen.tailscale ? ['Tailscale'] : []), ...(listen.lan ? ['this private network'] : [])].join(' and ')}, as chosen under Where it listens. If only scripts on this computer need it, turn on This computer only there and switch the others off first.</p></SetBlock>}
+        {(!listen.local || !overview.full?.on) && <SetBlock><p className="dim">This also turns on {settingNames([...(listen.local ? [] : ['This computer only']), ...(overview.full?.on ? [] : ['Let computers with full access in'])])}.</p></SetBlock>}
+        {wider && <SetBlock><p className="dim">This computer will also listen on {settingNames([...(listen.tailscale ? ['Tailscale'] : []), ...(listen.lan ? ['This private network'] : [])])}, as chosen under <b>Where it listens</b>. If only scripts on this computer need it, turn on <b>This computer only</b> there and switch the others off first.</p></SetBlock>}
         <SetBlock><label className="access-sure"><input type="checkbox" checked={sure} disabled={busy} onChange={(e) => setSure(e.target.checked)} /> I keep this key as safe as a password</label></SetBlock>
       </>}
       {error && <p className="ask-warn" role="alert">{error}</p>}
