@@ -5,16 +5,18 @@
 import { flush, inAct, mountView } from './harness'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { useState } from 'react'
 import { fileUrl } from '../src/api'
 import { AccessBadge } from '../src/canvas/accessbadge'
 import { SentFileCard } from '../src/canvas/filecard'
-import { InviteFileDialogHost, requestOfFile } from '../src/canvas/invitefiledialog'
+import { InviteFileDialogHost, openInviteFileDialog, requestOfFile } from '../src/canvas/invitefiledialog'
 import { inviteStatus } from '../src/canvas/orgtreeinvitecard'
 import { CreateInviteDialog, OpenInvites } from '../src/canvas/orgtreeinvitemake'
 import { doneSentence, givesSentence, isOrgtreeInviteName, type InviteLook, type OpenInvite } from '../src/orgtreeinvites'
 import type { DoorView, RemoteAccessView, SharedOrgView } from '../src/remoteaccess'
 import { accessOf } from '../src/remotes'
 import { askForSettings, settingsAsked } from '../src/remotehere'
+import { HomepageView } from '../src/shell/homepage'
 
 const CODE = 'oti1_0123456789ABCDEFGHJKMNPQRS'
 const FILE = JSON.stringify({ format: 'orgtree-invite', code: CODE })
@@ -60,6 +62,23 @@ async function card(t: TestContext, s: ReturnType<typeof served>, name = 'pc1.or
   await inAct(() => flush(8))
   return v.el
 }
+
+test('a file opened during the first setup shows its window at once, and keeps it when the setup goes away', async (t) => {
+  const s = served(t, look())
+  const props = { orgs: [], freshness: 'current' as const, ageMs: 0, error: null, onOpenOrg: () => {}, onCreateOrg: () => {}, onDelete: () => {} }
+  let done = () => {}
+  const Home = () => { const [setup, setSetup] = useState(true); done = () => setSetup(false); return <HomepageView {...props} onboarding={setup ? <p>Welcome to Orgtree</p> : null} /> }
+  const v = await mountView(<Home />, (el) => el)
+  t.after(() => v.unmount())
+  assert.match(v.el.textContent!, /Welcome to Orgtree/)
+  await inAct(async () => { openInviteFileDialog({ fileName: 'pc1.org-invite', content: FILE }); await flush(8) })
+  assert.match(dialog()?.textContent ?? 'no window', /Connect to PC1/)
+  await inAct(async () => { done(); await flush(8) })
+  assert.doesNotMatch(v.el.textContent!, /Welcome to Orgtree/)
+  assert.match(dialog()?.textContent ?? 'no window', /Connect to PC1/, 'the same window is still there')
+  assert.equal(document.body.querySelectorAll('[role="dialog"]').length, 1)
+  assert.deepEqual(s.whats().filter((w) => /invite/.test(w)), ['POST /api/remotes/invite/look'], 'it was read once, and nothing was connected')
+})
 
 test('the words of the two kinds, and which files are these', () => {
   for (const name of ['a.org-invite', 'A.ORGTREE-INVITE ', 'x.orgtree-invite']) assert.ok(isOrgtreeInviteName(name), name)
