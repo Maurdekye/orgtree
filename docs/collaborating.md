@@ -272,6 +272,7 @@ On Windows, save only the key in `.orgtree-key` in your user folder, and this as
 
 ```powershell
 param([int]$Agents)
+$ErrorActionPreference = 'Stop'   # so the task shows a failure
 $key = (Get-Content "$HOME\.orgtree-key" -Raw).Trim()
 Invoke-RestMethod -Method Patch -Uri 'http://127.0.0.1:7431/api/langservers/ollama' `
   -Headers @{ Authorization = "Bearer $key" } -ContentType 'application/json' `
