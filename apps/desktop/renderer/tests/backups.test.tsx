@@ -127,6 +127,20 @@ test('restore everything: the folder is checked first, then asked, then sent', a
   assert.deepEqual(v.sent('POST /list/r2')[0]!.body, { do: 'restore', to: 'E:\\Back' })
 })
 
+test('a refusal is not hidden behind the dialog it answers', async (t) => {
+  const v = await tab(t, { status: status() }, (c) => c.what === 'POST /run' ? new Response(JSON.stringify({ detail: 'the place is not there' }), { status: 400 }) : undefined)
+  ;(window as unknown as { orgtreeDesktop: Record<string, unknown> }).orgtreeDesktop.prepareRestoreFolder = async () => ({ ok: false, error: 'This folder is not empty.' })
+  await v.click(/^Open the backup/)
+  await v.click(/^Restore everything/)
+  assert.match(v.text(), /This folder is not empty\./)
+  assert.equal(v.doc.querySelector('[role="dialog"]'), null)
+  await v.click(/^Back up now…/)
+  assert.ok(v.doc.querySelector('[role="dialog"]'))
+  await v.click(/^Back up now$/)
+  assert.match(v.text(), /the place is not there/)
+  assert.equal(v.doc.querySelector('[role="dialog"]'), null)
+})
+
 test('a finished restore waits for the user, and the switch copies nothing', async (t) => {
   const v = await tab(t, { status: status({ last_act: { do: 'restore', run: 'r2', at: '', to: 'E:\\Back', result: { files: 3, problems: [{ path: 'data/a', why: 'damaged' }] } } }) })
   assert.match(v.text(), /still uses the data it had/)

@@ -243,7 +243,8 @@ export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boo
   const doing = async (what: () => Promise<void>) => {
     if (busy) return
     setBusy(true); setError('')
-    try { await what() } catch (e) { if (alive.current) setError(message(e)) } finally { if (alive.current) setBusy(false) }
+    // the reason stands in the tab, where an open dialog would hide it
+    try { await what() } catch (e) { if (alive.current) { setError(message(e)); setOpen(null) } } finally { if (alive.current) setBusy(false) }
   }
   const save = (patch: Parameters<typeof putBackups>[0]) => doing(async () => { setStatus(await putBackups(patch)) })
   const use = async (folder: string, key?: string, replace?: boolean) => {
