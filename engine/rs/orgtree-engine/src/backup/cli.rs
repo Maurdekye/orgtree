@@ -282,7 +282,8 @@ fn size(v: &Value) -> String {
 /// one line that is written over
 fn told(v: &Value) {
     if let Some(p) = v["part"].as_str().or(v["now"].as_str()) {
-        eprint!("\r{:<78}", format!("{} · {} files · {}", p.chars().take(40).collect::<String>(), v["files"].as_u64().unwrap_or(0), size(&v["bytes"])));
+        let much = v["files"].as_u64().filter(|n| *n > 0).map(|n| format!(" · {n} files · {}", size(&v["bytes"]))).unwrap_or_default();
+        eprint!("\r{:<78}", format!("{}{much}", p.chars().take(40).collect::<String>()));
     }
 }
 

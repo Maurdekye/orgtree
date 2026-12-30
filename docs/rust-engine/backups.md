@@ -114,3 +114,5 @@ A backup with a migration or hub schema this version does not know is refused, w
 - `cargo test -p orgtree-backup`: the real program, no database needed.
 - `cluster_tests.rs` (ignored by default): a cluster saved during constant writes, restored and checked. Needs
   `ORGTREE_P03_PG_BIN` and `ORGTREE_BACKUP_HELPER`.
+- `node tools/rig/backup-restore.mjs`: the commands on a synthetic data root, with a restore that is killed halfway
+  and started again. `ORGTREE_RESTIC` adds restic's own check. [verified: 15 of 15, 2026-12-30]
