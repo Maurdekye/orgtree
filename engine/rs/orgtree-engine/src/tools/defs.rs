@@ -2023,9 +2023,9 @@ mod startup_card_tests {
             // exactly the bytes of the feed thread sentence on the orgtree_thread card; no other card changed
             // cap 17265 -> 17666 (USER 2026-12-28 mc802b3db51a1, docket tool-for-agents-create-an-invite-file-for-the-ma): +401,
             // exactly the bytes of the new deferred orgtree_hub_invite card; no other card changed
-            // cap 17666 -> 17906 (USER 2026-12-29 mb2406c5c0d8a, docket live-backups-back-up-everything-while-orgtree-is): +240,
+            // cap 17666 -> 17933 (USER 2026-12-29 mb2406c5c0d8a, docket live-backups-back-up-everything-while-orgtree-is): +267,
             // exactly the bytes of the new deferred orgtree_backup card; no other card changed
-            assert!(total <= 17906,"description total {total}");
+            assert!(total <= 17933,"description total {total}");
         }
     }
 
