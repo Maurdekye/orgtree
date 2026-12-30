@@ -22,8 +22,9 @@ const each = async expression => { const all = []; for (const p of await pages()
 const until = async (fn, seconds) => { for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(1000)) { const v = await fn(); if (v) return v } return null }
 const picture = async name => { let n = 0; for (const p of await pages()) { const shot = await ask(p, 'Page.captureScreenshot', { format: 'png' }).catch(() => null); if (shot?.data) fs.writeFileSync(path.join(out, `${name}-${++n}.png`), Buffer.from(shot.data, 'base64')) } }
 
-const up = await until(async () => (await each("!!document.querySelector('.org-remote-add')")).some(Boolean), 240)
-if (!up) { console.log('the Homepage never appeared', await each("location.href + ' ' + (document.body?.innerText || '').slice(0, 300)")); await picture('not-up'); process.exit(3) }
+// A new Orgtree stands on its Welcome page: that is where somebody who was just invited opens the file.
+const up = await until(async () => (await each("!!document.querySelector('.onboarding, .org-remote-add')")).some(Boolean), 240)
+if (!up) { console.log('neither the Welcome page nor the Homepage appeared', await each("location.href + ' ' + (document.body?.innerText || '').slice(0, 300)")); await picture('not-up'); process.exit(3) }
 let bad = 0
 for (const f of files) {
   // ShellExecute, as Explorer does it for a double-click

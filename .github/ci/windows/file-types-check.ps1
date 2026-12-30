@@ -105,3 +105,4 @@ foreach ($t in $types) {
 }
 if ($script:bad) { throw "$($script:bad) check(s) failed" }
 Write-Host 'All checks passed'
+exit 0 # not the last program's own
