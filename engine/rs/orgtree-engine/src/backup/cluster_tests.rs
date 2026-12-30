@@ -247,7 +247,7 @@ async fn a_full_disk_and_a_damaged_piece_cost_no_good_backup() {
     assert!(service::sound(&mut h, 0, 1, &mut |_| {}).await.unwrap_err().to_string().contains("damaged"));
     for _ in 0..3 {
         let e = service::before(&mut h, "A", &none, (0, 0), &|| Some((5 << 30, 100 << 30))).await.unwrap_err().to_string();
-        assert!(e.contains("1 stored pieces") && e.contains("nothing is deleted"), "{e}");
+        assert!(e.contains("1 stored pieces") && e.contains("nothing more is deleted"), "{e}");
     }
     assert_eq!(listed(&mut h).await, ["a3", "a4", "b1", "b2", "b3"]);
     drop(h);

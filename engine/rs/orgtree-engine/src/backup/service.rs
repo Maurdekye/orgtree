@@ -303,10 +303,7 @@ async fn one(engine: &Arc<Engine>, folder: &Path, run: &str, by: &str, left_out:
 /// `takes`: the first backup, about, and the test start of the database when one is due; `space`: free and in all.
 #[logged]
 pub(super) async fn before(h: &mut Helper, mine: &str, bad: &BTreeSet<String>, takes: (u64, u64), space: &(dyn Fn() -> Option<(u64, u64)> + Send + Sync)) -> Result<()> {
-    let damaged = h.call(json!({"cmd": "damaged"}), &mut |_| {}).await?["damaged"].as_u64().unwrap_or(0);
-    if damaged > 0 {
-        bail!("{damaged} stored pieces in this backup folder are damaged, so no new backup is made there and nothing is deleted. Check the disk and choose a new folder; what is whole in the old one can still be restored");
-    }
+    whole(&h.call(json!({"cmd": "damaged"}), &mut |_| {}).await?)?;
     let low = || space().is_some_and(|(free, all)| free < all / 10);
     let mut list = h.call(json!({"cmd": "list"}), &mut |_| {}).await?;
     while low() {
@@ -315,6 +312,7 @@ pub(super) async fn before(h: &mut Helper, mine: &str, bad: &BTreeSet<String>, t
         let stay: Vec<&str> = have.iter().filter(|b| !b.partial).take(ALWAYS).map(|b| b.run.as_str()).collect();
         let Some(oldest) = have.iter().rfind(|b| !stay.contains(&b.run.as_str())) else { break };
         let f = h.call(json!({"cmd": "forget", "runs": [oldest.run]}), &mut |_| {}).await?;
+        whole(&f)?;
         if f["removed"].as_u64().unwrap_or(0) == 0 {
             break;
         }
@@ -329,11 +327,20 @@ pub(super) async fn before(h: &mut Helper, mine: &str, bad: &BTreeSet<String>, t
     } + takes.1;
     if space().is_some_and(|(free, _)| free < need) {
         // what runs that never finished had saved: a small disk would stay full of it
-        h.call(json!({"cmd": "forget", "runs": [], "tries": true}), &mut |_| {}).await?;
+        whole(&h.call(json!({"cmd": "forget", "runs": [], "tries": true}), &mut |_| {}).await?)?;
     }
     if let Some((free, _)) = space().filter(|(f, _)| *f < need) {
         let gb = |n: u64| format!("{:.1} GB", n as f64 / 1e9);
         bail!("the backup disk is full: this backup needs about {}, and {} are free. That is {} too few. The backups that are there are kept", gb(need), gb(free), gb(need - free));
+    }
+    Ok(())
+}
+
+/// Ends the run when the helper found damaged pieces, also those it finds while it packs anew after deleting.
+fn whole(found: &Value) -> Result<()> {
+    let n = found["damaged"].as_u64().unwrap_or(0);
+    if n > 0 {
+        bail!("{n} stored pieces in this backup folder are damaged, so no new backup is made there and nothing more is deleted. Check the disk and choose a new folder; what is whole in the old one can still be restored");
     }
     Ok(())
 }
@@ -730,6 +737,13 @@ mod tests {
     fn backups(l: &[(&str, &str, i64, bool)]) -> Value {
         let day = Local.with_ymd_and_hms(2026, 12, 29, 12, 0, 0).unwrap().with_timezone(&Utc);
         json!({"backups": l.iter().map(|(run, series, h, partial)| json!({"run": run, "finished": crate::util::iso(day - chrono::Duration::hours(*h)), "info": {"series": series, "partial": partial}})).collect::<Vec<_>>()})
+    }
+
+    #[test]
+    fn damage_found_while_deleting_ends_the_run() {
+        whole(&json!({"removed": 1, "damaged": 0})).unwrap();
+        whole(&json!({"removed": 0, "no_lock": true})).unwrap();
+        assert!(whole(&json!({"removed": 1, "damaged": 2})).unwrap_err().to_string().starts_with("2 stored pieces"));
     }
 
     #[test]
