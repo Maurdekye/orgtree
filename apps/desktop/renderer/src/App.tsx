@@ -30,6 +30,7 @@ import { PortablePanel } from './canvas/portable'
 import type { NativeDesktop } from './desktop'
 import { WindowControls } from './window-controls'
 import { UpdateNotice } from './update-notice'
+import { CopyFailureNotice } from './copyfailurenotice'
 import { Connections as NetTab } from './canvas/connections'
 import { OrgPictureEditor } from './canvas/orgpicture'
 import { sendLinkedReply } from './events/reply'
@@ -1991,6 +1992,7 @@ export default function App() {
       <UsageSideReadouts store={usageStore} />
       <NativeNotificationBridge owner={notifyOwner} onOpen={handleNativeNotice} />
       <RestartNotice />
+      {desktop() && <CopyFailureNotice />}
       {/* Developer › engine debug view: off by default; while off nothing polls */}
       {engineDebug && <EngineDebugPanel onClose={() => setEngineDebugOn(false)} />}
       {orgTransitionPrompt}

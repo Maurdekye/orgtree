@@ -4,7 +4,7 @@
 import { req } from './api'
 
 export interface BackupJob {
-  kind: 'backup' | 'check' | 'delete' | 'files' | 'restore'
+  kind: 'backup' | 'check' | 'delete' | 'files' | 'restore' | 'go-back'
   run: string
   by: string
   started: string
@@ -22,7 +22,9 @@ export interface LastAct {
 export interface BackupStatus {
   set_up: boolean
   running: BackupJob | null
-  last_good: { at: string; run: string; stored: number; bytes: number; problem_count: number; by: string } | null
+  last_good: { at: string; run: string; stored: number; bytes: number; problem_count: number; by: string
+    /** made by hand without an organization that the nightly one has */ partial?: boolean
+    /** why old backups stay in this folder */ nothing_deleted?: string | null } | null
   failures: number
   error: string | null
   warning: boolean
@@ -55,7 +57,8 @@ export interface BackupInfo {
   problem_count: number
   problems: { path: string; why: string }[]
 }
-export interface Backup { run: string; finished: string; info: BackupInfo }
+/** `bad`: what a check by hand found wrong with it */
+export interface Backup { run: string; finished: string; info: BackupInfo; bad?: string | null }
 export interface BackupEntry { name: string; dir: boolean; size: number; modified: string | null }
 
 const AT = '/api/desktop/backups'
@@ -65,8 +68,8 @@ const send = <T,>(method: string, path: string, body?: unknown, timeoutMs?: numb
 export const getBackups = (): Promise<BackupStatus> => req(AT)
 export const putBackups = (patch: Partial<Pick<BackupStatus,
   'at' | 'keep_daily' | 'keep_weekly' | 'left_out' | 'copy_before_update'>> & { nightly?: boolean }): Promise<BackupStatus> => send('PUT', '', patch)
-export const putBackupPlace = (folder: string, key?: string): Promise<{ recovery_key: string | null }> => send('PUT', '/place', { folder, key })
-export const getRecoveryKey = (): Promise<{ recovery_key: string }> => req(AT + '/key')
+export const putBackupPlace = (folder: string, key?: string, replace_key?: boolean): Promise<{ recovery_key: string | null }> => send('PUT', '/place', { folder, key, replace_key })
+export const getRecoveryKey = (): Promise<{ recovery_key: string; earlier?: string[] }> => req(AT + '/key')
 export const startBackup = (left_out: string[]): Promise<{ started?: string; already_running?: BackupJob }> => send('POST', '/run', { left_out })
 export const stopBackup = (): Promise<{ stopping: boolean }> => send('POST', '/stop')
 export const listBackups = (): Promise<{ backups: Backup[] }> => req(AT + '/list')
@@ -77,4 +80,10 @@ export const actOnBackup = (run: string, act:
   { do: 'check' | 'delete' | 'restore-database' } | { do: 'restore'; to: string } | { do: 'files'; to: string; paths: string[] }): Promise<unknown> =>
   send('POST', `/list/${encodeURIComponent(run)}`, act, 0)
 export const forgetLastAct = (): Promise<BackupStatus> => send('DELETE', '/last')
-export const goBack = (): Promise<{ version: string | null; at: string }> => send('POST', '/go-back')
+/** Readies going back and changes nothing yet. `hub_off`: why the mail hub on this computer will not start in that version. */
+export const goBack = (): Promise<{ version: string | null; at: string; hub_off?: string | null }> => send('POST', '/go-back', {}, 0)
+/** The database from before the update takes its place when Orgtree ends. */
+export const confirmGoBack = (): Promise<unknown> => send('POST', '/go-back', { confirm: true })
+export type CopyFailure = { at: string; for: string; why: string }
+export const getCopyFailure = (): Promise<{ copy_failed: CopyFailure | null }> => req(AT + '?copy_failed=true')
+export const copyFailureSeen = (): Promise<unknown> => send('PUT', '', { copy_failure_seen: true })

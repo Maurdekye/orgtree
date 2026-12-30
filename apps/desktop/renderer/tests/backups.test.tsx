@@ -6,6 +6,7 @@ import test from 'node:test'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { BackupsSettings, jobWords, whole } from '../src/canvas/backups'
+import { CopyFailureNotice } from '../src/copyfailurenotice'
 import type { Backup, BackupJob, BackupStatus } from '../src/backups'
 
 const status = (patch: Partial<BackupStatus> = {}): BackupStatus => ({
@@ -81,6 +82,29 @@ test('a folder that already has backups asks for their key', async (t) => {
   assert.match(v.text(), /already has backups/)
 })
 
+test('a folder with another key is used only after a second yes, and the earlier key stays visible', async (t) => {
+  const v = await tab(t, { status: status() }, (c) => {
+    if (c.what === 'GET /key') return { recovery_key: 'NEWER-KEY', earlier: ['OLDER-KEY'] }
+    if (c.what !== 'PUT /place') return undefined
+    const b = c.body as { key?: string; replace_key?: boolean }
+    const no = (detail: string) => new Response(JSON.stringify({ detail }), { status: 422 })
+    return !b.key ? no('the recovery key does not fit this backup folder') : !b.replace_key ? no("this folder's backups have another recovery key. The backups made until now need the present key") : { recovery_key: null }
+  })
+  await v.click(/^Change…/)
+  const input = v.doc.querySelector<HTMLInputElement>('input[aria-label="Recovery key"]')!
+  await inAct(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), 'value')!.set!.call(input, 'NEWER-KEY')
+    input.dispatchEvent(new window.Event('input', { bubbles: true })); await flush(4)
+  })
+  await v.click(/^Use this folder$/)
+  assert.match(v.text(), /not the recovery key you have used until now/)
+  assert.equal(v.sent('PUT /place').some((c) => (c.body as { replace_key?: boolean }).replace_key), false)
+  await v.click(/^Use this folder and its key$/)
+  assert.deepEqual(v.sent('PUT /place').at(-1)!.body, { folder: 'E:\\Back', key: 'NEWER-KEY', replace_key: true })
+  await v.click(/^Show…/)
+  assert.match(v.text(), /OLDER-KEY/)
+})
+
 test('back up now offers every organization with the last choice', async (t) => {
   const v = await tab(t, { status: status() }, (c) => c.what === 'POST /run' ? { started: 'r3' } : undefined)
   await v.click(/^Back up now…/)
@@ -122,12 +146,46 @@ test('files are picked by their name in the data folder', async (t) => {
   assert.deepEqual(v.sent('POST /list/r2')[0]!.body, { do: 'files', paths: ['scratch/acme'], to: 'E:\\Back' })
 })
 
+const BEFORE = { copies_before_update: [{ version: '4.19.0', at: '2026-12-28T10:00:00Z', bytes: 1024 }] }
 test('going back names the version, then quits', async (t) => {
-  const v = await tab(t, { status: status({ copies_before_update: [{ version: '4.19.0', at: '2026-12-28T10:00:00Z', bytes: 1024 }] }) })
+  const v = await tab(t, { status: status(BEFORE) }, (c) => c.what === 'POST /go-back' ? { version: '4.19.0', at: '', hub_off: null } : undefined)
   await v.click(/^Go back…/)
   assert.ok(v.doc.querySelector('a[href$="/releases/tag/v4.19.0"]'))
+  assert.doesNotMatch(v.text(), /mail hub on this computer/)
   await v.click(/^Go back and quit/)
-  assert.deepEqual(v.calls.map((c) => c.what).filter((w) => /go-back|quit/.test(w)), ['POST /go-back', 'quit'])
+  assert.deepEqual(v.calls.filter((c) => /go-back|quit/.test(c.what)).map((c) => [c.what, c.body]), [['POST /go-back', {}], ['POST /go-back', { confirm: true }], ['quit', undefined]])
+})
+
+test('that the mail hub will be off is read before the yes, and a no changes nothing', async (t) => {
+  const v = await tab(t, { status: status(BEFORE) }, (c) => c.what === 'POST /go-back' ? { version: '4.19.0', at: '', hub_off: 'its mail hub is too old to go on after a restore' } : undefined)
+  await v.click(/^Go back…/)
+  assert.match(v.text(), /stays off in that version: its mail hub is too old.*Its mail is safe/)
+  await v.click(/^cancel$/)
+  assert.deepEqual(v.sent('POST /go-back').map((c) => c.body), [{}])
+  assert.equal(v.sent('quit').length, 0)
+})
+
+test('a missing copy is told once, with the way to the Backups tab', async (t) => {
+  const globals = globalThis as unknown as Record<string, unknown>
+  const before = globals.fetch
+  const sent: string[] = []
+  let seen = false
+  globals.fetch = async (input: unknown, init?: RequestInit) => {
+    sent.push(`${init?.method ?? 'GET'} ${String(input)}`)
+    if (init?.method === 'PUT') seen = true
+    return new Response(JSON.stringify({ copy_failed: seen ? null : { at: '', for: '4.21.0', why: 'it needs 11.0 GB of free disk space and 3.0 GB are free, which is 8.0 GB too few' } }))
+  }
+  const asked: unknown[] = []
+  const heard = (e: Event) => asked.push((e as CustomEvent).detail)
+  window.addEventListener('orgtree:open-app-settings', heard)
+  const view = await mountView(<CopyFailureNotice />, (el) => el)
+  t.after(async () => { await view.unmount(); globals.fetch = before; window.removeEventListener('orgtree:open-app-settings', heard) })
+  await inAct(() => flush(10))
+  assert.match(view.el.textContent ?? '', /4\.21\.0.*8\.0 GB too few.*backup now/)
+  await inAct(async () => { [...view.el.querySelectorAll('button')].find((b) => b.textContent === 'Open Backups')!.click(); await flush(10) })
+  assert.deepEqual(asked, [{ tab: 'backups', focus: undefined }])
+  assert.equal(view.el.textContent, '')
+  assert.ok(sent.some((x) => x.startsWith('PUT')))
 })
 
 test('no good backup for days is said plainly', async (t) => {

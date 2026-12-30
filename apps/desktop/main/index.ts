@@ -336,17 +336,27 @@ The database from before the last update is still there (${new Date(copy.at).toL
   /** No engine runs, so its command does it on the stopped database; it refuses while one does. */
   const goBackAfterFailedStart = async (root: string, version: string) => {
     const page = `https://github.com/Maurdekye/orgtree/releases/tag/v${version}`
+    const binary = engineRestartOptions?.binary
+    if (!binary) return
+    // --prepare changes nothing in use: what it answers belongs into the question
+    const run = (args: string[]) => new Promise<{ failed: string | null; told: string }>(resolve => execFile(binary, ['backup', 'go-back', ...args],
+      { windowsHide: true, timeout: 600000, env: { ...process.env, ORGTREE_DATA: root } },
+      (error, out, said) => resolve({ failed: error ? String(said).trim() || error.message : null, told: String(out) })))
+    const refused = (detail: string) => dialog.showMessageBox({ type: 'error', message: 'The database was not changed.', detail })
+    const ready = await run(['--prepare'])
+    if (ready.failed) { await refused(ready.failed); return }
+    let hubOff: unknown = null
+    try { hubOff = (JSON.parse(ready.told.trim().split(/\r?\n/).at(-1) ?? '') as { hub_off?: unknown }).hub_off } catch { /* the question goes without it */ }
     const { response } = await dialog.showMessageBox({ type: 'question', noLink: true, buttons: ['Go back and quit', 'Cancel'], defaultId: 0, cancelId: 1,
       message: `Go back to Orgtree ${version}?`,
       detail: `Orgtree puts the database from before the update back, opens the download page of ${version} and quits. Install that version before you open Orgtree again.
 
-What happened since the update is missing then. The database that is in use now is kept beside it.` })
-    const binary = engineRestartOptions?.binary
-    if (response !== 0 || !binary) return
-    const failed = await new Promise<string | null>(resolve => execFile(binary, ['backup', 'go-back'],
-      { windowsHide: true, timeout: 120000, env: { ...process.env, ORGTREE_DATA: root } },
-      (error, _out, said) => resolve(error ? String(said).trim() || error.message : null)))
-    if (failed) { await dialog.showMessageBox({ type: 'error', message: 'The database was not changed.', detail: failed }); return }
+What happened since the update is missing then. All organizations start stopped. The database that is in use now is kept beside it for 30 days.${typeof hubOff === 'string' ? `
+
+The mail hub on this computer stays off in that version: ${hubOff}. Otherwise, apps connected to it could lose newer messages. Its mail is safe, and the hub starts again by itself when you install a newer version of Orgtree.` : ''}` })
+    if (response !== 0) return
+    const { failed } = await run(['--yes'])
+    if (failed) { await refused(failed); return }
     await shell.openExternal(page).catch(() => {})
     quitOrgtree()
   }

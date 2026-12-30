@@ -11,7 +11,7 @@ import { ProviderDialog } from './providerdialog'
 import { formatDataBytes } from './desktopsettings'
 import { desktop } from '../desktop'
 import { initiatingDocument, popoutNameForDocument } from '../windowlife'
-import { actOnBackup, browseBackup, forgetLastAct, getBackups, getRecoveryKey, goBack, listBackups, putBackupPlace, putBackups, startBackup, stopBackup,
+import { actOnBackup, browseBackup, confirmGoBack, forgetLastAct, getBackups, getRecoveryKey, goBack, listBackups, putBackupPlace, putBackups, startBackup, stopBackup,
   type Backup, type BackupEntry, type BackupJob, type BackupStatus } from '../backups'
 import type { ToastFn } from '../types'
 
@@ -34,7 +34,7 @@ export function jobWords(job: BackupJob): string {
   if (part === 'check') return 'Checking what was saved'
   if (part === 'test') return 'Starting the saved database as a test'
   if (job.kind === 'backup') return `Saving ${doing || 'your data'}${counted}`
-  return ({ check: 'Checking a backup', delete: 'Deleting a backup', files: 'Copying files out', restore: 'Restoring' })[job.kind] + counted
+  return ({ check: 'Checking a backup', delete: 'Deleting a backup', files: 'Copying files out', restore: 'Restoring', 'go-back': 'Preparing the version before' })[job.kind] + counted
 }
 
 async function pickFolder(from?: string | null): Promise<string | null> {
@@ -67,7 +67,7 @@ function OrgsDialog({ status, title, first, confirm, busy, close, onConfirm }: {
 }
 
 /** The recovery key, shown when it is made and on request. */
-function KeyDialog({ value, isNew, close, toast }: { value: string; isNew: boolean; close: () => void; toast: ToastFn }) {
+function KeyDialog({ value, earlier, isNew, close, toast }: { value: string; earlier: string[]; isNew: boolean; close: () => void; toast: ToastFn }) {
   return <ProviderDialog title="Recovery key" busy={false} close={close}>
     <SetRow label="Recovery key">
       <span className="chip mono" data-streamer-field="secret">{value}</span>
@@ -76,26 +76,36 @@ function KeyDialog({ value, isNew, close, toast }: { value: string; isNew: boole
     </SetRow>
     <p>Keep it somewhere else than on this computer, for example in a password manager. Backups are encrypted: if this
       computer is lost, nobody can open them without this key.</p>
+    {earlier.length > 0 && <SetRow label="Earlier keys" hint="The backups in earlier folders still need them.">
+      {earlier.map((k) => <span key={k} className="chip mono" data-streamer-field="secret">{k}</span>)}
+    </SetRow>}
     <div className="dataloc-actions"><button type="button" className="primary" onClick={close}>{isNew ? 'I have saved it' : 'Close'}</button></div>
   </ProviderDialog>
 }
 
-function EnterKeyDialog({ folder, close, onKey }: { folder: string; close: () => void; onKey: (key: string) => Promise<void> }) {
+function EnterKeyDialog({ folder, close, onKey }: { folder: string; close: () => void; onKey: (key: string, replace: boolean) => Promise<void> }) {
   const [text, setText] = useState('')
+  const [other, setOther] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const go = async () => {
     setBusy(true); setError('')
-    try { await onKey(text) } catch (e) { setError(message(e)); setBusy(false) }
+    try { await onKey(text, other) } catch (e) {
+      // the key fits, but it is not the one in use here: the user decides
+      if (/another recovery key/.test(message(e))) setOther(true); else setError(message(e))
+      setBusy(false)
+    }
   }
   return <ProviderDialog title="This folder already has backups" busy={busy} close={close}>
     <p>Enter the recovery key of the backups in <code data-streamer-field="path">{folder}</code>.</p>
     <input aria-label="Recovery key" className="mono" data-streamer-field="secret" value={text} disabled={busy} autoComplete="off" spellCheck={false}
-      onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter' && text.trim()) void go() }} />
+      onChange={(e) => { setText(e.target.value); setOther(false) }} onKeyDown={(e) => { if (e.key === 'Enter' && text.trim() && !other) void go() }} />
+    {other && <p className="ask-warn" role="alert">This is not the recovery key you have used until now. From now on, new backups go into this folder and need this key.
+      The earlier backups still need the earlier key; Orgtree keeps it and shows both under Recovery key.</p>}
     {error && <p className="ask-warn" role="alert">{error}</p>}
     <div className="dataloc-actions">
       <button type="button" disabled={busy} onClick={close}>Cancel</button>
-      <button type="button" className="primary" disabled={busy || !text.trim()} onClick={() => { void go() }}>{busy ? 'Opening…' : 'Use this folder'}</button>
+      <button type="button" className="primary" disabled={busy || !text.trim()} onClick={() => { void go() }}>{busy ? 'Opening…' : other ? 'Use this folder and its key' : 'Use this folder'}</button>
     </div>
   </ProviderDialog>
 }
@@ -201,7 +211,7 @@ function LastAct({ status, busy, seen, onSwitch }: { status: BackupStatus; busy:
   </div>
 }
 
-type Open = { kind: 'now' | 'nightly' | 'go-back' } | { kind: 'key'; value: string; isNew: boolean } | { kind: 'enter-key'; folder: string }
+type Open = { kind: 'now' | 'nightly' } | { kind: 'go-back'; hubOff: string | null } | { kind: 'key'; value: string; earlier: string[]; isNew: boolean } | { kind: 'enter-key'; folder: string }
   | { kind: 'backup' | 'files' | 'delete' | 'database'; backup: Backup } | { kind: 'restore'; backup: Backup; folder: string } | { kind: 'switch'; folder: string }
 
 export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boolean }) {
@@ -236,10 +246,10 @@ export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boo
     try { await what() } catch (e) { if (alive.current) setError(message(e)) } finally { if (alive.current) setBusy(false) }
   }
   const save = (patch: Parameters<typeof putBackups>[0]) => doing(async () => { setStatus(await putBackups(patch)) })
-  const use = async (folder: string, key?: string) => {
-    const made = await putBackupPlace(folder, key)
+  const use = async (folder: string, key?: string, replace?: boolean) => {
+    const made = await putBackupPlace(folder, key, replace)
     setList(null)
-    setOpen(made.recovery_key ? { kind: 'key', value: made.recovery_key, isNew: true } : null)
+    setOpen(made.recovery_key ? { kind: 'key', value: made.recovery_key, earlier: [], isNew: true } : null)
     await load()
   }
   const tryPlace = async (folder: string) => {
@@ -298,6 +308,7 @@ export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boo
           {status.error && ` The last try failed: ${status.error}.`}</p></SetBlock>}
         {!status.warning && status.error && <SetBlock><p className="dim">The last try failed: {status.error}. Orgtree tries again within an hour.</p></SetBlock>}
         {status.tested?.error && <SetBlock><p className="ask-warn" role="alert">The saved database did not pass its test on {when(status.tested.at)}: {status.tested.error}.</p></SetBlock>}
+        {good?.nothing_deleted && <SetBlock><p className="ask-warn">Old backups are not deleted: {good.nothing_deleted}.</p></SetBlock>}
         <SetRow label="Place" field="backup-place" hint={<><span className="mono" data-streamer-field="path">{p.path}</span>{p.reachable
           ? p.free !== null && ` · ${formatDataBytes(p.free)} free` : ' · can\'t be reached now'}</>}>
           {desktop()?.pickFolder && <button type="button" disabled={busy || running} onClick={() => { void choosePlace() }}>Change…</button>}
@@ -315,7 +326,7 @@ export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boo
           <Count label="Weekly backups to keep" value={status.keep_weekly} disabled={busy} save={(keep_weekly) => save({ keep_weekly })} /> weekly
         </SetRow>
         {status.has_key && <SetRow label="Recovery key" field="backup-key" hint="Opens the backups on another computer. Keep it somewhere else than on this one.">
-          <button type="button" disabled={busy} onClick={() => { void doing(async () => { setOpen({ kind: 'key', value: (await getRecoveryKey()).recovery_key, isNew: false }) }) }}>Show…</button>
+          <button type="button" disabled={busy} onClick={() => { void doing(async () => { const k = await getRecoveryKey(); setOpen({ kind: 'key', value: k.recovery_key, earlier: k.earlier ?? [], isNew: false }) }) }}>Show…</button>
         </SetRow>}
         <SetBlock label="Not in a backup" hint="Project folders outside Orgtree's data folder, and sign-ins and conversations that a CLI keeps in your own user folder (your default login). Also left out: logs and folders that programs make again, such as node_modules." />
       </>}
@@ -324,7 +335,8 @@ export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boo
       <SetBlock>{list.length === 0 ? <p className="dim">None yet.</p> : <ul className="remote-people remote-computers" aria-label="Saved backups">
         {list.map((b) => <li key={b.run}>
           <span className="remote-computer-text">{when(b.info.started)}<span className="dim"> · {formatDataBytes(b.info.stored)} new · {whole(b.info.problem_count)}
-            {status.tested?.run === b.run && !status.tested.error && ' · tested'}{startedBy(b.info.by)}</span></span>
+            {b.info.left_out.length > 0 && ` · without ${b.info.left_out.join(', ')}`}{status.tested?.run === b.run && !status.tested.error && ' · tested'}{startedBy(b.info.by)}</span>
+            {b.bad && <span className="ask-warn"> Damaged: {b.bad}</span>}</span>
           <button type="button" aria-label={`Open the backup of ${when(b.info.started)}`} onClick={() => setOpen({ kind: 'backup', backup: b })}>Open…</button>
         </li>)}
       </ul>}</SetBlock>
@@ -335,7 +347,7 @@ export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boo
         hint="So that you can return to the version before. The first start after such an update takes a little longer. The last two copies are kept in the data folder." />
       {status.copy_failed && <SetBlock><p className="ask-warn">There is no copy from before the update to {status.copy_failed.for}: {status.copy_failed.why}.</p></SetBlock>}
       {copy && desktop() && <SetRow label="The version before the update" hint={`${copy.version ? `Orgtree ${copy.version} · ` : ''}the database from ${when(copy.at)} · ${formatDataBytes(copy.bytes)}`}>
-        <button type="button" disabled={busy || running} onClick={() => setOpen({ kind: 'go-back' })}>Go back…</button>
+        <button type="button" disabled={busy || running} onClick={() => { void doing(async () => { setOpen({ kind: 'go-back', hubOff: (await goBack()).hub_off ?? null }) }) }}>{busy ? 'Preparing…' : 'Go back…'}</button>
       </SetRow>}
     </SetGroup>
 
@@ -348,8 +360,8 @@ export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boo
       }) }} />}
     {open?.kind === 'nightly' && <OrgsDialog status={status} title="Organizations in the nightly backup" first={status.left_out} confirm="Save" busy={busy} close={() => setOpen(null)}
       onConfirm={(left_out) => { void save({ left_out }).then(() => setOpen(null)) }} />}
-    {open?.kind === 'key' && <KeyDialog value={open.value} isNew={open.isNew} toast={toast} close={() => setOpen(null)} />}
-    {open?.kind === 'enter-key' && <EnterKeyDialog folder={open.folder} close={() => setOpen(null)} onKey={(key) => use(open.folder, key)} />}
+    {open?.kind === 'key' && <KeyDialog value={open.value} earlier={open.earlier} isNew={open.isNew} toast={toast} close={() => setOpen(null)} />}
+    {open?.kind === 'enter-key' && <EnterKeyDialog folder={open.folder} close={() => setOpen(null)} onKey={(key, replace) => use(open.folder, key, replace)} />}
     {open?.kind === 'files' && <FilesDialog backup={open.backup} close={() => setOpen(null)} copy={(paths, to) => long(open.backup, { do: 'files', paths, to })} />}
     {open?.kind === 'backup' && <BackupDialog backup={open.backup} status={status} busy={busy || running} close={() => setOpen(null)}
       look={() => setOpen({ kind: 'files', backup: open.backup })}
@@ -371,8 +383,10 @@ export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boo
     {open?.kind === 'go-back' && copy && <ConfirmModal title={`Go back to ${copy.version ? `Orgtree ${copy.version}` : 'the version before'}?`} confirmLabel="Go back and quit" close={() => setOpen(null)}
       body={<><p>First download the installer{copy.version ? <> of <a href={`https://github.com/Maurdekye/orgtree/releases/tag/v${copy.version}`} target="_blank" rel="noopener noreferrer">Orgtree {copy.version}</a></> : ''}.
         Then go on here: Orgtree puts the database from {when(copy.at)} back and quits. Install that version before you open Orgtree again; this version would update the database once more.</p>
-        <p>What happened since the update is missing then. The database that is in use now is kept beside it.</p></>}
-      onConfirm={() => { void doing(async () => { await goBack(); await desktop()?.quit() }) }} />}
+        <p>What happened since the update is missing then. All organizations start stopped. The database that is in use now is kept beside it for 30 days.</p>
+        {open.hubOff && <p className="ask-warn" role="alert">The mail hub on this computer stays off in that version: {open.hubOff}. Otherwise, apps connected to it could lose newer messages.
+          Its mail is safe, and the hub starts again by itself when you install a newer version of Orgtree.</p>}</>}
+      onConfirm={() => { void doing(async () => { await confirmGoBack(); await desktop()?.quit() }) }} />}
   </>
 }
 

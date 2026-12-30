@@ -254,7 +254,7 @@ goes on where it was when you run the same command again.
 
 **Going back after an update.** Before an update that changes the database, the
 engine keeps a copy of it. Stop the container, then
-`docker run --rm -v orgtree-data:/data --entrypoint orgtree-engine <new image> backup go-back`,
+`docker run --rm -v orgtree-data:/data --entrypoint orgtree-engine <new image> backup go-back` (it tells you first when the mail hub would stay off, and then needs `--yes`),
 and start the container with the older tag. What happened since the update is
 missing then.
 

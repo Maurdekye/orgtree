@@ -5850,6 +5850,10 @@
     },
     {
      "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Earlier keys"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
      "label": "Copy the database before an update changes it"
     },
     {
