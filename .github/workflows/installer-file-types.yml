@@ -1,0 +1,56 @@
+# Installs a finished Windows installer on a runner and checks what only an installation shows: the invite file
+# types, a double-click on one file of each kind, and that uninstalling takes them away. Runs by hand, or by pushing
+# to ci-test/installer-file-types with the run and version below. It publishes nothing.
+name: installer-file-types
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id: { description: Run that holds the orgtree-windows artifact, type: string, required: true }
+      version: { description: Version of that installer, type: string, required: true }
+  push:
+    branches: ['ci-test/installer-file-types']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      RUN_ID: ${{ inputs.run_id || '52703832941' }}
+      VERSION: ${{ inputs.version || '4.20.0' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.12.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: orgtree-windows
+          path: ${{ runner.temp }}/orgtree-windows
+          run-id: ${{ env.RUN_ID }}
+          github-token: ${{ github.token }}
+      - name: Install, open, uninstall
+        run: |
+          $setup = @(Get-ChildItem "$env:RUNNER_TEMP/orgtree-windows" -Filter '*.exe')
+          if ($setup.Count -ne 1) { throw "Expected one installer, found $($setup.Count)" }
+          Get-FileHash $setup[0].FullName -Algorithm SHA256 | Format-List | Out-String | Write-Host
+          ./.github/ci/windows/file-types-check.ps1 -Installer $setup[0].FullName -Version $env:VERSION -WorkDir "$env:RUNNER_TEMP/file-types"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installer-file-types
+          path: |
+            ${{ runner.temp }}/file-types/*.txt
+            ${{ runner.temp }}/file-types/*.png
+            ${{ runner.temp }}/file-types/*.log
+          if-no-files-found: ignore
