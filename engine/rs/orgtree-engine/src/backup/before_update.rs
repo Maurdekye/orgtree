@@ -90,17 +90,16 @@ pub fn write_info(dir: &Path, info: &Value) -> Result<()> {
     Ok(std::fs::rename(tmp, dir.join(INFO))?)
 }
 
-/// The copy from before an update that has not succeeded yet. It is the only one from before it: another one, made at
-/// the next try, would already hold half of the update.
-#[logged]
-fn of_unfinished(pg: &Path, was: &Value) -> Option<(PathBuf, Value)> {
-    // a database older than the copy (brought back meanwhile) is not what this copy was made of
-    list(pg).into_iter().next().filter(|(_, i)| i["finished"] != true && i["migration"].as_str() <= was["migration"].as_str())
+/// The copy from before an update that has not succeeded yet.
+fn unfinished(pg: &Path) -> Option<(PathBuf, Value)> {
+    list(pg).into_iter().next().filter(|(_, i)| i["finished"] != true)
 }
 
 /// BLOCKING. `data_dir` belongs to a stopped cluster. `was` describes the
 /// database as it is: the version that wrote it last and its newest migration.
-/// None: the copy from before this update is there already.
+/// None: the copy from before this update is there already, and the database is further on: another copy would hold
+/// half of the update. While it is not, the failed update has changed nothing, and an older version may have worked on
+/// it since: then the copy is made anew.
 #[logged]
 pub fn take(data_dir: &Path, pg: &Path, was: &Value, free: impl Fn(&Path) -> Option<u64>, told: &Told) -> Result<Option<Copy>> {
     let top = pg.join(DIR);
@@ -111,7 +110,14 @@ pub fn take(data_dir: &Path, pg: &Path, was: &Value, free: impl Fn(&Path) -> Opt
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
-    if let Some((dir, mut info)) = of_unfinished(pg, was) {
+    // a crash after going back leaves a copy without its database
+    for e in std::fs::read_dir(&top)?.flatten() {
+        if !e.path().join(CLUSTER).join("data/PG_VERSION").is_file() {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+    let earlier = unfinished(pg);
+    if let Some((dir, mut info)) = earlier.clone().filter(|(_, i)| i["migration"].as_str() < was["migration"].as_str()) {
         info["for"] = was["for"].clone();
         write_info(&dir, &info)?;
         return Ok(None);
@@ -119,7 +125,8 @@ pub fn take(data_dir: &Path, pg: &Path, was: &Value, free: impl Fn(&Path) -> Opt
     let bytes = size(data_dir)?;
     told.all.store(bytes, Relaxed);
     let need = bytes.saturating_add(SPARE);
-    let have = list(pg);
+    // the one that is made anew goes too, but only once the new one is there
+    let have: Vec<_> = list(pg).into_iter().filter(|(d, _)| earlier.as_ref().is_none_or(|(e, _)| e != d)).collect();
     // one stays beside the new one, or none when there is no room; none goes when even that is not enough
     let sizes: Vec<u64> = have.iter().map(|(d, _)| size(d).unwrap_or(0)).collect();
     let fits = |keep: usize| free(&top).is_none_or(|f| f.saturating_add(sizes.iter().skip(keep).sum()) >= need);
@@ -152,7 +159,7 @@ pub fn take(data_dir: &Path, pg: &Path, was: &Value, free: impl Fn(&Path) -> Opt
         let _ = std::fs::remove_dir_all(&partial);
         return Err(e);
     }
-    for (d, _) in have.iter().skip(keep) {
+    for (d, _) in have.iter().skip(keep).chain(earlier.iter()) {
         let _ = std::fs::remove_dir_all(d);
     }
     Ok(Some(Copy { dir, bytes }))
@@ -262,18 +269,21 @@ fn waiting(cfg: &Config, state: &str, phase: &str) {
 #[logged]
 pub async fn note_version(cfg: &Config, cluster: &Cluster) -> Result<()> {
     put(cluster, VERSION_KEY, &json!(env!("CARGO_PKG_VERSION"))).await?;
-    finished(&cfg.path("pg"))
+    finished(&cfg.path("pg"));
+    Ok(())
 }
 
+/// A file that cannot be written now (a virus scanner, a full disk) is no reason not to start: the next start does it.
 #[logged]
-fn finished(pg: &Path) -> Result<()> {
+fn finished(pg: &Path) {
     for (dir, mut info) in list(pg) {
         if info["finished"] != true {
             info["finished"] = json!(true);
-            write_info(&dir, &info)?;
+            if let Err(e) = write_info(&dir, &info) {
+                tracing::warn!(error = %format!("{e:#}"), dir = %dir.display(), "the copy from before the update could not be marked as finished");
+            }
         }
     }
-    Ok(())
 }
 
 #[logged]
@@ -287,10 +297,11 @@ async fn put(cluster: &Cluster, key: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 
-/// The finished copies, newest first, with what `take` wrote about them.
+/// The whole copies, newest first, with what `take` wrote about them.
 #[logged]
 pub fn list(pg: &Path) -> Vec<(PathBuf, Value)> {
     let mut v: Vec<_> = std::fs::read_dir(pg.join(DIR)).into_iter().flatten().flatten().map(|e| e.path())
+        .filter(|p| p.join(CLUSTER).join("data/PG_VERSION").is_file())
         .filter_map(|p| Some((p.clone(), serde_json::from_str(&std::fs::read_to_string(p.join(INFO)).ok()?).ok()?))).collect();
     v.sort_by(|a: &(PathBuf, Value), b| b.0.cmp(&a.0));
     v
@@ -324,7 +335,7 @@ mod tests {
             let c = take(&d, &t, &json!({"version": v}), |_| None, &Told::default()).unwrap().unwrap();
             assert_eq!(std::fs::read(c.dir.join("pg/cluster/data/base/1/1259")).unwrap(), vec![7u8; 5000]);
             assert!(!c.dir.join("pg/cluster/data/postmaster.pid").exists());
-            finished(&t).unwrap();
+            finished(&t);
             std::thread::sleep(std::time::Duration::from_millis(1100));
         }
         assert_eq!(list(&t).iter().map(|(_, i)| i["version"].as_str().unwrap()).collect::<Vec<_>>(), ["4.21.0", "4.20.0"]);
@@ -352,13 +363,53 @@ mod tests {
         std::fs::remove_dir_all(t).unwrap();
     }
 
+    /// The first migration failed, the user went on with the older version for a week, and then updates again.
+    #[test]
+    fn a_copy_that_time_has_passed_by_is_made_anew() {
+        let t = temp();
+        let d = cluster(&t);
+        let was = json!({"version": "4.20.0", "migration": "0122", "for": "4.21.0"});
+        let first = take(&d, &t, &was, |_| None, &Told::default()).unwrap().unwrap();
+        std::fs::write(d.join("base/1/1259"), "a week later").unwrap();
+        std::thread::sleep(Duration::from_millis(1100));
+        // without room for a second one the first stays
+        take(&d, &t, &was, |_| Some(10), &Told::default()).unwrap_err();
+        assert!(first.dir.is_dir());
+        take(&d, &t, &was, |_| None, &Told::default()).unwrap().unwrap();
+        let l = list(&t);
+        assert_eq!(l.len(), 1);
+        assert_eq!(std::fs::read(l[0].0.join("pg/cluster/data/base/1/1259")).unwrap(), b"a week later");
+        std::fs::remove_dir_all(t).unwrap();
+    }
+
+    #[test]
+    fn a_locked_or_empty_copy_stops_nothing() {
+        let t = temp();
+        let d = cluster(&t);
+        let c = take(&d, &t, &json!({"version": "4.20.0", "migration": "0122"}), |_| None, &Told::default()).unwrap().unwrap();
+        // in the way of the file that is written first
+        std::fs::create_dir(c.dir.join("copy.json.tmp")).unwrap();
+        finished(&t);
+        assert_eq!(list(&t)[0].1["finished"], false);
+        std::fs::remove_dir(c.dir.join("copy.json.tmp")).unwrap();
+        finished(&t);
+        assert_eq!(list(&t)[0].1["finished"], true);
+        // its database was put in place, and then a crash
+        std::fs::remove_dir_all(c.dir.join("pg")).unwrap();
+        assert!(list(&t).is_empty());
+        std::thread::sleep(Duration::from_millis(1100));
+        take(&d, &t, &json!({"version": "4.21.0"}), |_| None, &Told::default()).unwrap().unwrap();
+        assert!(!c.dir.exists());
+        std::fs::remove_dir_all(t).unwrap();
+    }
+
     #[test]
     fn older_copies_go_only_when_the_new_one_then_fits() {
         let t = temp();
         let d = cluster(&t);
         for v in ["4.19.0", "4.20.0"] {
             take(&d, &t, &json!({"version": v}), |_| None, &Told::default()).unwrap().unwrap();
-            finished(&t).unwrap();
+            finished(&t);
             std::thread::sleep(Duration::from_millis(1100));
         }
         let was = json!({"version": "4.21.0"});

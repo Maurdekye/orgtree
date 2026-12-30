@@ -284,10 +284,6 @@ pub fn swap_if_waiting(cfg: &Config) -> Result<()> {
     Ok(std::fs::remove_file(order)?)
 }
 
-/// The user asked to go back while the engine runs: `main` does it once the
-/// database has stopped. Lost with a crash, and then nothing has happened.
-pub static GO_BACK_AT_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// The first version whose mail hub can go on with numbers that were moved ahead (Mail hub 2.14.0).
 const HUB_MOVES_SINCE: (u32, u32) = (4, 20);
 
@@ -304,6 +300,11 @@ fn at_least(version: &str, (major, minor): (u32, u32)) -> bool {
 #[logged]
 pub async fn prepare_to_go_back(cfg: &Config) -> Result<Value> {
     let Some((dir, mut info)) = super::before_update::list(&cfg.path("pg")).into_iter().next() else { bail!("there is no copy from before an update") };
+    // an earlier try's mark says nothing about this one
+    if let Some(i) = info.as_object_mut() {
+        i.remove("prepared");
+    }
+    super::before_update::write_info(&dir, &info)?;
     let id = crate::util::random_hex(16);
     let (made, version, of) = (info["at"].as_str().unwrap_or_default().to_string(), info["version"].as_str().unwrap_or_default().to_string(), id.clone());
     let hub_off = with_cluster(cfg, &dir, move |cluster| {
@@ -392,14 +393,6 @@ async fn move_hub_on(cluster: &Cluster, url: &str, id: &str) -> Result<()> {
 fn readied(cfg: &Config) -> Result<(PathBuf, Value)> {
     let ready = super::before_update::list(&cfg.path("pg")).into_iter().next().filter(|(_, i)| i["prepared"].is_string());
     ready.context("the copy from before the update was not prepared")
-}
-
-/// The user has read what going back means: `go_back` runs when this engine has ended.
-#[logged]
-pub fn confirm_go_back(cfg: &Config) -> Result<Value> {
-    let (_, info) = readied(cfg)?;
-    GO_BACK_AT_END.store(true, std::sync::atomic::Ordering::Relaxed);
-    Ok(info)
 }
 
 /// Undoes an update: the copy that `prepare_to_go_back` readied takes the place of the database.

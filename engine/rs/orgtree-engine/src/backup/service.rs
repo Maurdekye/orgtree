@@ -255,7 +255,11 @@ async fn one(engine: &Arc<Engine>, folder: &Path, run: &str, by: &str, left_out:
     clear_test(engine, folder).await;
     let mine = series(engine).await?;
     let first = kv(engine, SIZES).await?["orgs"].as_object().into_iter().flatten().filter_map(|(_, v)| v.as_u64()).sum::<u64>() / 2;
-    before(&mut h, &mine, first, &|| Some((free_bytes(folder)?, disks::total(folder)?))).await?;
+    let state = kv(engine, STATE).await?;
+    let try_it = !state["tested"]["error"].is_null() || time(&state["tested"]["at"]).is_none_or(|t| Utc::now() - t > TEST_EVERY);
+    let cluster = engine.cfg.path("pg/cluster/data");
+    let test_takes = if try_it { tokio::task::spawn_blocking(move || disks::folder_size(&cluster)).await? } else { 0 };
+    before(&mut h, &mine, &bad(&state), (first, test_takes), &|| Some((free_bytes(folder)?, disks::total(folder)?))).await?;
     let wanted: Vec<String> = left_out.iter().cloned().collect();
     let rows = engine.conn().await?.query("SELECT id, slug FROM ot.orgs WHERE uuid::text = ANY($1)", &[&wanted]).await?;
     let ids: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
@@ -275,8 +279,7 @@ async fn one(engine: &Arc<Engine>, folder: &Path, run: &str, by: &str, left_out:
     // it counts as a backup only once all of this went well
     note(engine, &json!({"part": "check"}));
     sound(&mut h, Local::now().ordinal() % 30, 30, &mut |_| {}).await?;
-    let state = kv(engine, STATE).await?;
-    if !state["tested"]["error"].is_null() || time(&state["tested"]["at"]).is_none_or(|t| Utc::now() - t > TEST_EVERY) {
+    if try_it {
         note(engine, &json!({"part": "test"}));
         test(engine, folder, &mut h, &info).await?;
     }
@@ -297,9 +300,9 @@ async fn one(engine: &Arc<Engine>, folder: &Path, run: &str, by: &str, left_out:
 
 /// Before anything is saved: a folder with damaged pieces gets no new backup, because that one would use them, and
 /// keeps all it has. Then room, by deleting the oldest of this installation's own backups.
-/// `first`: what the first backup takes, about; `space`: free and in all.
+/// `takes`: the first backup, about, and the test start of the database when one is due; `space`: free and in all.
 #[logged]
-pub(super) async fn before(h: &mut Helper, mine: &str, first: u64, space: &(dyn Fn() -> Option<(u64, u64)> + Send + Sync)) -> Result<()> {
+pub(super) async fn before(h: &mut Helper, mine: &str, bad: &BTreeSet<String>, takes: (u64, u64), space: &(dyn Fn() -> Option<(u64, u64)> + Send + Sync)) -> Result<()> {
     let damaged = h.call(json!({"cmd": "damaged"}), &mut |_| {}).await?["damaged"].as_u64().unwrap_or(0);
     if damaged > 0 {
         bail!("{damaged} stored pieces in this backup folder are damaged, so no new backup is made there and nothing is deleted. Check the disk and choose a new folder; what is whole in the old one can still be restored");
@@ -307,7 +310,10 @@ pub(super) async fn before(h: &mut Helper, mine: &str, first: u64, space: &(dyn 
     let low = || space().is_some_and(|(free, all)| free < all / 10);
     let mut list = h.call(json!({"cmd": "list"}), &mut |_| {}).await?;
     while low() {
-        let Some(oldest) = own(&list, mine).into_iter().skip(ALWAYS).next_back() else { break };
+        // the newest complete ones stay; one that is bad protects nothing, and only the user deletes it
+        let have: Vec<Own> = own(&list, mine).into_iter().filter(|b| !bad.contains(&b.run)).collect();
+        let stay: Vec<&str> = have.iter().filter(|b| !b.partial).take(ALWAYS).map(|b| b.run.as_str()).collect();
+        let Some(oldest) = have.iter().rfind(|b| !stay.contains(&b.run.as_str())) else { break };
         let f = h.call(json!({"cmd": "forget", "runs": [oldest.run]}), &mut |_| {}).await?;
         if f["removed"].as_u64().unwrap_or(0) == 0 {
             break;
@@ -317,10 +323,14 @@ pub(super) async fn before(h: &mut Helper, mine: &str, first: u64, space: &(dyn 
     let have = own(&list, mine);
     // the first one holds everything; compressed that takes about half (measured 2026-12-29)
     let need = match have.len() {
-        0 => first,
+        0 => takes.0,
         1 => LEAST,
         _ => have[0].stored.max(LEAST),
-    };
+    } + takes.1;
+    if space().is_some_and(|(free, _)| free < need) {
+        // what runs that never finished had saved: a small disk would stay full of it
+        h.call(json!({"cmd": "forget", "runs": [], "tries": true}), &mut |_| {}).await?;
+    }
     if let Some((free, _)) = space().filter(|(f, _)| *f < need) {
         let gb = |n: u64| format!("{:.1} GB", n as f64 / 1e9);
         bail!("the backup disk is full: this backup needs about {}, and {} are free. That is {} too few. The backups that are there are kept", gb(need), gb(free), gb(need - free));
@@ -627,7 +637,7 @@ pub(super) fn must_be_empty(to: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Readies the copy from before the last update (`restore::confirm_go_back` then lets it take the database's place).
+/// Readies the copy from before the last update (the desktop then ends this engine and runs `backup go-back --ready`).
 #[logged]
 pub async fn go_back(engine: &Arc<Engine>) -> Result<Value> {
     let (_place, _, _) = take(engine, "go-back", "user").map_err(|j| anyhow!("a {} is running: wait for it or stop it first", j["kind"].as_str().unwrap_or("backup")))?;

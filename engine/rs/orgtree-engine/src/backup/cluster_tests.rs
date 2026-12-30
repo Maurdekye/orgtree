@@ -188,10 +188,10 @@ async fn an_unreadable_database_file_ends_the_run() {
 }
 
 /// One small backup of `series`, without a database.
-async fn small(h: &mut helper::Helper, src: &std::path::Path, series: &str, run: &str) {
+async fn small(h: &mut helper::Helper, src: &std::path::Path, series: &str, run: &str, partial: bool) {
     std::fs::write(src.join("f"), run.repeat(2000)).unwrap();
     let p = h.call(json!({"cmd": "part", "name": format!("settings {series}"), "run": run, "roots": [{"src": src, "as": "data"}]}), &mut |_| {}).await.unwrap();
-    finish(h, &json!({"run": run, "series": series, "stored": 5000, "parts": [p]})).await.unwrap();
+    finish(h, &json!({"run": run, "series": series, "partial": partial, "stored": 5000, "parts": [p]})).await.unwrap();
     tokio::time::sleep(std::time::Duration::from_millis(20)).await;
 }
 
@@ -208,20 +208,35 @@ async fn a_full_disk_and_a_damaged_piece_cost_no_good_backup() {
     let top = std::env::temp_dir().join(crate::util::uid("backup-full-"));
     let (src, repo) = (top.join("src"), top.join("repo"));
     std::fs::create_dir_all(&src).unwrap();
+    let none = BTreeSet::new();
     let mut h = helper::Helper::open(&helper::program(std::path::Path::new("")), &repo, "test-key", true, false, CancellationToken::new()).await.unwrap();
     for (series, run) in [("B", "b1"), ("B", "b2"), ("B", "b3"), ("A", "a1"), ("A", "a2"), ("A", "a3"), ("A", "a4")] {
-        small(&mut h, &src, series, run).await;
+        small(&mut h, &src, series, run, false).await;
     }
     service::sound(&mut h, 0, 1, &mut |_| {}).await.unwrap();
     // room for a backup, but less than a tenth of the disk: this installation's oldest go, never its last two
-    service::before(&mut h, "A", 0, &|| Some((5 << 30, 100 << 30))).await.unwrap();
+    service::before(&mut h, "A", &none, (0, 0), &|| Some((5 << 30, 100 << 30))).await.unwrap();
     assert_eq!(listed(&mut h).await, ["a3", "a4", "b1", "b2", "b3"]);
     // no room at all: nothing more goes, and it says what is missing
-    let e = service::before(&mut h, "A", 0, &|| Some((1 << 20, 100 << 30))).await.unwrap_err().to_string();
+    let e = service::before(&mut h, "A", &none, (0, 0), &|| Some((1 << 20, 100 << 30))).await.unwrap_err().to_string();
     assert!(e.contains("too few"), "{e}");
-    let e = service::before(&mut h, "new", 8 << 30, &|| Some((2 << 30, 100 << 30))).await.unwrap_err().to_string();
+    let e = service::before(&mut h, "new", &none, (8 << 30, 0), &|| Some((2 << 30, 100 << 30))).await.unwrap_err().to_string();
     assert!(e.contains("8.6 GB") && e.contains("too few"), "{e}");
     assert_eq!(listed(&mut h).await, ["a3", "a4", "b1", "b2", "b3"]);
+
+    // the test start of the database needs room too
+    let e = service::before(&mut h, "A", &none, (0, 9 << 30), &|| Some((5 << 30, 40 << 30))).await.unwrap_err().to_string();
+    assert!(e.contains("10.7 GB"), "{e}");
+
+    // two by hand without an organization, and two that a check found bad, on top: the complete good ones still stay
+    for (run, partial) in [("a5", true), ("a6", true), ("a7", false), ("a8", false)] {
+        small(&mut h, &src, "A", run, partial).await;
+    }
+    service::sound(&mut h, 0, 1, &mut |_| {}).await.unwrap();
+    let bad = BTreeSet::from(["a7".to_string(), "a8".to_string()]);
+    service::before(&mut h, "A", &bad, (0, 0), &|| Some((5 << 30, 100 << 30))).await.unwrap();
+    assert_eq!(listed(&mut h).await, ["a3", "a4", "a7", "a8", "b1", "b2", "b3"]);
+    h.call(json!({"cmd": "forget", "runs": ["a7", "a8"]}), &mut |_| {}).await.unwrap();
 
     // one piece goes bad: every night fails, also on a nearly full disk, and all backups stay
     let mut packs: Vec<_> = std::fs::read_dir(repo.join("data")).unwrap().flatten().flat_map(|d| std::fs::read_dir(d.path()).unwrap().flatten()).map(|e| e.path()).collect();
@@ -231,7 +246,7 @@ async fn a_full_disk_and_a_damaged_piece_cost_no_good_backup() {
     std::fs::write(&packs[0], bytes).unwrap();
     assert!(service::sound(&mut h, 0, 1, &mut |_| {}).await.unwrap_err().to_string().contains("damaged"));
     for _ in 0..3 {
-        let e = service::before(&mut h, "A", 0, &|| Some((5 << 30, 100 << 30))).await.unwrap_err().to_string();
+        let e = service::before(&mut h, "A", &none, (0, 0), &|| Some((5 << 30, 100 << 30))).await.unwrap_err().to_string();
         assert!(e.contains("1 stored pieces") && e.contains("nothing is deleted"), "{e}");
     }
     assert_eq!(listed(&mut h).await, ["a3", "a4", "b1", "b2", "b3"]);
@@ -255,8 +270,9 @@ async fn after_failed_updates_the_older_version_gets_its_database_with_everythin
     hub_db(&cluster).await.batch_execute("CREATE TABLE hub_meta(k text PRIMARY KEY, v jsonb)").await.unwrap();
     drop(c);
     cluster.stop().await;
-    let was = json!({"version": "4.19.0", "migration": "0118_net_unsent", "for": "4.21.0"});
     for start in 0..3 {
+        // the first of its migrations went in at the first start
+        let was = json!({"version": "4.19.0", "migration": if start == 0 { "0118_net_unsent" } else { "0119" }, "for": "4.21.0"});
         let copy = before_update::take(&cluster.data_dir, &here.path("pg"), &was, |_| None, &Default::default()).unwrap();
         assert_eq!(copy.is_some(), start == 0);
         cluster = Cluster::start(&here, &|_| {}).await.unwrap();

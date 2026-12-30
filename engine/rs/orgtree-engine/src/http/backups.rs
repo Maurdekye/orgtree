@@ -132,22 +132,13 @@ pub async fn seen(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
     service::status(&e).await.map(Json).map_err(said)
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GoBack {
-    #[serde(default)]
-    confirm: bool,
-}
-
 /// `POST /api/desktop/backups/go-back`: readies the copy from before the last
 /// update. Answers which version it is for, and in `hub_off` why its mail hub
-/// will not start, so that the user reads that first. With `confirm` it takes
-/// the database's place when this engine ends.
+/// will not start, so that the user reads that first. Nothing in use changes:
+/// the desktop puts the copy in place once it has ended this engine
+/// (`backup go-back --ready`).
 #[logged]
-pub async fn go_back(State(e): State<Arc<Engine>>, Json(b): Json<GoBack>) -> ApiResult<Json<Value>> {
-    if b.confirm {
-        return crate::backup::restore::confirm_go_back(&e.cfg).map(Json).map_err(said);
-    }
+pub async fn go_back(State(e): State<Arc<Engine>>) -> ApiResult<Json<Value>> {
     // on a task of its own: a window that closes meanwhile does not stop it
     tokio::spawn(async move { service::go_back(&e).await }).await.map_err(|x| said(x.into()))?.map(Json).map_err(said)
 }

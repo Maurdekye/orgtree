@@ -36,7 +36,8 @@ With the engine stopped:
                               without <backup>, the newest one
   go-back [--yes]             undo the last update: the database as it was before it;
                               --yes also when the mail hub then stays off
-  go-back --prepare           only tell what it would mean, as JSON
+  go-back --prepare           only ready it and tell what it would mean, as JSON
+  go-back --ready             what --prepare or the settings readied, without asking
 
 A folder that already holds backups needs their recovery key, and so does restore:
 in ORGTREE_BACKUP_KEY, or typed in when asked.
@@ -160,20 +161,22 @@ async fn command(args: &[String]) -> Result<()> {
         "go-back" => {
             let cfg = Config::from_env(false)?;
             let _lock = nobody_uses(&cfg)?;
-            let said = read(rest, &[], &["yes", "prepare"])?;
-            let was = restore::prepare_to_go_back(&cfg).await?;
+            let said = read(rest, &[], &["yes", "prepare", "ready"])?;
+            let was = if said.one("ready").is_some() { restore::go_back(&cfg)? } else { restore::prepare_to_go_back(&cfg).await? };
             if said.one("prepare").is_some() {
                 println!("{}", json!({"version": was["version"], "at": was["at"], "hub_off": was["hub_off"]}));
                 return Ok(());
             }
             if let Some(why) = was["hub_off"].as_str() {
                 let note = format!("The mail hub on this computer stays off in that version, so that no app loses messages: {why}.\nIts mail is safe, and it starts again when a newer version is installed.");
-                if said.one("yes").is_none() {
+                if said.one("yes").is_none() && said.one("ready").is_none() {
                     bail!("nothing was changed yet.\n{note}\nSay go-back --yes to go back all the same");
                 }
                 println!("{note}");
             }
-            restore::go_back(&cfg)?;
+            if said.one("ready").is_none() {
+                restore::go_back(&cfg)?;
+            }
             println!(
                 "The database is as it was on {}. Start Orgtree {} now: a newer version would update it again.\nEvery organization starts stopped. The database that was in use is kept in {}.",
                 was["at"].as_str().unwrap_or("the day of the update"),

@@ -208,8 +208,10 @@ impl Repo {
         }
         let there = self.store.list(FileType::Pack).map_err(lib)?;
         let known: Vec<Id> = known.into_iter().filter(|id| there.contains(id)).collect();
-        self.store.set_damaged(&[]).context("could not write to the backup folder")?;
-        Ok(json!({"damaged": self.read(&known, watch)?.len()}))
+        // the note changes only after all were read: a run that is stopped here must not forget them
+        let bad = self.read(&known, watch)?;
+        self.store.set_damaged(&bad).context("could not write to the backup folder")?;
+        Ok(json!({"damaged": bad.len()}))
     }
 
     /// Reads back everything written since the last time, also by runs that were killed. No finished backup uses
@@ -218,7 +220,8 @@ impl Repo {
         self.write_here()?;
         self.ids = None;
         let there = self.store.list(FileType::Pack).map_err(lib)?;
-        let new: Vec<Id> = self.store.unproven().into_iter().filter(|id| there.contains(id)).collect();
+        let listed = self.store.unproven();
+        let new: Vec<Id> = listed.iter().filter(|id| there.contains(id)).copied().collect();
         let bad = self.read(&new, watch)?;
         if !bad.is_empty() && self.locked {
             for id in &bad {
@@ -233,14 +236,15 @@ impl Repo {
             self.ids = None;
         }
         if bad.is_empty() || self.locked {
-            self.store.proven(&self.store.unproven()).context("could not write to the backup folder")?;
+            // only these: where nothing can be locked, another Orgtree may have written more meanwhile
+            self.store.proven(&listed).context("could not write to the backup folder")?;
         }
         Ok(json!({"pieces": new.len(), "bytes": watch.bytes.load(Relaxed), "bad": bad.iter().map(|id| id.to_hex().to_string()).collect::<Vec<_>>()}))
     }
 
-    /// Deletes these backups, tries older than a week that never became one, and what only they used. Nothing in a
+    /// Deletes these backups, tries older than a week that never became one (`tries`: all of them), and what only they used. Nothing in a
     /// folder that cannot be locked: another Orgtree may be saving something that needs those pieces.
-    pub fn forget(&mut self, runs: &[String], watch: &Watch) -> Result<Value> {
+    pub fn forget(&mut self, runs: &[String], tries: bool, watch: &Watch) -> Result<Value> {
         self.write_here()?;
         if !self.locked {
             return Ok(json!({"removed": 0, "no_lock": true}));
@@ -250,7 +254,7 @@ impl Repo {
         let whole: Vec<&str> = all.iter().filter(|s| s.label == WHOLE).flat_map(|s| s.tags.iter().map(String::as_str)).collect();
         let old = jiff_now() - UNFINISHED_DAYS * 86400;
         let gone: Vec<_> = all.iter()
-            .filter(|s| runs.iter().any(|r| s.tags.contains(r)) || (s.time.timestamp().as_second() < old && !s.tags.iter().any(|t| whole.contains(&t.as_str()))))
+            .filter(|s| runs.iter().any(|r| s.tags.contains(r)) || ((tries || s.time.timestamp().as_second() < old) && !s.tags.iter().any(|t| whole.contains(&t.as_str()))))
             .map(|s| s.id).collect();
         if !gone.is_empty() {
             self.base.delete_snapshots(&gone).map_err(lib)?;

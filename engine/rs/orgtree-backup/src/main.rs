@@ -68,8 +68,12 @@ enum Cmd {
     },
     /// what is in a folder of a backup
     Ls { parts: Vec<String>, path: String },
-    /// delete these runs, and what only they used
-    Forget { runs: Vec<String> },
+    /// delete these runs, and what only they used; with `tries` also all that never became a backup
+    Forget {
+        runs: Vec<String>,
+        #[serde(default)]
+        tries: bool,
+    },
 }
 
 fn ten_minutes() -> u64 {
@@ -154,7 +158,7 @@ fn run(line: &str, repo: &mut Option<repo::Repo>, watch: &Arc<Watch>) -> Result<
             back::restore(r, &parts, &back::Wanted { to, strip, only, exclude }, watch)
         }
         Cmd::Ls { parts, path } => back::ls(r, &parts, &path),
-        Cmd::Forget { runs } => r.forget(&runs, watch),
+        Cmd::Forget { runs, tries } => r.forget(&runs, tries, watch),
     }
 }
 

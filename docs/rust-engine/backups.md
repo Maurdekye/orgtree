@@ -89,8 +89,9 @@ chosen.
 A backup made by hand without an organization that the nightly one has is `partial`. It stands in for no day's backup,
 and the nightly one is still due.
 
-The last two complete backups of an installation always stay. When the next one will not fit, the run fails and says
-how much is missing.
+The last two complete backups of an installation always stay; partial and bad ones do not count for that. When the next
+one will not fit, what unfinished runs had saved goes, and then the run fails and says how much is missing. The room for
+a test start of the database counts when one is due.
 
 Left out: what Orgtree makes again (`NOT_SAVED`), `node_modules`, `__pycache__` and folders marked with a
 `CACHEDIR.TAG`. A folder that is only called `target` may be someone's work and stays in. `install.json` is left out so
@@ -109,8 +110,10 @@ again. The last two copies are kept. Without room for it the update goes on, and
 The copy reports how far it is every two seconds, and its step has an hour between two reports in the desktop
 (`COPY_PHASE`) and the boot host (`long_step`). With the ordinary limit, a slow disk ended every start.
 
-Until the migrations have succeeded (`finished` in `copy.json`), the copy stays the only one: another one made at the
-next try would hold half of the update.
+Until the migrations have succeeded (`finished` in `copy.json`), a copy whose database has got further since stays the
+only one: another one made at the next try would hold half of the update. If the newest migration is still the same, the
+failed update changed nothing, and the older version may have worked on the database since. The copy is then made anew,
+and the old one goes once the new one is there.
 
 Versions up to 4.20.0 did not write down which one they are, so `LAST_WITH` names the last version for each of their
 newest migrations.
@@ -123,7 +126,9 @@ answers, also that the mail hub will stay off, before saying yes to the second:
    works from Orgtree 4.20.0 (Mail hub 2.14.0) on. For an older version, or when it fails, the hub's database is closed
    to connections. The older hub then does not start, and the next version that knows this opens it again
    (`mailhub::ensure_database`).
-2. `go_back` renames the copy into place once the engine has ended.
+2. `go_back` renames the copy into place once the engine has ended. The desktop runs it (`backup go-back --ready`,
+   `main/go-back.ts`) after the quit that the user confirmed it with, and says so when it fails. A quit that is declined
+   forgets it: a mark in the engine would have taken the user back at some later quit.
 
 ## Without the desktop
 

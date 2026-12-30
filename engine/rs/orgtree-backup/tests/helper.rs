@@ -303,6 +303,13 @@ fn a_damaged_piece_is_found_and_costs_only_its_own_files() {
     assert_eq!(c["sound"], false, "{c}");
     // remembered: the next night's check reads other pieces
     assert_eq!(h.ok(json!({"cmd": "damaged"}))["damaged"], 1);
+    // also after a run that was stopped while it looked
+    drop(h);
+    let mut h = Helper::start(&d.repo);
+    h.send(&json!({"cmd": "cancel"}));
+    assert_eq!(h.call(json!({"cmd": "damaged"}))["ev"], "failed");
+    drop(h);
+    let mut h = Helper::start(&d.repo);
     assert_eq!(h.ok(json!({"cmd": "damaged"}))["damaged"], 1);
     let r = h.restore(&two, &d.out);
     assert_eq!(r["problems"].as_array().unwrap().len(), 1, "{r}");
@@ -333,6 +340,20 @@ fn a_new_piece_that_went_bad_is_written_again() {
     assert_eq!(h.ok(json!({"cmd": "check", "n": 0, "of": 1}))["sound"], true);
     h.restore(&p, &d.out);
     assert!(all_files(&d.out) == all_files(&d.src));
+}
+
+/// What a run that never finished had saved can go at once, when its room is needed.
+#[test]
+fn unfinished_tries_go_when_asked() {
+    let d = dirs();
+    fs::write(d.src.join("a"), noise(1, 40_000_000)).unwrap();
+    let mut h = Helper::start(&d.repo);
+    h.part("r1", &d.src);
+    let before = walk(&d.repo);
+    h.ok(json!({"cmd": "forget", "runs": []}));
+    assert!(walk(&d.repo) + 1_000_000 > before, "young ones help the next run");
+    h.ok(json!({"cmd": "forget", "runs": [], "tries": true}));
+    assert!(walk(&d.repo) + 35_000_000 < before, "{before} -> {}", walk(&d.repo));
 }
 
 fn walk_files(dir: &Path) -> Vec<PathBuf> {
