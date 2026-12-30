@@ -17,11 +17,52 @@ async fn claim_boundary_reminder_does_not_increment_a_later_claim() {
     let mut engine=Engine::for_tests(fixture.engine_root("reminder-boundary-engine"));
     let mgr=deadpool_postgres::Manager::from_config(cfg,NoTls,deadpool_postgres::ManagerConfig{recycling_method:deadpool_postgres::RecyclingMethod::Fast});
     Arc::get_mut(&mut engine).unwrap().db=deadpool_postgres::Pool::builder(mgr).max_size(4).runtime(deadpool_postgres::Runtime::Tokio1).build().unwrap();
-    let tx=b.transaction().await.unwrap();tx.query_one("SELECT id FROM ot.agents WHERE id=$1 FOR NO KEY UPDATE",&[&project]).await.unwrap();tx.query_one("SELECT id FROM ot.mail WHERE id=$1 FOR UPDATE",&[&row]).await.unwrap();
-    let (started,wait)=tokio::sync::oneshot::channel();
+    // Warm two pool connections (worker + lock probe) before taking the blocking locks.
+    let warm_a=engine.db.get().await.unwrap();
+    let warm_b=engine.db.get().await.unwrap();
+    drop((warm_a,warm_b));
+    let tx=b.transaction().await.unwrap();
+    let holder_pid:i32=tx.query_one("SELECT pg_backend_pid()",&[]).await.unwrap().get(0);
+    tx.query_one("SELECT id FROM ot.agents WHERE id=$1 FOR NO KEY UPDATE",&[&project]).await.unwrap();
+    tx.query_one("SELECT id FROM ot.mail WHERE id=$1 FOR UPDATE",&[&row]).await.unwrap();
     let worker=engine.clone();
-    let mut task=tokio::spawn(async move{let _=started.send(());ack_timeouts(&worker,org,holder,"fixture").await.unwrap()});
-    wait.await.unwrap();assert!(tokio::time::timeout(std::time::Duration::from_millis(50),&mut task).await.is_err());
+    let task=tokio::spawn(async move{ack_timeouts(&worker,org,holder,"fixture").await.unwrap()});
+    // Wait until ack_timeouts has read the old claim copy and its per-row transaction is genuinely
+    // waiting on b's project lock (fresh autocommit probe so pg_stat_activity is never snapshot-cached).
+    let probe=engine.db.get().await.unwrap();
+    let deadline=std::time::Instant::now()+std::time::Duration::from_secs(5);
+    let mut blocked=false;
+    while std::time::Instant::now()<deadline {
+        let waiting:i64=probe.query_one(
+            "SELECT count(*) FROM pg_stat_activity \
+             WHERE datname = current_database() \
+               AND $1::int = ANY(pg_blocking_pids(pid)) \
+               AND wait_event_type = 'Lock' \
+               AND query LIKE 'SELECT scope FROM ot.agents WHERE id=%FOR NO KEY UPDATE%'",
+            &[&holder_pid],
+        ).await.unwrap().get(0);
+        if waiting>0 {
+            blocked=true;
+            break;
+        }
+        if task.is_finished() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    if !blocked {
+        let rows=probe.query(
+            "SELECT pid, pg_blocking_pids(pid)::text, wait_event_type, coalesce(left(query, 120), '') \
+             FROM pg_stat_activity WHERE datname = current_database() AND state = 'active'",
+            &[],
+        ).await.unwrap();
+        let dump:Vec<String>=rows.iter().map(|r|format!("{}|{}|{:?}|{}",r.get::<_,i32>(0),r.get::<_,String>(1),r.get::<_,Option<String>>(2),r.get::<_,String>(3))).collect();
+        let finished=task.is_finished();
+        drop(probe);
+        tx.rollback().await.unwrap();
+        panic!("ack_timeouts did not wait on holder {holder_pid}'s project lock within 5s (task_finished={finished}); active backends: {dump:#?}");
+    }
+    drop(probe);
     tx.execute("UPDATE ot.mail SET extra=jsonb_set(jsonb_set(extra,'{claimed,copy}',to_jsonb($2::text)),'{attempts}','2') WHERE id=$1",&[&row,&new_copy]).await.unwrap();tx.commit().await.unwrap();
     assert!(task.await.unwrap().is_empty(),"the old copy must not be returned for a reminder");
     assert_eq!(b.query_one("SELECT (extra->'claimed'->>'wakes')::int FROM ot.mail WHERE id=$1",&[&row]).await.unwrap().get::<_,i32>(0),0,"old reminder cannot increment a same-holder new-copy attempt");
