@@ -32,3 +32,18 @@ test('Windows NSIS, macOS electron-builder, and Linux desktop register .mailhub-
   const linuxLink = fs.readFileSync(path.join(ROOT, 'apps', 'desktop', 'main', 'orgtree-link-linux.ts'), 'utf8')
   assert.match(linuxLink, /mailhub-invite/, 'orgtree-link-linux.ts must register .mailhub-invite MIME type')
 })
+
+test('the two invites to an Orgtree open by double-click on all three systems', () => {
+  const read = (...at) => fs.readFileSync(path.join(ROOT, ...at), 'utf8')
+  const nsh = read('build', 'installer.nsh')
+  const configs = [read('.github', 'ci', 'linux', 'electron-builder.linux.cjs'), read('.github', 'ci', 'macos', 'electron-builder.macos.cjs')]
+  const linux = read('apps', 'desktop', 'main', 'orgtree-link-linux.ts')
+  for (const [ext, id] of [['org-invite', 'Orgtree.OrgInvite'], ['orgtree-invite', 'Orgtree.OrgtreeInvite']]) {
+    assert.ok(nsh.includes(`"Software\\Classes\\.${ext}" "" "${id}"`), `the Windows installer registers .${ext}`)
+    assert.ok(nsh.includes(`DeleteRegKey SHELL_CONTEXT "Software\\Classes\\${id}"`), `and its uninstaller takes ${id} away`)
+    for (const config of configs) assert.ok(config.includes(`ext: '${ext}'`), `both electron-builder configs associate .${ext}`)
+    assert.ok(linux.includes(`ext: '${ext}'`), `an AppImage registers .${ext}`)
+  }
+  const main = read('apps', 'desktop', 'main', 'invite-file.ts')
+  assert.match(main, /'\.mailhub-invite', '\.org-invite', '\.orgtree-invite'/, 'the app takes all three from the command line')
+})

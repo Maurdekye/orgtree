@@ -62,7 +62,13 @@ const sizeOf = p => PRESETS[p] ?? (/^\d+x\d+$/.test(p ?? '') ? p.split('x').map(
 
 log('main start', process.versions.electron)
 app.disableHardwareAcceleration()
-app.commandLine.appendSwitch('force-device-scale-factor', '1')
+// args.shown (GitHub #15): a real shown window that the processor draws, as with --disable-gpu, instead of the
+// offscreen one, whose frames are made at a fixed 30 Hz. Session 0 or a private desktop only, like every rig
+// window. Occlusion tracking is off: nothing covers the window there, but no desktop shows it either.
+const RIG_ARGS = (() => { try { return JSON.parse(E.RIG_DESKTOP_ARGS || '{}') ?? {} } catch { return {} } })()
+const SHOWN = RIG_ARGS.shown === true
+if (SHOWN) { app.commandLine.appendSwitch('disable-gpu'); app.commandLine.appendSwitch('disable-features', 'CalculateNativeWinOcclusion') }
+app.commandLine.appendSwitch('force-device-scale-factor', String(SHOWN && Number(RIG_ARGS.scale) || 1))
 app.commandLine.appendSwitch(guards.MUTE_SWITCH)
 for (const k of ['userData', 'sessionData', 'cache', 'crashDumps', 'logs']) {
   try { app.setPath(k, path.join(E.RIG_DESKTOP_PROFILE, k)) } catch (e) { log('setPath', k, e.message) }
@@ -245,9 +251,9 @@ app.whenReady().then(async () => {
     cb({ requestHeaders: h })
   })
   const [w, h] = sizeOf(E.RIG_DESKTOP_PRESET)
-  const win = new BrowserWindow({ width: w, height: h, useContentSize: true, show: false, paintWhenInitiallyHidden: true, enableLargerThanScreen: true,
-    webPreferences: { offscreen: true, backgroundThrottling: false, contextIsolation: true, sandbox: true } })
-  win.webContents.setFrameRate(30)
+  const win = new BrowserWindow({ width: w, height: h, useContentSize: true, show: SHOWN, paintWhenInitiallyHidden: true, enableLargerThanScreen: true,
+    webPreferences: { offscreen: !SHOWN, backgroundThrottling: false, contextIsolation: true, sandbox: true } })
+  if (!SHOWN) win.webContents.setFrameRate(30)
   win.webContents.setAudioMuted(true)
   const page = driver(win)
   log('window made')

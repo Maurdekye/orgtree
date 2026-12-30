@@ -10,7 +10,7 @@ import { setProjectBunchesOn, useProjectBunches, setProjectBunchRearrangeOn, use
 import { DesktopSettings, DataLocationSetting, EngineStopSetting, RunAsAdministratorSetting } from './desktopsettings'
 import { QuickStaffSetting } from './quickstaffsetting'
 import { TurnLimitsSetting } from './turnlimitssetting'
-import { LiveFeedSetting } from './livefeedsetting'
+import { LiveFeedGroup } from './livefeedsetting'
 import { CharterDocumentsSetting, CharterTemplateDirsSetting } from './chartersettings'
 import { TemplateDocumentsSetting } from './templates'
 import { MailHubSettings } from './hosthub'
@@ -69,7 +69,8 @@ import {
 } from './shared'
 import { fmtWhen } from '../timefmt'
 import type { StartView } from './shared'
-import { AutorenewIcon } from '../icons'
+import { AutorenewIcon, RemoteIcon } from '../icons'
+import { AccessBadge } from './accessbadge'
 import { AboutSection, StartupWindowsSetting, useAppVersion } from '../shell/general'
 import { DefaultsForm } from '../shell/defaults'
 import { setQuickChatPosition, useQuickChatPosition, type QuickChatPosition } from '../quickchat'
@@ -979,18 +980,20 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
   // engine's (remotehere.ts); the panel says so and marks what is this computer's.
   const appTabs = (remote ? APP_TABS.map(item => LOCAL_APP_TABS.has(item.id) ? { ...item, note: 'this computer' } : item) : APP_TABS)
     .filter(item => (item.id !== 'remoteaccess' || sharing) && (item.id !== 'otherprograms' || programs) && (item.id !== 'backups' || !remote))
-  return <><PinFrame kind="app-settings" title="App settings" panel="settings acct-panel"
+  return <><PinFrame kind="app-settings" title={remote ? `App settings of ${remote.name}` : 'App settings'} panel="settings acct-panel"
     close={close} onEsc={() => addAccount || dataLocationDialogOpen ? undefined : pickerOpen ? setPickerOpen(false)
       : settingsSearchEscape() ? undefined : close()}>
-    <h3>App settings</h3>
+    <h3>{remote ? <>App settings of <span data-streamer-field="external">{remote.name}</span></> : 'App settings'}</h3>
     <SettingsSearch tabs={APP_TABS} idBase="app-settings" setTab={setTab} target={target}
       onSearching={setSearching} label="Search app settings" />
     <SettingsTabs tabs={appTabs} tab={tab} setTab={setTab} stripRef={stripRef} idBase="app-settings" label="Application settings sections" />
-    {remote && <p className="dim settings-remote-note" role="note">
-      These settings belong to {remote.name}, the remote engine this organization runs on.{' '}
-      Tabs and groups marked “This computer” belong to this app on this computer.
-      {remote.scope === 'member' && <> {remote.name} is somebody's own computer: its settings can be read here,
-        and a change is refused with “This belongs to {remote.name}.”</>}</p>}
+    {remote && <div className="settings-remote-note" role="note">
+      <p><RemoteIcon fontSize="inherit" /> <b>These settings belong to <span data-streamer-field="external">{remote.name}</span>, not to this computer.</b> <AccessBadge access={remote.access ?? (remote.scope === 'member' ? 'org' : 'full')} /></p>
+      <p className="dim">{remote.scope === 'member' ? <>With org access they can be read here. A change is refused with “This belongs to {remote.name}.”</>
+        : <>What you change here changes {remote.name}.</>}{' '}
+        Tabs and groups marked “This computer” belong to this app on this computer.{' '}
+        What only works at {remote.name} itself isn't here: its windows, sounds, shortcuts, updates, data folder and sign-in windows.</p>
+    </div>}
     {error && <div className="ask-warn" role="alert">{error}</div>}
     <SettingsTabPanel id="about" idBase="app-settings" active={tab === 'about'}>
       <AboutSection appVersion={appVersion} />
@@ -1177,7 +1180,7 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
             + 'directly under it (an idle one first) is woken and asked to arm one. Off: the mail waits in '
             + 'the project’s mailbox until someone arms one.'} />
       </SetGroup>
-      <LiveFeedSetting />
+      <LiveFeedGroup />
       <SetGroup title="Credit cost bubbling">
         <SetToggle label="Your hires bubble their cost up the chain" checked={runtime?.credit_bubble_hire_enabled !== false}
           disabled={!runtime || busy} onChange={v => changeRuntime(setCreditBubbleHire, v)}

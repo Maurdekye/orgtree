@@ -112,7 +112,7 @@ export const AUTORENEW_SVG =
  *  reported. A subgridded row keeps the cross-row alignment the columns need
  *  and gives the highlight ONE element to paint: one wide rounded rectangle
  *  spanning activity, name and count, with no internal seam in any state. */
-export function trayListHtml(rows: OrgActivityRow[] | null, theme?: VisualTheme | string | null): string {
+export function trayListHtml(rows: OrgActivityRow[] | null, theme?: VisualTheme | string | null, softwareDrawing = false): string {
   const accent = themeAccent(theme)
   const gutter = (rows?.length ?? 0) > TRAY_MAX_VISIBLE_ROWS ? 'stable' : 'auto'
   const body = rows === null
@@ -154,6 +154,8 @@ export function trayListHtml(rows: OrgActivityRow[] | null, theme?: VisualTheme 
     '.badge{display:inline-flex;align-items:center;justify-content:center;min-width:16px;height:16px;padding:0 4px;' +
     'border-radius:8px;background:var(--accent);color:#181818;font-size:10.5px;font-weight:700;line-height:1}' +
     '.spin{display:inline-block;line-height:1;color:var(--accent);animation:actspin 1.6s linear infinite;flex:none}' +
+    // without a graphics card a smooth turn costs a frame at every refresh (renderer/src/slowmotion.ts)
+    (softwareDrawing ? '.spin{animation-timing-function:steps(12,end)}' : '') +
     '@keyframes actspin{to{transform:rotate(360deg)}}' +
     `.empty{height:${TRAY_ROW_H}px;display:flex;align-items:center;padding:0 7px;` +
     'white-space:nowrap;line-height:18px;color:#9a9a9a}' +

@@ -224,6 +224,10 @@ pub struct Net {
     pub(crate) local_cancels: papaya::HashSet<(i64, String, String)>,
     /// running long polls: hub address → (its registered members, stop token)
     pollers: papaya::HashMap<String, (String, CancellationToken)>,
+    /// (org id, hub id) → the hub's id and short names as last known, also while it is down (`feeds::keep_hub_name`)
+    pub(crate) hub_names: papaya::HashMap<(i64, String), crate::domain::hub_names::HubName>,
+    /// (org id, hub id) → the row's saved address, also of a hub that takes no part: how `feeds::label` names it
+    pub(crate) hub_addresses: papaya::HashMap<(i64, String), String>,
     /// the participants of the last pass
     pub(crate) parts: ArcSwap<Vec<Part>>,
     /// Typing heartbeats for Hubchat (`typing`): memory only.
@@ -452,8 +456,10 @@ async fn participants(engine: &Engine) -> Result<Vec<Part>> {
     let locked = lockdown::locked_orgs(&**engine.db.get().await?).await?;
     let mut out = Vec::new();
     for r in rows {
-        if !crate::domain::orginbox::enabled(&r.get::<_,Value>(4)) { continue; }
         let org_id: i64 = r.get(0);
+        // also with a closed org mailbox: its stored feeds are still named (`hub_feeds::named_among`)
+        feeds::load_hub_names(engine, org_id, &r.get::<_, Value>(3));
+        if !crate::domain::orginbox::enabled(&r.get::<_,Value>(4)) { continue; }
         let slug: String = r.get(1);
         let name: String = r.get(2);
         let mut net: Value = r.get(3);
@@ -977,6 +983,24 @@ async fn errands(engine: Arc<Engine>) {
     crate::domain::hub_thread_ops::settle_stale(&engine).await;
 }
 
+/// The hub lists of a pass, for everyone. A hub an org has no longer (or has new) in it changes how mentions name the
+/// org's other hubs (`feeds::org_hub_rows` reads this list too), so those orgs' desktops read again: `load_hub_names`
+/// told them when the name went, which can be before this. Returns the orgs told; the same lists tell nobody.
+#[nolog]
+pub(crate) fn publish_parts(engine: &Engine, parts: Vec<Part>) -> Vec<i64> {
+    let lists = |parts: &[Part]| -> std::collections::BTreeMap<i64, std::collections::BTreeSet<String>> {
+        parts.iter().map(|p| (p.org_id, p.hubs.iter().map(|(id, _)| id.clone()).collect())).collect()
+    };
+    let now = lists(&parts);
+    let before = lists(&engine.net.parts.swap(Arc::new(parts)));
+    let orgs: std::collections::BTreeSet<i64> = before.keys().chain(now.keys()).copied().collect();
+    let told: Vec<i64> = orgs.into_iter().filter(|o| before.get(o) != now.get(o)).collect();
+    for org in &told {
+        feeds::mentions_changed(engine, *org);
+    }
+    told
+}
+
 /// The mail and its receipts wait for no hub but their own: whatever else asks a hub goes `beside` them.
 #[logged]
 async fn pass(engine: &Arc<Engine>) -> Result<()> {
@@ -987,7 +1011,7 @@ async fn pass(engine: &Arc<Engine>) -> Result<()> {
     // before the first poll and the first message of this run
     payload::routes::recall(engine).await?;
     let parts = participants(engine).await?;
-    engine.net.parts.store(Arc::new(parts.clone()));
+    publish_parts(engine, parts.clone());
     beside(engine, |n| &n.errands, errands);
     reconcile_pollers(engine, &parts);
     // hub threads: forget what was heard over lost connections, hand on mail held for a settled create-and-bind
@@ -2417,6 +2441,13 @@ pub fn peer_language(engine: &Engine, slug: &str) -> Option<String> {
     language_in(lists.iter().map(|r| r.as_slice()), slug)
 }
 
+/// Test seam: the list of people of the synthetic hub at `addr`.
+#[cfg(test)]
+#[nolog]
+pub(crate) fn set_test_roster(engine: &Engine, addr: &str, people: &[&str]) {
+    engine.net.rosters.pin().insert(addr.to_string(), Arc::new(people.iter().map(|s| json!({ "slug": s })).collect()));
+}
+
 /// Is `peer` on a roster this org can reach? The cache answers first; a
 /// miss asks each of the org's hubs once.
 #[logged]
@@ -2663,7 +2694,11 @@ pub async fn block(engine: &Engine, client: &tokio_postgres::Client, org: &Value
             let polled = polled_address(live, &id, &addr).to_string();
             let roster: Vec<Value> = rosters
                 .get(&polled)
-                .map(|r| r.iter().filter(|x| x["slug"].as_str() != Some(own.as_str())).cloned().collect())
+                .map(|r| r.iter().filter(|x| x["slug"].as_str() != Some(own.as_str())).cloned().map(|mut x| {
+                    // another org on this computer: its mail comes from `@org:<slug>`, and the desktop looks up here which hubs it is on
+                    if let Some(p) = parts.iter().find(|p| x["slug"] == json!(p.net_slug)) { x["local_org"] = json!(p.slug); }
+                    x
+                }).collect())
                 .unwrap_or_default();
             let mine = Some(i) == first_enabled;
             let tmeta = engine.net.tokens.meta_for(engine, &polled, id == LOCAL_HUB_ID);
@@ -2700,10 +2735,13 @@ pub async fn block(engine: &Engine, client: &tokio_postgres::Client, org: &Value
                     v["max_feed_history"] = json!(cap);
                 }
             }
-            // the hub's own id from its /healthz (K18 mentions, K19 links), once read on this connection
-            if let Some(hub_id) = engine.net.presence.hub_id_read(org_id, &id) {
-                v["hub_id"] = json!(hub_id);
-            }
+            // the hub's own id and short names from its /healthz (K18 mentions, K19 links), as last known
+            let n = feeds::hub_name(engine, org_id, &id);
+            if !n.hub_id.is_empty() { v["hub_id"] = json!(n.hub_id); }
+            if let Some(s) = n.slug { v["hub_slug"] = json!(s); }
+            if !n.former.is_empty() { v["hub_former_slugs"] = json!(n.former); }
+            // never known since it was added: the desktop must not take it for a hub without a short name
+            if n.unknown && v["hidden"] != true { v["hub_names_unknown"] = json!(true); }
             // whom the org blocks there and who blocks it there (Mail hub 2.6.0)
             if let Some((b, by)) = engine.net.blocks.pin().get(&(polled.clone(), own.clone())) {
                 v["blocks"] = json!(b);

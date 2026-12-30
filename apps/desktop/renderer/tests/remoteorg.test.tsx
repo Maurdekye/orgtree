@@ -126,7 +126,7 @@ test('the list groups a remote engine’s organizations under its heading, marke
   assert.equal(rows[0]!.querySelector('.org-counts')!.textContent, '1/2')
   // each engine has its heading, also the one with no organization; the state word shows when it is not connected
   const heads = [...el.querySelectorAll('.org-remote-head')]
-  assert.deepEqual(heads.map((h) => h.textContent), ['Galaxy', 'Moonoffline'])
+  assert.deepEqual(heads.map((h) => h.textContent), ['GalaxyFull access', 'MoonFull accessoffline'])
   assert.deepEqual(heads.map((h) => h.querySelector('.org-remote-head-state')?.textContent ?? null), [null, 'offline'])
   // the remote rows sit in their engine's group, carry the mark and say where they are
   for (const row of rows.slice(1)) {
@@ -235,7 +235,7 @@ test('Connection details opens from the chip; Streamer mode masks the address an
     const control = row.querySelector('.set-control')!
     return [row.querySelector('.set-label')!.textContent!.trim(), control]
   }))
-  assert.deepEqual(Object.keys(rows()), ['Name', 'Address', 'State', 'Transport', 'Remote engine version', 'Signed in as',
+  assert.deepEqual(Object.keys(rows()), ['Name', 'Address', 'State', 'Transport', 'Remote engine version', 'Access', 'Signed in as',
     'Shown to others as', 'Also connected', 'Organizations'])
   assert.equal(rows().Transport!.textContent, 'Tailscale')
   assert.equal(rows().Organizations!.textContent, 'Acme, Beta')

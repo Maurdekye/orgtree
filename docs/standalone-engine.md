@@ -9,6 +9,64 @@ management UI is not supported by this mode. A desktop app can also share its
 own organizations with other computers, with no standalone engine at all: see
 [Open an organization from another computer](collaborating.md#open-an-organization-from-another-computer).
 
+## Invite files
+
+From 4.20.0. An invite file connects somebody's desktop to this engine: they
+open it, see what it gives, and choose **Connect**. No token is copied by hand.
+Create it where the engine runs, with the engine running:
+
+```sh
+# org access: only this organization (repeat --org for more)
+orgtree-engine invite create --org garden-shop --address https://orgtree.example.com
+
+# full access: every organization, now and later, and the app settings
+orgtree-engine invite create --full-access --address https://orgtree.example.com
+
+# in Docker: write the file to the output and keep it outside the container
+docker exec orgtree-engine orgtree-engine invite create --org garden-shop \
+  --address http://100.x.y.z:7430 --out - > garden-shop.org-invite
+
+orgtree-engine invite list
+orgtree-engine invite revoke <id>
+```
+
+| Kind | File | What it gives |
+| --- | --- | --- |
+| Org access (`--org`) | `*.org-invite` | The organizations you name, nothing app-wide. |
+| Full access (`--full-access`) | `*.orgtree-invite` | What a full client token gives: every organization, the app settings, the provider sign-ins, and making tokens and invites. |
+
+You always say which kind you want. Without `--org` or `--full-access` the
+command lists the organizations and makes nothing.
+
+- `--address` is how the other computer reaches this engine; the engine can't
+  know it. Give it more than once if there are several. `https` works anywhere,
+  plain `http` only on a private network or Tailscale.
+- `--valid 1h`, `1d` (default) or `7d`. An invite works once, for one computer.
+- `--note` is shown to the person who opens it, `--name` is what this engine is
+  called there, and `--out` is a file or folder, or `-` for the output.
+- The command reads `ORGTREE_DATA`, `ORGTREE_PORT` and `ORGTREE_BIND` like the
+  engine does, so run it with the same environment. The container has it.
+
+> **Treat the file like a password until it has been used.** Whoever opens it
+> first is let in. Through the agents of an organization they can run commands
+> on this machine with the engine's account.
+
+The file holds a one-time code and never a lasting token. Each computer gets its
+own token when it connects; `GET /api/standalone/clients` lists it and `DELETE`
+revokes it alone, for both kinds. An org invite never lowers a connection that
+has full access, and a full-access invite raises one that has org access.
+
+Clients with full access can do the same over HTTP and MCP:
+
+| Request | Result |
+| --- | --- |
+| `POST /api/standalone/invites` with `{"access":"org","orgs":["garden-shop"],"addresses":["https://..."]}` (optional `valid`, `name`, `note`), or `{"access":"full","addresses":[...]}` | `file_name`, `content` (save it as it is) and the open `invite`. |
+| `GET /api/standalone/invites` | The open invites, without their codes. |
+| `DELETE /api/standalone/invites/<id>` | Takes an open invite back. |
+
+The MCP tool is `orgtree_invites` with `action: "list"` (default), `"create"` or
+`"revoke"`. It belongs to the user's MCP endpoint; the engine's agents don't have it.
+
 ## Hiring with account folders only
 
 A standalone engine is usually signed in to account folders (see
@@ -22,7 +80,10 @@ to an older engine it is connected to, so only the app needs the update.
 ## Open it in the desktop app
 
 From Orgtree 4.6.0 the desktop app can show the organizations of a standalone
-engine beside its own. On the Homepage choose **Add a remote engine...** and
+engine beside its own. The way to connect one is an [invite file](#invite-files)
+made on the engine (4.20.0 or later on both sides).
+
+By hand, choose **Add a remote engine...** on the Homepage and
 enter the engine's address (for example `http://100.x.y.z:7430`) and a token:
 the startup token or a full client token. The desktop makes its own named client
 token on the engine and keeps only that, so each computer can be revoked alone
@@ -155,6 +216,7 @@ Compose: `standalone/docker-compose.yml`, with its `build:` block replaced by
 **Tokens.** The startup token is the operator (bootstrap) key: full user
 authority, and it cannot be revoked through the API. Give each client its own
 named token instead ([Give each client its own token](#give-each-client-its-own-token)),
+connect people's desktops with [invite files](#invite-files),
 and give an app or script that only needs to look at one org a read-only
 **viewer** token ([viewer tokens](#give-an-app-or-script-read-only-access-to-one-org-viewer-tokens)).
 

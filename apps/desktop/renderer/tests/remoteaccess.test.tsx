@@ -72,6 +72,8 @@ function world(t: TestContext, answer: (call: Call) => unknown) {
   globals.fetch = async (input: unknown, init?: RequestInit) => {
     const url = String(input)
     if (url === '/api/app/records') return new Response(JSON.stringify(copy))
+    // the open invite files have their own tests (orgtreeinvites.test.tsx)
+    if (url === '/api/remote-access/invites' && !init?.method) return new Response(JSON.stringify({ invites: [] }))
     const call = { url, method: init?.method ?? 'GET', body: typeof init?.body === 'string' ? JSON.parse(init.body) : undefined }
     calls.push(call)
     log.push(`${call.method} ${url}`)
@@ -216,7 +218,7 @@ test('the block: the switch and its hint; then the address, the computers and Re
   // the engine pushes what is so now
   await w.push({ remote_access: overview(true, door(), listed) })
   assert.equal(toggle().checked, true)
-  assert.deepEqual(labels(), ['Let other computers open this organization', 'Address', 'Computers', 'Let another computer in'])
+  assert.deepEqual(labels(), ['Let other computers open this organization', 'Address', 'Computers', 'Let another computer in', 'By hand'])
   const row = (label: string) => [...block().querySelectorAll('.set-row')].find((el) => el.querySelector('.set-label')!.textContent!.trim() === label) as HTMLElement
   const address = row('Address').querySelector('.chip')!
   assert.equal(address.textContent, URL)
@@ -224,8 +226,8 @@ test('the block: the switch and its hint; then the address, the computers and Re
   assert.match(row('Address').textContent!, /Tailscale/)
   const rows = () => [...block().querySelectorAll('.remote-computers li')]
   assert.equal(rows().length, 2)
-  assert.match(rows()[0]!.textContent!, /^Dana · Orgtree desktop \(LAPTOP\) · added .+ · connected since .+Revoke$/)
-  assert.match(rows()[1]!.textContent!, /^Orgtree desktop \(STUDIO\) · added .+ · last seen .+Revoke$/, 'a computer nobody renamed is named once')
+  assert.match(rows()[0]!.textContent!, /^Org access Dana · Orgtree desktop \(LAPTOP\) · added .+ · connected since .+Revoke$/)
+  assert.match(rows()[1]!.textContent!, /^Org access Orgtree desktop \(STUDIO\) · added .+ · last seen .+Revoke$/, 'a computer nobody renamed is named once')
   assert.equal(rows()[0]!.querySelector('[data-streamer-field="ip"]')!.textContent, 'Orgtree desktop (LAPTOP)', 'its own name is a host field')
   assert.equal(rows()[0]!.querySelector('[data-streamer-field="external"]')!.textContent, 'Dana')
   // Revoke asks first, and says what goes
@@ -296,6 +298,47 @@ test('a No at the prompt leaves the switch off and says so; a door that cannot s
   }
 })
 
+test('a key for a script: named, made after what it needs is on, shown once', async (t) => {
+  let on = false, local = false
+  const now = (): RemoteAccessView => ({ ...overview(false, shut('none')), tailscale: false, lan: false, local, full: { on, limit: 32, computers: [] } })
+  const w = world(t, (call) => {
+    if (call.method === 'PUT' && call.url === '/api/remote-access') local = true
+    if (call.method === 'PUT' && call.url === '/api/remote-access/full') on = true
+    if (call.url === '/api/remote-access/keys') return { id: 'k1', name: 'Night shift', key: 'f00dfeed' }
+    return { ...now(), refusal: null }
+  })
+  bridge(t, w.log, () => ({ ok: true }))
+  const view = await mountView(<div id="page"><RemoteAccessSettings toast={() => {}} /></div>, (el) => el)
+  t.after(() => view.unmount())
+  const doc = view.el.ownerDocument
+  const button = (text: string) => [...doc.querySelectorAll('button')].find((b) => b.textContent === text) as HTMLButtonElement
+  await w.push({ remotes: [], remote_access: now() })
+  await inAct(() => { button('Create key for a script...').click() })
+  const dialog = () => doc.querySelector('[role="group"][aria-label="Key for a script"]') as HTMLElement
+  assert.match(dialog().textContent!, /can do what you can here/)
+  assert.match(dialog().textContent!, /turns on This computer only and Let computers with full access in/)
+  assert.deepEqual([...dialog().querySelectorAll('b')].map((b) => b.textContent), ['This computer only', 'Let computers with full access in'], 'names of settings stand out')
+  assert.doesNotMatch(dialog().textContent!, /will also listen on/)
+  assert.ok(button('Create key').disabled, 'not without a name and a yes')
+  const name = dialog().querySelector('input[aria-label="Name"]') as HTMLInputElement
+  await inAct(() => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(name), 'value')!.set!.call(name, ' Night shift ')
+    name.dispatchEvent(new window.Event('input', { bubbles: true }))
+  })
+  assert.ok(button('Create key').disabled)
+  await inAct(() => { (dialog().querySelector('.access-sure input') as HTMLInputElement).click() })
+  w.log.length = 0
+  await inAct(() => { button('Create key').click() })
+  await inAct(() => flush(30))
+  assert.deepEqual(w.log, ['PUT /api/remote-access', 'GET /api/remote-access?fresh=1', 'PUT /api/remote-access/full', 'POST /api/remote-access/keys'], 'Windows is asked nothing')
+  assert.deepEqual(w.calls.at(-1)!.body, { name: 'Night shift' })
+  const key = [...dialog().querySelectorAll('.chip')].find((el) => el.textContent === 'f00dfeed')!
+  assert.equal(key.getAttribute('data-streamer-field'), 'secret')
+  assert.match(dialog().textContent!, /http:\/\/127\.0\.0\.1:7431/)
+  await inAct(() => { button('Done').click() })
+  assert.ok(!doc.body.innerHTML.includes('f00dfeed'), 'shown once')
+})
+
 test('Add a computer: the address, a code that is shown once, both in one line; or a computer that is already known', async (t) => {
   const studio = computer({ id: 'c2', name: 'Orgtree desktop (STUDIO)', label: 'Lee', orgs: ['beta'], connected: false, connected_since: null })
   let known = [studio]
@@ -343,7 +386,7 @@ test('Add a computer: the address, a code that is shown once, both in one line; 
   // a computer that already has another organization here: this one at once, with no code
   const list = () => [...dialog().querySelectorAll('.remote-computers li')]
   assert.equal(list().length, 1)
-  assert.match(list()[0]!.textContent!, /^Lee · Orgtree desktop \(STUDIO\) · added .+Give access$/)
+  assert.match(list()[0]!.textContent!, /^Org access Lee · Orgtree desktop \(STUDIO\) · added .+Give access$/)
   w.log.length = 0
   await inAct(() => { button('Give access', dialog()).click() })
   await inAct(() => flush(10))

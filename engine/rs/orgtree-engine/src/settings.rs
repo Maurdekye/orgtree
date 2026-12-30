@@ -28,6 +28,12 @@ impl AppSettings {
         AppSettings { snapshot: ArcSwap::from_pointee(initial) }
     }
 
+    /// Another document, as a save publishes one.
+    #[cfg(test)]
+    pub(crate) fn publish_for_tests(&self, next: Value) {
+        self.snapshot.store(Arc::new(next));
+    }
+
     #[nolog]
     pub fn get(&self) -> Arc<Value> {
         self.snapshot.load_full()

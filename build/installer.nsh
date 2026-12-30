@@ -2048,6 +2048,18 @@ orgtreeSilentElevateDone:
   WriteRegStr SHELL_CONTEXT "Software\Classes\Orgtree.MailhubInvite\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
   WriteRegStr SHELL_CONTEXT "Software\Classes\Orgtree.MailhubInvite\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
   WriteRegStr SHELL_CONTEXT "Software\Classes\.mailhub-invite\OpenWithProgids" "Orgtree.MailhubInvite" ""
+  # Invites to another computer's Orgtree (USER 2026-12-29 m8604b4a460f3). Nothing but Orgtree opens these two, so
+  # it is their default too.
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Orgtree.OrgInvite" "" "Orgtree invite (org access)"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Orgtree.OrgInvite\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Orgtree.OrgInvite\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  WriteRegStr SHELL_CONTEXT "Software\Classes\.org-invite" "" "Orgtree.OrgInvite"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\.org-invite\OpenWithProgids" "Orgtree.OrgInvite" ""
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Orgtree.OrgtreeInvite" "" "Orgtree invite (full access)"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Orgtree.OrgtreeInvite\DefaultIcon" "" "$INSTDIR\${APP_EXECUTABLE_FILENAME},0"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\Orgtree.OrgtreeInvite\shell\open\command" "" '"$INSTDIR\${APP_EXECUTABLE_FILENAME}" "%1"'
+  WriteRegStr SHELL_CONTEXT "Software\Classes\.orgtree-invite" "" "Orgtree.OrgtreeInvite"
+  WriteRegStr SHELL_CONTEXT "Software\Classes\.orgtree-invite\OpenWithProgids" "Orgtree.OrgtreeInvite" ""
   System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
   !endif
   !ifndef ORGTREE_DEV_CHANNEL
@@ -2089,6 +2101,18 @@ orgtreeSilentElevateDone:
   ${unless} ${isUpdated}
     DeleteRegValue SHELL_CONTEXT "Software\Classes\.mailhub-invite\OpenWithProgids" "Orgtree.MailhubInvite"
     DeleteRegKey SHELL_CONTEXT "Software\Classes\Orgtree.MailhubInvite"
+    ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\.org-invite" ""
+    ${if} $R0 == "Orgtree.OrgInvite"
+      DeleteRegValue SHELL_CONTEXT "Software\Classes\.org-invite" ""
+    ${endif}
+    DeleteRegValue SHELL_CONTEXT "Software\Classes\.org-invite\OpenWithProgids" "Orgtree.OrgInvite"
+    DeleteRegKey SHELL_CONTEXT "Software\Classes\Orgtree.OrgInvite"
+    ReadRegStr $R0 SHELL_CONTEXT "Software\Classes\.orgtree-invite" ""
+    ${if} $R0 == "Orgtree.OrgtreeInvite"
+      DeleteRegValue SHELL_CONTEXT "Software\Classes\.orgtree-invite" ""
+    ${endif}
+    DeleteRegValue SHELL_CONTEXT "Software\Classes\.orgtree-invite\OpenWithProgids" "Orgtree.OrgtreeInvite"
+    DeleteRegKey SHELL_CONTEXT "Software\Classes\Orgtree.OrgtreeInvite"
     System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
   ${endunless}
   !endif

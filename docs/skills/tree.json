@@ -3427,6 +3427,10 @@
     {
      "file": "apps/desktop/renderer/src/shell/remotes.tsx",
      "label": "Organizations"
+    },
+    {
+     "file": "apps/desktop/renderer/src/shell/remotes.tsx",
+     "label": "Access"
     }
    ]
   },
@@ -4520,6 +4524,7 @@
     "app-default-org-settings",
     "app-backups",
     "app-remote-access",
+    "app-invite-files",
     "app-other-programs",
     "app-developer",
     "app-keyboard-shortcuts",
@@ -5863,6 +5868,126 @@
    ]
   },
   {
+   "path": "orgtree-app/app-settings/app-invite-files",
+   "name": "orgtree-app-invite-files",
+   "level": 3,
+   "kind": "setting",
+   "registered": false,
+   "covers": [
+    "api:remote-access-invites",
+    "screen:create-invite-file",
+    "screen:orgtree-invite-dialog"
+   ],
+   "purpose": "Invite files for another computer's Orgtree: *.org-invite (org access) and *.orgtree-invite (full access); creating them on a desktop or a headless engine, opening and revoking them.",
+   "must_cover": [
+    "the two kinds and what each gives",
+    "creating one on a desktop and on a headless engine",
+    "opening one, adding to and upgrading a connection, and what each refusal means",
+    "agents never create or use one"
+   ],
+   "sources": [
+    "apps/desktop/renderer/src/canvas/orgtreeinvitemake.tsx",
+    "apps/desktop/renderer/src/canvas/orgtreeinvite.tsx",
+    "docs/rust-engine/orgtree-invites.md"
+   ],
+   "see_also": [
+    "app-remote-access",
+    "standalone-engine",
+    "homepage"
+   ],
+   "writer": "feeds-hub-delivery-opus",
+   "status": "fixed",
+   "components": [
+    "apps/desktop/renderer/src/canvas/orgtreeinvitemake.tsx#CreateInviteDialog",
+    "apps/desktop/renderer/src/canvas/orgtreeinvite.tsx#OrgtreeInviteDialog"
+   ],
+   "ui_labels": [
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvitemake.tsx",
+     "label": "Valid for"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvitemake.tsx",
+     "label": "Open invites"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvitemake.tsx",
+     "label": "Addresses in the file"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvitemake.tsx",
+     "label": "Tunnel or proxy"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvitemake.tsx",
+     "label": "Note"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvitemake.tsx",
+     "label": "Organizations"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvite.tsx",
+     "label": "File"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvite.tsx",
+     "label": "Note"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvite.tsx",
+     "label": "Valid until"
+    },
+    {
+     "file": "apps/desktop/renderer/src/shell/remotes.tsx",
+     "label": "Invite file"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvitemake.tsx",
+     "label": "Access"
+    },
+    {
+     "file": "apps/desktop/renderer/src/shell/remotes.tsx",
+     "label": "Full access token"
+    },
+    {
+     "file": "apps/desktop/renderer/src/shell/remotes.tsx",
+     "label": "Its app settings"
+    }
+   ],
+   "key_sources": [
+    {
+     "key": "api:remote-access-invites",
+     "file": "apps/desktop/renderer/src/orgtreeinvites.ts",
+     "needles": [
+      "/api/remote-access/invites"
+     ]
+    }
+   ],
+   "ui_dynamic_labels": [
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvite.tsx",
+     "component": "InviteDonePage",
+     "label": "o.name"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvite.tsx",
+     "component": "OrgtreeInviteDialog",
+     "label": "full ? 'Organizations now' : 'Organizations'"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvite.tsx",
+     "component": "OrgtreeInviteDialog",
+     "label": "look.addresses.length === 1 ? 'Address' : 'Addresses'"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/orgtreeinvite.tsx",
+     "component": "OrgtreeInviteDialog",
+     "label": "look.install.kind === 'headless' ? 'Orgtree engine' : 'Computer'"
+    }
+   ]
+  },
+  {
    "path": "orgtree-app/app-settings/app-remote-access",
    "name": "orgtree-app-remote-access",
    "level": 3,
@@ -5957,6 +6082,34 @@
     {
      "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
      "label": "Stop all remote access"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "By hand"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "Key for a script"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "Key"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "Name"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "Computers with full access"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "Invite with full access"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/remoteaccess.tsx",
+     "label": "Let computers with full access in"
     }
    ],
    "key_sources": [
@@ -8354,6 +8507,10 @@
     {
      "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
      "label": "Hub name"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",
+     "label": "Short name"
     },
     {
      "file": "apps/desktop/renderer/src/canvas/hosthub.tsx",

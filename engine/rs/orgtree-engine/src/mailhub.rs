@@ -209,7 +209,7 @@ async fn ensure_database(cluster: &crate::pg::Cluster) -> anyhow::Result<HubDb> 
 }
 
 fn default_config() -> Value {
-    json!({ "version": 2, "port": DEFAULT_PORT, "bind": "127.0.0.1", "name": "", "retention_days": null,
+    json!({ "version": 2, "port": DEFAULT_PORT, "bind": "127.0.0.1", "name": "", "slug": "", "retention_days": null,
             "org_retention_days": 45, "public_listener": false, "public_scope": "all", "max_attachment_bytes": DEFAULT_ATTACHMENT_MAX,
             "secure": false, "translation": default_translation() })
 }
@@ -297,6 +297,14 @@ pub fn validate(raw: &Value) -> Result<Value, String> {
     if name.contains(['\r', '\n', '\0']) {
         return Err("name must be a single line".into());
     }
+    // the hub's short name in feed mentions (Mail hub 2.14.0); empty: the hub makes one from its name
+    let slug = match o.get("slug") {
+        None | Some(Value::Null) => "",
+        Some(v) => v.as_str().map(str::trim).ok_or("slug must be text")?,
+    };
+    if !slug.is_empty() && !crate::domain::hub_names::valid_hub_slug(slug) {
+        return Err(crate::domain::hub_names::HUB_SLUG_RULE.into());
+    }
     let retention = match o.get("retention_days") {
         None | Some(Value::Null) => Value::Null,
         Some(v) => json!(v
@@ -329,7 +337,7 @@ pub fn validate(raw: &Value) -> Result<Value, String> {
         Some(v) => v.as_bool().ok_or("secure must be a boolean")?,
     };
     let translation = validate_translation(o.get("translation"))?;
-    let mut out = json!({ "version": 2, "port": port, "bind": bind, "name": name, "retention_days": retention,
+    let mut out = json!({ "version": 2, "port": port, "bind": bind, "name": name, "slug": slug, "retention_days": retention,
                           "org_retention_days": org_retention, "public_listener": public, "public_scope": scope,
                           "max_attachment_bytes": attachment_max, "secure": secure, "translation": translation });
     if let Some(m) = o.get("migrated").filter(|m| m.is_object()) {
@@ -378,6 +386,47 @@ fn config_from(saved: &Value) -> Value {
         tracing::warn!(error = %e, "mailhub-hosting.json is invalid; using the defaults until it is saved again");
         default_config()
     })
+}
+
+/// What the hub is called, for its process (Mail hub 2.14.0): the name the user gave it, else this computer's, which
+/// the hub is told apart by `HUB_NAME_FROM`: a name typed later replaces a short name made from it, and mail never
+/// tells it to others. `HUB_SLUG`: the short name the user set. A hub never fails to start for its name here.
+#[nolog]
+fn name_env(cfg: &Value, computer: &str) -> [(&'static str, Option<String>); 4] {
+    let text = |k: &str| Some(cfg[k].as_str().unwrap_or("").trim().to_string()).filter(|s| !s.is_empty());
+    let typed = text("name");
+    [
+        ("HUB_NAME_FROM", typed.is_none().then(|| "computer".to_string())),
+        ("HUB_NAME", typed.or_else(|| Some(computer.to_string()))),
+        ("HUB_SLUG", text("slug")),
+        ("HUB_SLUG_FALLBACK", Some("mail-hub".to_string())),
+    ]
+}
+
+#[nolog]
+fn set_name_env(cmd: &mut Command, cfg: &Value) {
+    for (k, v) in name_env(cfg, &computer_name()) {
+        match v {
+            Some(v) => cmd.env(k, v),
+            None => cmd.env_remove(k),
+        };
+    }
+}
+
+/// This computer's name, never empty.
+#[nolog]
+fn computer_name() -> String {
+    let clean = |s: String| Some(s.chars().filter(|c| !c.is_control()).collect::<String>().trim().to_string()).filter(|s| !s.is_empty());
+    #[cfg(windows)]
+    let raw = std::env::var("COMPUTERNAME").ok();
+    #[cfg(unix)]
+    let raw = {
+        let mut buf = [0u8; 256];
+        // SAFETY: the buffer is ours and one byte longer than the length given, so it stays NUL-terminated
+        let ok = unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len() - 1) } == 0;
+        ok.then(|| String::from_utf8_lossy(&buf[..buf.iter().position(|b| *b == 0).unwrap_or(buf.len())]).into_owned())
+    };
+    raw.and_then(clean).unwrap_or_else(|| "Mail hub".into())
 }
 
 #[logged]
@@ -613,7 +662,6 @@ async fn start_now(engine: &Arc<Engine>) {
         .env("HUB_DATA", &data)
         .env("HUB_PORT", port.to_string())
         .env("HUB_BIND", &bind)
-        .env("HUB_NAME", cfg["name"].as_str().unwrap_or(""))
         .env("HUB_MAX_FILE_BYTES", cfg["max_attachment_bytes"].to_string())
         .env("HUB_RUNTIME_CONFIG_FILE", engine.cfg.path("mailhub-upload-limit.json"))
         // Mail hub 2.10.0: access token enforcement (off by default)
@@ -636,6 +684,7 @@ async fn start_now(engine: &Arc<Engine>) {
         .env_remove("ELECTRON_RUN_AS_NODE")
         .stdin(Stdio::null())
         .kill_on_drop(true);
+    set_name_env(&mut cmd, &cfg);
     match log.try_clone() {
         Ok(out) => {
             cmd.stdout(out).stderr(log);
@@ -816,7 +865,7 @@ pub async fn hosting(engine: &Arc<Engine>) -> Value {
         Vec::new()
     };
     let mut out = json!({
-        "version": 2, "port": port, "bind": cfg["bind"], "name": cfg["name"], "retention_days": cfg["retention_days"],
+        "version": 2, "port": port, "bind": cfg["bind"], "name": cfg["name"], "slug": cfg["slug"].as_str().unwrap_or(""), "retention_days": cfg["retention_days"],
         "org_retention_days": cfg["org_retention_days"], "public_listener": cfg["public_listener"],
         "public_scope": cfg["public_scope"], "max_attachment_bytes": cfg["max_attachment_bytes"],
         "secure": cfg["secure"].as_bool().unwrap_or(false),
@@ -825,7 +874,7 @@ pub async fn hosting(engine: &Arc<Engine>) -> Value {
         "status": {
             "running": st.running, "healthy": health.is_some(), "address": address,
             "exposed": exposed, "addresses": own_addresses(port, exposed, st.door.as_deref(), &others),
-            "hub_name": h["name"], "hub_version": h["version"], "hub_id": h["hub_id"],
+            "hub_name": h["name"], "hub_slug": h["slug"], "hub_version": h["version"], "hub_id": h["hub_id"],
             "orgs": h["orgs"], "queued": h["queued"],
             "secure": h["secure"], "supports_secure_hubs": supports_secure_hubs,
             // Mail hub 2.4.0's own count: state (ok, no_key, key_refused, off) and this month's spend
@@ -987,8 +1036,6 @@ async fn cli_json(engine: &Engine, args: &[String]) -> Result<Value, String> {
         .env("HUB_DATA", &data)
         .env("HUB_DATABASE_URL", &db.url)
         .env("HUB_DATABASE_PASSWORD", &db.password)
-        // an invite file names the hub, as its running process does
-        .env("HUB_NAME", engine.hub.hosting_config()["name"].as_str().unwrap_or(""))
         .env_remove("ORGTREE_V2_TOKEN")
         .env_remove("ORGTREE_DATA")
         .env_remove("ELECTRON_RUN_AS_NODE")
@@ -996,6 +1043,8 @@ async fn cli_json(engine: &Engine, args: &[String]) -> Result<Value, String> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    // an invite file names the hub, as its running process does
+    set_name_env(&mut cmd, &engine.hub.hosting_config());
     crate::winproc::no_window(&mut cmd);
     let output = tokio::time::timeout(Duration::from_secs(15), cmd.output())
         .await
@@ -1397,6 +1446,30 @@ pub async fn find_token_by_invite(engine: &Arc<Engine>, invite_id: &str) -> Opti
 #[cfg(test)]
 mod translation_tests {
     use super::*;
+
+    /// Mail hub 2.14.0: the hub is always given a name, and told when it is only the computer's.
+    #[test]
+    fn the_hub_is_told_its_name_and_short_name() {
+        let env = |cfg: Value| name_env(&validate(&cfg).unwrap(), "NICK-PC").into_iter().collect::<std::collections::HashMap<_, _>>();
+        let unnamed = env(json!({ "name": "  " }));
+        assert_eq!((unnamed["HUB_NAME"].as_deref(), unnamed["HUB_NAME_FROM"].as_deref()), (Some("NICK-PC"), Some("computer")));
+        assert_eq!((unnamed["HUB_SLUG"].as_deref(), unnamed["HUB_SLUG_FALLBACK"].as_deref()), (None, Some("mail-hub")));
+        let named = env(json!({ "name": "Star Hub", "slug": " galaxy " }));
+        assert_eq!((named["HUB_NAME"].as_deref(), named["HUB_NAME_FROM"].as_deref()), (Some("Star Hub"), None));
+        assert_eq!((named["HUB_SLUG"].as_deref(), named["HUB_SLUG_FALLBACK"].as_deref()), (Some("galaxy"), Some("mail-hub")));
+        assert!(!computer_name().is_empty());
+    }
+
+    #[test]
+    fn hosting_takes_a_valid_short_name_only() {
+        assert_eq!(default_config(), validate(&json!({})).unwrap(), "a file from before it reads as none set, and starts nothing again");
+        assert_eq!(validate(&json!({ "slug": "star-hub" })).unwrap()["slug"], "star-hub");
+        assert_eq!(validate(&json!({ "slug": null })).unwrap()["slug"], "");
+        for bad in ["Star Hub", "star_hub", "deadbeef", "a--b", &"a".repeat(33)] {
+            assert!(validate(&json!({ "slug": bad })).unwrap_err().contains("short name is 1 to 32"), "{bad}");
+        }
+        assert!(validate(&json!({ "slug": 7 })).is_err());
+    }
 
     #[test]
     fn hosting_keeps_the_translation_settings() {

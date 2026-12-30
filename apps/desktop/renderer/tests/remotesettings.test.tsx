@@ -12,9 +12,6 @@ import assert from 'node:assert/strict'
 import { AccountsPanel } from '../src/canvas/accounts'
 import { remoteFeed, remoteView } from './remotefeed.fixture'
 
-const NOTE = 'These settings belong to Galaxy, the remote engine this organization runs on. '
-  + 'Tabs and groups marked “This computer” belong to this app on this computer.'
-
 async function settings(t: TestContext, remote: boolean) {
   const feed = remoteFeed(t, (url, init) => {
     const method = init?.method || 'GET'
@@ -52,7 +49,9 @@ test('a local window’s App settings carries no remote note and no "This comput
 test('a remote window’s App settings says whose settings these are and marks what is this computer’s', async t => {
   const s = await settings(t, true)
   const note = s.note()
-  assert.equal(note?.textContent, NOTE)
+  assert.match(note!.textContent!, /^\s*These settings belong to Galaxy, not to this computer\./)
+  assert.match(note!.textContent!, /Full access.*What you change here changes Galaxy\..*marked “This computer” belong to this app on this computer/)
+  assert.equal(document.querySelector('.acct-panel h3')!.textContent, 'App settings of Galaxy')
   assert.equal(note?.getAttribute('role'), 'note')
   // whole tabs that belong to this app on this computer
   assert.deepEqual(s.scopes, { Providers: '', Harnesses: '', Runtime: '', Display: '', Streaming: 'this computer',

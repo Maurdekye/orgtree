@@ -63,8 +63,8 @@ async fn own_subscription(engine: &Arc<Engine>, caller: &Caller, raw: &str) -> R
     let found: Vec<FeedRef> = rows
         .iter()
         .map(|r| FeedRef { hub: r.get(0), hub_id: r.get::<_, Option<String>>(1).unwrap_or_default(), slug: r.get(2) })
-        .filter(|f| hub.as_deref().map_or(true, |h| feeds::hub_key(&f.hub_id).starts_with(h)))
         .collect();
+    let found = feeds::named_among(engine, caller.org_id, hub.as_deref(), &slug, found)?;
     match found.len() {
         0 => Ok(None),
         1 => Ok(found.into_iter().next()),
@@ -136,7 +136,7 @@ async fn feed_of(engine: &Arc<Engine>, caller: &Caller, args: &Value, own: &Opti
         return Ok(f.clone());
     }
     let Some(raw) = text(args, "feed")? else {
-        crate::refuse!(BadRequest, "feed is required: @feed:<hub>/<slug>, where <hub> is the hub's short id (8 to 32 hex digits); the slug alone works when only one of the org's hubs has it");
+        crate::refuse!(BadRequest, "feed is required: @feed:<hub>/<slug>, where <hub> is the hub's short name, as orgtree_feed action=list shows it; the slug alone works when only one of the org's hubs has it");
     };
     let (hub, slug) = feeds::parse_ref(raw)?;
     feeds::locate(engine, caller.org_id, hub.as_deref(), &slug, false).await
@@ -240,6 +240,18 @@ pub(crate) fn page_json(feed: &str, page: &ReadPage, unread_only: bool, lines: &
         }
     }
     Value::Object(o)
+}
+
+/// Says below each post of a page (`posts`) when a feed mention in it may name another hub (`hub_names::note`); the org's
+/// own posts are its own text.
+#[nolog]
+fn note_mentions(engine: &Engine, org: i64, f: &FeedRef, page: &mut Value) {
+    for p in page["posts"].as_array_mut().into_iter().flatten().filter(|p| p.get("by").is_none()) {
+        let (Some(body), Some(from)) = (p["body"].as_str(), p["from"].as_str()) else { continue };
+        if let Some(n) = crate::domain::hub_names::note(engine, org, body, from, Some(&f.hub)) {
+            p["mention_note"] = json!(n);
+        }
+    }
 }
 
 #[nolog]
@@ -415,7 +427,8 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
             }
             let page = feeds::read(engine, org, me, &f, feeds::ReadArgs { cursor: text(args, "cursor")?.map(str::to_owned), unread_only, limit, ours: flag(args, "ours")?.unwrap_or(false) }).await?;
             let name = feeds::ref_text(engine, org, &f).await;
-            let out = page_json(&name, &page, unread_only, &mut lines);
+            let mut out = page_json(&name, &page, unread_only, &mut lines);
+            note_mentions(engine, org, &f, &mut out);
             done(out, lines)
         })
         .await,
@@ -434,6 +447,7 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
             .await?;
             let name = feeds::ref_text(engine, org, &f).await;
             let mut out = page_json(&name, &s.page, unread_only.unwrap_or(true), &mut lines);
+            note_mentions(engine, org, &f, &mut out);
             let mut said = subscribe_said(&s.was, s.was_choices, s.choices, s.org_references_only, references_only == Some(false));
             if own.is_some() {
                 said.push_str(" You have this feed through a feed thread, so only a reply to a post you wrote yourself counts as a reply.");
@@ -706,6 +720,7 @@ pub(crate) async fn post(engine: &Arc<Engine>, caller: &Caller, args: &Value, fo
     if !sent.subscribed {
         if let Some(posts) = &sent.posts {
             out["posts"] = Value::Array(posts.iter().map(|p| post_json(&name, p)).collect());
+            note_mentions(engine, org, &f, &mut out);
             if let Some(n) = sent.more { out["more"] = json!(n); }
             if let Some(u) = &sent.more_unread { out["more_unread"] = unread_json_in(u, Some(name.as_str()), &mut lines); }
             if let Some(n) = sent.more_unread.as_ref().and_then(exact).filter(|n| *n > 0) {
@@ -823,6 +838,7 @@ pub(crate) async fn run_as_user(engine: &Arc<Engine>, org: &Arc<crate::orgs::Org
                 v
             }).collect();
             let mut out = json!({"feed": name, "posts": posts, "more": page.more});
+            note_mentions(engine, o, &f, &mut out);
             if let Some(n) = page.newer { out["newer"] = json!(n); }
             if let Some(c) = &page.before_cursor { out["before_cursor"] = json!(c); }
             Done::json(&out)

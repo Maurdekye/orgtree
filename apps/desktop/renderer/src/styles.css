@@ -7548,6 +7548,22 @@ svg.MuiSvgIcon-root {
 .filecard.invitecard { font-family: inherit; line-height: inherit; text-align: left; }
 .invitecard .fc-body { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 0; }
 .invitecard .fc-note { margin-top: 0; }
+/* the two kinds of access to another computer's Orgtree (canvas/accessbadge.tsx): the words and the icon say it, colour only helps */
+.badge.access-badge { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; flex: none; }
+.badge.access-badge.access-full { color: var(--warn, #e5c07b); border-color: var(--warn, #e5c07b); }
+.org-remote-head .access-badge, .org-name .access-badge { font-size: 9.5px; padding: 0 6px; margin-left: 4px; }
+.orgtree-invitecard.full { border-color: var(--warn, #e5c07b); }
+.orgtree-invitecard.full > .fc-ico { color: var(--warn, #e5c07b); }
+.orgtree-invite-gives { line-height: 1.7; }
+.orgtree-invite.full .orgtree-invite-gives { border-left: 3px solid var(--warn, #e5c07b); padding-left: 10px; }
+.orgtree-invite-addresses { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.orgtree-invite-means { margin: 0; padding-left: 18px; line-height: 1.6; }
+.access-choice { display: grid; gap: 6px; }
+.access-choice label, .access-sure { display: flex; align-items: baseline; gap: 6px; }
+.orgtree-invite-orgs { list-style: none; margin: 0; padding: 0; }
+.orgtree-full-warning { display: flex; gap: 6px; align-items: flex-start; }
+.orgtree-full-warning > svg { flex: none; margin-top: .15em; }
+.remote-by-hand { margin: 10px 0 0; }
 .inv-line { display: flex; align-items: baseline; gap: 5px; overflow-wrap: anywhere; min-width: 0; }
 .inv-line > svg { flex: none; align-self: flex-start; margin-top: .2em; color: var(--ok); }
 .inv-line.open > svg { color: var(--warn, #e5c07b); }
@@ -8790,7 +8806,9 @@ html.mobile .md table { display: block; overflow-x: auto; max-width: 100%; }
   color: var(--dim); border: 1px solid var(--line); border-radius: 8px;
   padding: 0 6px; font-size: 9.5px; font-weight: 400;
 }
-.settings-remote-note { margin: 0; }
+.settings-remote-note { margin: 0; padding: 8px 10px; border: 1px solid var(--warn, currentColor); border-radius: 6px; }
+.settings-remote-note p { margin: 0; }
+.settings-remote-note p + p { margin-top: 4px; }
 .app-settings-panel:not([hidden]) {
   display: flex; flex-direction: column; gap: 15px;
 }
@@ -11696,6 +11714,11 @@ button.remote-files-name:hover, button.remote-files-name:focus-visible { color: 
 .backup-orgs li > :first-child, .backup-files li > :nth-child(2) { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; }
 .backup-path .linklike, .backup-files .linklike { background: none; border: 0; padding: 0; color: inherit; text-decoration: underline; cursor: pointer; font: inherit; }
 .backup-path { font-size: 12.5px; overflow-wrap: anywhere; }
+
+/* one style pass without animations, so that all start anew (slowmotion.ts) */
+html.motion-restart *,
+html.motion-restart *::before,
+html.motion-restart *::after { animation: none !important; }
 
 /* Pause CSS animations in natively hidden/minimized main windows (e.g. keepForPanels
    with backgroundThrottling=false) so off-screen windows stop driving compositor swaps

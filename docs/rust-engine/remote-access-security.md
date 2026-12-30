@@ -148,6 +148,30 @@ connections to other engines and every client record but the member's own stay i
    organization off. The computer may remove its own record.
 5. Nothing rotates by itself. A token lives until revoked.
 
+## Invite files and full access (4.20.0)
+
+Design: [orgtree-invites.md](orgtree-invites.md).
+
+- **Two requests need no token** (`/api/orgtree-invite/hello`, `/redeem`; `Scope::Stranger`). They are POSTs, refuse an
+  `Origin`, take at most 4 KB, and count an invite that was never made, or a wrong code, like a wrong token. `hello` tells
+  whoever knows an invite's id the names of its organizations and proves the maker; it never reveals the code.
+- **A connection's own token goes only to its own address, or to one that proved it knows the token** (`knows`; the
+  maker signs only for addresses its owner put in the invite). What is left is plain `http`: the proof names an address, and
+  on another network somebody else can hold that address. Whoever opens a genuine invite there, with a private `http`
+  address in it, may reach that computer; it can pass the questions on to the real one and get a valid proof, and with it
+  the code and the token. On networks that aren't yours, `https` or a Tailscale address is the safe one.
+- **The code is a bearer secret** for up to 7 days instead of 15 minutes, in a file that travels through chats and mail.
+  What answers that: one use, one computer, taking it back, hashes only on disk, bodies out of the log, and the code goes
+  only to the address that proved it made the invite. On plain http somebody listening on the network can still read it.
+- **Full access is the owner's account**, more plainly than org access: the provider sign-ins and every organization. It is
+  off until the owner switches it on, has its own list, and is refused by default (`FULL`, `NEVER` in `member.rs`).
+  Look at `NEVER` first: nothing there may let a computer keep or widen its own access, or let another one in.
+- **A computer with full access can still run commands** through an agent as the owner's account, and so could reach the
+  files of remote access itself. The table is scoping here too, not a wall.
+- **A key for a script** is full access without an end date, made by the owner alone and kept by them in a file. Every
+  program of the owner's account can read that file, an agent that runs commands included. The door can't tell them apart.
+- **Changing or ending access** closes the computer's connections, so the next request is judged anew.
+
 ## What to look at first
 
 - `remote_access/mod.rs` `admit`: the whole of the door's guard, about 80 lines.

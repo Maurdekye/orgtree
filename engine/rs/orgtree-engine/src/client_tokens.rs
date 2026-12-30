@@ -30,9 +30,10 @@ const LABEL_VERSION: u8 = 3;
 /// What a named client token may do. `Viewer` is read-only for one org
 /// (`http/viewer.rs` lists its routes). The bootstrap key is always `Full`.
 ///
-/// `Member` and `Invitation` exist only on a hosting desktop's remote door
+/// `Member` and `Invitation` are a hosting desktop's, at its remote door
 /// (`remote_access/`): a computer the owner let in, and the one-time code that
-/// lets one in. A standalone engine never makes either.
+/// lets one in. A standalone engine has members too, let in with an invite to
+/// single organizations (`invites/`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Scope {
     Full,
@@ -40,10 +41,16 @@ pub enum Scope {
     /// The API inside the organizations it was given (their uuids) and no
     /// app-wide write (`remote_access/member.rs` lists its routes): scoping,
     /// not a wall, since its agents run with the owner's rights.
-    Member { orgs: Vec<String>, client_id: String },
+    ///
+    /// `full`: a computer with full access to a hosting desktop. Then `orgs` are all there are, and the app's
+    /// settings are its to read and change (`remote_access/member.rs` `FULL`).
+    Member { orgs: Vec<String>, client_id: String, full: bool },
     /// It reads `/api/desktop/alive` and `/api/host` and makes one client for
     /// this organization (its uuid).
     Invitation { org: String },
+    /// No token at all: one of the two requests of somebody who holds an invite file
+    /// (`invites/api.rs` `stranger`), whose handlers look at the invite themselves.
+    Stranger,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -190,6 +197,11 @@ impl Registry {
     pub fn is_key(&self, token: &str) -> bool {
         let hash = hash(token);
         self.clients.lock().is_ok_and(|clients| clients.iter().any(|client| constant_eq(client.record.hash.as_bytes(), hash.as_bytes())))
+    }
+
+    /// The hash of a client's token, for a proof that this engine knows it (`invites::knows`). It never leaves the engine.
+    pub fn hash_of(&self, id: &str) -> Option<String> {
+        self.clients.lock().ok()?.iter().find(|client| client.record.id == id).map(|client| client.record.hash.clone())
     }
 
     /// Set or clear (`None`) what other people see for one client. Not part of

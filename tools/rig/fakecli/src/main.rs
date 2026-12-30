@@ -1151,6 +1151,12 @@ fn main() {
         agy_acp::run(&raw)
     } else if stem == "agy" && agy::background_control(&raw) {
         0
+    } else if raw.first().map(String::as_str) == Some("acp-hold") {
+        // memory in use, so that ending it takes a moment, as with the real one
+        let used = vec![1u8; 256 << 20];
+        std::thread::sleep(std::time::Duration::from_secs(120));
+        std::hint::black_box(used);
+        0
     } else if raw.first().map(String::as_str) == Some("acp") {
         acp::run()
     } else if raw.iter().any(|a| a == "app-server") {

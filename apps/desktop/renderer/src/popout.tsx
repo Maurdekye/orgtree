@@ -15,6 +15,7 @@ import { isMobile } from './mobile'
 import { initiatingDocument, keepWorking, noteActionDocument, openSurfaces, pendingRestart, registerWindow, reloadWindows, returnWindows, subscribeWindows, windowRevision } from './windowlife'
 import type { BorrowedSurface } from './windowlife'
 import { followRainbowWindow } from './rainbow'
+import { followSlowMotion } from './slowmotion'
 import { protectStreamerDocument } from './streamer'
 import { installSelectKeys } from './selectkeys'
 
@@ -789,6 +790,8 @@ export function MovableSurface({ kind, title, org = null, editable = true, child
         const root = d.documentElement
         const hue = root.style.getPropertyValue('--rainbow-accent')
         root.className = document.documentElement.className
+        // that marker is about the MAIN window (mainwindow.ts); copied, it stopped every spinner here while that was minimized
+        root.classList.remove('win-hidden')
         root.style.cssText = document.documentElement.style.cssText
         // the visual theme's light-surface rules key on this attribute (styles.css)
         const theme = document.documentElement.dataset.visualTheme
@@ -835,6 +838,7 @@ export function MovableSurface({ kind, title, org = null, editable = true, child
       }
       syncStyles()
       cleanups.current.push(followRainbowWindow(w))
+      cleanups.current.push(followSlowMotion(w, () => !d.hidden))
       const observer = new MutationObserver(records => {
         if (transaction !== epoch.current) return
         try {

@@ -1,5 +1,6 @@
 // canvas/invitefiledialog.tsx — Confirm & address-first modal for opening a
-// `.mailhub-invite` file (OS double-click via held `open-invite-file` event,
+// `.mailhub-invite` file, and the host both kinds of invite open through (`.org-invite` and `.orgtree-invite`:
+// canvas/orgtreeinvite.tsx) (OS double-click via held `open-invite-file` event,
 // or in-app import of an address-less invite file).
 //
 // USER rulings 2026-12-15 (mfe3078c9babc, mee4bf758c437, md7d75b5017b3;
@@ -14,11 +15,13 @@
 import { useEffect, useState } from 'react'
 import { acceptHubInviteFile, listOrgs } from '../api'
 import { onHeldEvent } from '../events/heldbus'
-import { formatInviteExpiry, parseInviteFilePreview, strangersText, type ParsedInvitePreview } from '../lib/inviteFile'
+import { formatInviteExpiry, isInviteFileName, readBrowserInviteFile, parseInviteFilePreview, strangersText, type ParsedInvitePreview } from '../lib/inviteFile'
 import type { OrgListEntry } from '../types'
 import { SurfaceDocumentOwner } from '../popout'
 import { ProviderDialog } from './providerdialog'
 import { SetBlock, SetRow } from './settingskit'
+import { isOrgtreeInviteName, INVITE_MAX_BYTES } from '../orgtreeinvites'
+import { OrgtreeInviteDialog } from './orgtreeinvite'
 
 export interface InviteFileDialogRequest {
   fileName?: string
@@ -38,6 +41,13 @@ const OPEN_EVENT = 'orgtree:open-invite-file'
 
 export function openInviteFileDialog(req: InviteFileDialogRequest): void {
   window.dispatchEvent(new CustomEvent<InviteFileDialogRequest>(OPEN_EVENT, { detail: req }))
+}
+
+/** What a file the user chose or dropped asks for: its text, or why it cannot be read. */
+export async function requestOfFile(file: File): Promise<InviteFileDialogRequest> {
+  if (file.size > INVITE_MAX_BYTES) return { fileName: file.name, error: `This invite file is too large (maximum ${INVITE_MAX_BYTES / 1024} KiB).` }
+  const read = await readBrowserInviteFile(file)
+  return read.ok ? { fileName: file.name, content: read.text } : { fileName: file.name, error: read.error }
 }
 
 export function InviteFileDialogHost({ defaultOrg, toast }: {
@@ -60,9 +70,24 @@ export function InviteFileDialogHost({ defaultOrg, toast }: {
       stop?.()
     }
   }, [defaultOrg])
+  // an invite file dropped anywhere nothing else takes it (a composer attaches it) is opened
+  useEffect(() => {
+    const files = (e: DragEvent) => !e.defaultPrevented && !!e.dataTransfer?.types.includes('Files')
+    const over = (e: DragEvent) => { if (files(e)) e.preventDefault() }
+    const drop = (e: DragEvent) => {
+      const file = files(e) && e.dataTransfer?.files.length === 1 ? e.dataTransfer.files[0] : null
+      if (!file || !(isInviteFileName(file.name) || isOrgtreeInviteName(file.name))) return
+      e.preventDefault()
+      void requestOfFile(file).then(setReq)
+    }
+    window.addEventListener('dragover', over)
+    window.addEventListener('drop', drop)
+    return () => { window.removeEventListener('dragover', over); window.removeEventListener('drop', drop) }
+  }, [])
 
   if (!req) return null
-  const dialog = <InviteFileDialog
+  const dialog = isOrgtreeInviteName(req.fileName) ? <OrgtreeInviteDialog request={{ fileName: req.fileName, content: req.content, error: req.error }} close={() => setReq(null)} toast={toast} />
+    : <InviteFileDialog
     request={req}
     fallbackOrg={defaultOrg}
     onClose={() => setReq(null)}

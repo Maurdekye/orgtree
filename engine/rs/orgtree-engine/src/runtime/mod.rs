@@ -40,6 +40,7 @@ pub mod muse_thinking;
 pub mod next_turn;
 pub mod opencode;
 pub mod opencode_check;
+pub mod opencode_launches;
 pub mod opencode_mail;
 #[cfg(test)]
 mod opencode_thinking_tests;

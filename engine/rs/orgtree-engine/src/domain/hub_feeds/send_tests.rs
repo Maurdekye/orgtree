@@ -28,7 +28,7 @@ async fn an_agent_posts_and_learns_what_it_has_not_read() {
     let hd = head.clone();
     let hub = fake_hub::start(Arc::new(move |method: &str, path: &str, b: &Value| match (method, path) {
         ("GET", p) if p.starts_with("/api/feeds/resolve") => {
-            (200, json!({ "feed": { "id": "build", "state": { "mode": "off" } }, "head": hd.lock().unwrap().to_string(), "changes": "M1" }))
+            (200, json!({ "feed": { "id": "build", "name": "Build news", "state": { "mode": "off" } }, "head": hd.lock().unwrap().to_string(), "changes": "M1" }))
         }
         // the hub shows the org's own posts too (6 on, from its address)
         ("POST", "/api/feeds/read") => {
@@ -55,6 +55,16 @@ async fn an_agent_posts_and_learns_what_it_has_not_read() {
     assert_eq!((r.post_id.as_str(), r.seq, r.created, r.duplicate, r.subscribed), ("p6", 6, false, false, false));
     assert_eq!(r.unread, Some(Unread::Exact(5)));
     assert!(r.posts.is_none() && r.more.is_none() && r.more_unread.is_none());
+    // a feed that was only posted to gets its name, beside the answer
+    let mut name: Option<String> = None;
+    for _ in 0..100 {
+        name = w.c.query_one("SELECT name FROM ot.hub_feeds WHERE slug = 'build'", &[]).await.unwrap().get(0);
+        if name.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(name.as_deref(), Some("Build news"));
     let sends: Vec<Value> = hub.asked.lock().unwrap().iter().filter(|a| a.1 == "/api/feeds/send").map(|a| a.2.clone()).collect();
     assert_eq!(sends.len(), 1);
     assert_eq!((sends[0]["body"].clone(), sends[0]["reply_to"].clone()), (json!("Ready"), json!("p5")));

@@ -29,7 +29,7 @@ pub async fn org_ws(
     };
     let viewer = matches!(scope, Some(axum::Extension(crate::client_tokens::Scope::Viewer { .. })));
     // a computer a hosting desktop let in: every frame passes `remote_access::shown` first
-    let member = matches!(scope, Some(axum::Extension(crate::client_tokens::Scope::Member { .. })));
+    let member = matches!(scope, Some(axum::Extension(crate::client_tokens::Scope::Member { full: false, .. })));
     ws.on_upgrade(move |socket| run(engine, org, socket, viewer, member))
 }
 

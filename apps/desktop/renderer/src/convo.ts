@@ -1,3 +1,4 @@
+import { STEP_MS, drawnBySoftware } from './slowmotion'
 import type { ReplyContext } from './eventReply'
 import type { DraftAttachment } from './draftstore'
 // convo.ts — ONE conversation model per node, owned outside React.
@@ -746,8 +747,8 @@ function queueLive(e: Entry, p: Partial<Convo>): void {
   const owner = e.ownerVersion
   const fire = () => { if (e.ownerVersion === owner) flushLive(e); else {
     e.live = null; e.liveRaf = null; e.liveTimer = null } }
-  e.liveRaf = requestAnimationFrame(fire)
-  e.liveTimer = setTimeout(fire, LIVE_FLUSH_MS)
+  if (!drawnBySoftware()) e.liveRaf = requestAnimationFrame(fire)
+  e.liveTimer = setTimeout(fire, drawnBySoftware() ? STEP_MS : LIVE_FLUSH_MS)
 }
 
 /** What the next token must build on: the buffer if one is waiting, the

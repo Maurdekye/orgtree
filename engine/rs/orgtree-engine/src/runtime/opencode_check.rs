@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use crate::engine::Engine;
 use crate::providers::{CliStatus, State};
+use crate::runtime::opencode_launches;
 
 /// How long the check of a provider pass waits, so that a slow OpenCode does
 /// not hold up the other providers' results.
@@ -98,13 +99,21 @@ fn update(engine: &Engine, change: impl Fn(&mut State)) {
 
 #[logged]
 async fn check(engine: &Engine, limit: Duration) {
-    let outcome = crate::runtime::opencode::check(engine.cfg.path("profiles").join("opencode-discovery"), limit).await;
+    let outcome = crate::runtime::opencode::check(engine.cfg.path("profiles").join(opencode_launches::DISCOVERY), limit).await;
     match &outcome {
         Outcome::Slow(path) => tracing::warn!(path = %path.display(), waited_s = limit.as_secs(), "OpenCode did not answer in time"),
         Outcome::Broken(path, why) => tracing::warn!(path = %path.display(), why = %why, "OpenCode was found but cannot be used"),
         Outcome::Missing | Outcome::Ready(..) => {}
     }
     update(engine, |s| apply(s, &outcome));
+}
+
+/// Run `work` on the checks' folder while no check runs.
+#[nolog]
+pub async fn between_checks(engine: &Arc<Engine>, work: fn(&Path)) {
+    let _one = engine.providers.opencode_checks.one.lock().await;
+    let profile = engine.cfg.path("profiles").join(opencode_launches::DISCOVERY);
+    let _ = tokio::task::spawn_blocking(move || work(&profile)).await;
 }
 
 /// The OpenCode part of a full provider pass. While the checks after a timeout

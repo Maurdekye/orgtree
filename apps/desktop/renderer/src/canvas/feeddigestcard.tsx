@@ -5,7 +5,8 @@
 // (`RefMdBody`), the kind pill's look for a post's reference tag. Post ids, ISO times and the tool lines stay in
 // the mail's text, which the raw and copy views still show.
 import type { ReactNode } from 'react'
-import { RefChip, splitTypedRefs } from './reflinks'
+import { RefChip, splitTypedRefs, worldWrittenBy } from './reflinks'
+import { parseRef } from './workrefs'
 import type { RefWorld, ResolvedRef } from './reflinks'
 import { HubContactChip } from './agentmentions'
 import { RefMdBody } from './refmd'
@@ -27,7 +28,10 @@ export function FeedDigestHead({ d, world, onOpen }: Props) {
   </span>
 }
 
-function Post({ p, world, onOpen, actor, base }: Props & { p: FeedDigestPost; base: string }) {
+function Post({ d, p, world, onOpen, actor, base }: Props & { p: FeedDigestPost; base: string }) {
+  // the post is its author's text, carried by this feed's hub
+  const via = !p.ours ? world?.feed?.(parseRef(d.feed) ?? { kind: 'feed', org: '', id: d.slug }).hub : null
+  const text = p.ours ? world : worldWrittenBy(world, { from: p.from.startsWith('@') ? p.from : '@net:' + p.from, via })
   return <article className="feed-digest-post">
     <div className="feed-digest-post-head">
       <HubContactChip address={p.from} />
@@ -36,7 +40,7 @@ function Post({ p, world, onOpen, actor, base }: Props & { p: FeedDigestPost; ba
       {p.reply && !p.reasons.includes("replies to your org's post") && <span className="dim">reply</span>}
       {p.reasons.map(r => <span key={r} className="event-row-kind feed-digest-reason">{r}</span>)}
     </div>
-    {p.body.trim() !== '' && <RefMdBody className="event-prose md" html={md(p.body, base)} world={world} onOpen={onOpen} />}
+    {p.body.trim() !== '' && <RefMdBody className="event-prose md" html={md(p.body, base)} world={text} onOpen={onOpen} />}
     {p.partial && <div className="dim feed-digest-partial">{p.partial === 'long' ? 'Long post: only its start is shown.' : 'Cut at 4 KB: only its start is shown.'}</div>}
     {p.files.length > 0 && <ul className="feed-digest-files">{p.files.map((f, i) =>
       <li key={i}><span className="feed-digest-file">{f.name}</span><span className="dim"> · {f.mime} · {fmtBytes(f.bytes)}</span></li>)}</ul>}

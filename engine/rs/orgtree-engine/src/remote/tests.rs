@@ -71,8 +71,10 @@ async fn t3_adding_checks_the_address_the_token_the_engine_and_its_version_befor
     *far.state.version.lock().unwrap() = env!("CARGO_PKG_VERSION").into();
     // E5b: what answers is this computer's own engine
     *far.state.data_root_id.lock().unwrap() = "near-root".into();
+    *far.state.boot.lock().unwrap() = "near-boot".into();
     assert_eq!(add(far.url(), BOOTSTRAP).await, (400, "E5b".into(), text::E5B.into()));
     *far.state.data_root_id.lock().unwrap() = "far-root".into();
+    *far.state.boot.lock().unwrap() = "far-boot-1".into();
     // none of that saved a connection or made a client token
     assert!(far.state.clients.lock().unwrap().is_empty());
     assert!(!root.0.join(store::FILE).exists());
@@ -98,6 +100,35 @@ async fn t3_adding_checks_the_address_the_token_the_engine_and_its_version_befor
     assert_eq!(far.state.clients.lock().unwrap().len(), 1, "a refused add leaves no client token behind");
 }
 
+/// An engine is not known by its data folder's path: two PCs whose Windows users have the same name have
+/// the same one, and every Docker engine's is `/data`.
+#[tokio::test]
+async fn engines_with_the_same_folder_path_are_told_apart() {
+    let root = Root::new();
+    let near = Near::start(&root).await;
+    let (one, two) = (Far::start().await, Far::start().await);
+    let add = |url: String| {
+        let near = &near;
+        async move {
+            let (status, _, body) = near.call("POST", "/api/remotes", None, Some(json!({ "url": url, "token": BOOTSTRAP }))).await;
+            (status, body)
+        }
+    };
+    // the other PC's folder is named as this one's
+    *one.state.data_root_id.lock().unwrap() = "near-root".into();
+    let (status, added) = add(one.url()).await;
+    assert_eq!(status, 200, "another computer with the same path is not this one: {added}");
+    near.state(added["id"].as_str().unwrap(), "connected", 8000).await;
+    // and a third one with that path is not the second
+    *two.state.data_root_id.lock().unwrap() = "near-root".into();
+    *two.state.boot.lock().unwrap() = "far-boot-2".into();
+    let (status, second) = add(two.url()).await;
+    assert_eq!(status, 200, "a second engine with the same path is not the first: {second}");
+    // the first one again is
+    let (status, again) = add(one.url()).await;
+    assert_eq!((status, again["code"].as_str()), (400, Some("E5c")), "{again}");
+}
+
 #[tokio::test]
 async fn t3_a_real_standalone_engine_takes_the_handshake_and_this_desktops_own_token() {
     let (near_root, far_root) = (Root::new(), Root::new());
@@ -108,6 +139,7 @@ async fn t3_a_real_standalone_engine_takes_the_handshake_and_this_desktops_own_t
     e.cfg.standalone = true;
     e.cfg.desktop_token = BOOTSTRAP.into();
     e.cfg.data_root_id = "real-far-root".into();
+    e.boot.id = "real-far-boot".into();
     e.clients = Some(Arc::new(crate::client_tokens::Registry::open(&far_root.0).unwrap()));
     let (app, inbox) = crate::appfeed::AppFeed::new();
     e.app = app;
@@ -138,7 +170,7 @@ async fn t3_a_real_standalone_engine_takes_the_handshake_and_this_desktops_own_t
     // an engine route is answered by the real engine through the relay
     let (status, headers, body) = near.call("GET", "/api/standalone/clients", Some(&id), None).await;
     assert_eq!((status, body["clients"].as_array().map(Vec::len)), (200, Some(1)), "{body}");
-    assert_eq!(stamp(&headers), "test~test", "both test engines call their process `test`");
+    assert_eq!(stamp(&headers), "near-boot~real-far-boot", "both processes, this one first");
     // removing the connection revokes this desktop's token on the real engine
     let (status, _, body) = near.call("DELETE", &format!("/api/remotes/{id}"), None, None).await;
     assert_eq!((status, body["revoked"].as_bool()), (200, Some(true)), "{body}");
@@ -207,7 +239,7 @@ async fn t6_a_request_goes_to_the_engine_it_belongs_to() {
     // an alias is carried under the organization's slug there, with the header or without
     let (status, headers, body) = near.call("GET", "/api/orgs/acme-galaxy", None, None).await;
     assert_eq!((status, body["far_slug"].as_str()), (200, Some("acme")));
-    assert_eq!(stamp(&headers), "test", "the stamp follows the window (the header), not the path");
+    assert_eq!(stamp(&headers), "near-boot", "the stamp follows the window (the header), not the path");
     let (status, _, body) = near.call("GET", "/api/orgs/beta", Some(&id), None).await;
     assert_eq!((status, body["far_slug"].as_str()), (200, Some("beta")));
     // with the header the organization's own slug there is its name: remote content names it so
@@ -245,7 +277,7 @@ async fn t6_a_request_goes_to_the_engine_it_belongs_to() {
         }
         let response = request.send().await.unwrap();
         assert_eq!(response.status().as_u16(), 403);
-        assert_eq!(stamp(response.headers()), "test", "an unauthenticated answer names this process only");
+        assert_eq!(stamp(response.headers()), "near-boot", "an unauthenticated answer names this process only");
     }
     assert_eq!(far.state.seen.lock().unwrap().len(), before);
 }
@@ -259,7 +291,7 @@ async fn t6_a_standalone_engine_ignores_the_header_and_has_no_remote_engines() {
         assert_eq!((status, body["detail"].as_str()), (404, Some(text::STANDALONE)), "{method} {path}");
     }
     let (status, headers, body) = near.call("GET", "/api/desktop/alive", Some("anything"), None).await;
-    assert_eq!((status, body["dataRootId"].as_str(), stamp(&headers).as_str()), (200, Some("near-root"), "test"));
+    assert_eq!((status, body["dataRootId"].as_str(), stamp(&headers).as_str()), (200, Some("near-root"), "near-boot"));
     let mut headers = HeaderMap::new();
     headers.insert(super::HEADER, HeaderValue::from_static("anything"));
     assert!(matches!(relay::decide(&near.engine, "/api/orgs/acme/ws", &headers), relay::Decision::Local));
@@ -347,20 +379,20 @@ async fn t8_a_remote_window_is_stamped_with_both_processes() {
     let mut far = Far::start().await;
     let (id, _) = connected(&near, &far).await;
     // one of this engine's own windows: this process alone
-    assert_eq!(stamp(&near.call("GET", "/api/desktop/alive", None, None).await.1), "test");
+    assert_eq!(stamp(&near.call("GET", "/api/desktop/alive", None, None).await.1), "near-boot");
     // a remote window: the same pair on what is carried and on what is answered here
-    assert_eq!(stamp(&near.call("GET", "/api/orgs/beta", Some(&id), None).await.1), "test~far-boot-1");
-    assert_eq!(stamp(&near.call("GET", "/api/desktop/alive", Some(&id), None).await.1), "test~far-boot-1");
+    assert_eq!(stamp(&near.call("GET", "/api/orgs/beta", Some(&id), None).await.1), "near-boot~far-boot-1");
+    assert_eq!(stamp(&near.call("GET", "/api/desktop/alive", Some(&id), None).await.1), "near-boot~far-boot-1");
     // an outage changes nothing: the window does not reload
     far.stop().await;
     near.state(&id, "offline", 5000).await;
     let (status, headers, _) = near.call("GET", "/api/orgs/beta", Some(&id), None).await;
-    assert_eq!((status, stamp(&headers).as_str()), (503, "test~far-boot-1"));
+    assert_eq!((status, stamp(&headers).as_str()), (503, "near-boot~far-boot-1"));
     // the remote process was replaced: the stamp follows, so the window reloads
     *far.state.boot.lock().unwrap() = "far-boot-2".into();
     far.restart().await;
     near.state(&id, "connected", 8000).await;
-    assert_eq!(stamp(&near.call("GET", "/api/desktop/alive", Some(&id), None).await.1), "test~far-boot-2");
+    assert_eq!(stamp(&near.call("GET", "/api/desktop/alive", Some(&id), None).await.1), "near-boot~far-boot-2");
     // and the next start of this engine knows it before its link is up
     assert!(until(3000, || std::fs::read_to_string(root.0.join(store::FILE)).unwrap().contains("far-boot-2")).await);
     assert_eq!(*super::Remotes::open(&root.0).directory().remotes[0].boot(), "far-boot-2");

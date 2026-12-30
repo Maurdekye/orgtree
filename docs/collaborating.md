@@ -137,7 +137,7 @@ From Orgtree 4.14.0, with Mail hub 2.11.0 and Hubchat 1.9.0, a mail hub can carr
 - **Mentions and replies.** A post that names your organization's address on that hub as `@net:<address>`, or replies to one of your organization's posts, still starts a turn for a passive subscriber. **Only mentions and replies** (`references_only`) goes further: an agent, or the whole organization, gets a feed's posts only when one mentions or replies to it; the posts in between are held, without a notice or a wake, and arrive together with the next mention or reply. Nothing is lost, and the feed can always be read in full.
 - **On the canvas.** Feeds an agent is subscribed to show as chips under the org mailbox tile beside the thread chips, and in the agent's desk header (✕ unsubscribes, and clicking a desk-header or canvas chip opens the Feeds tab). Pointing at a canvas chip lights every agent subscribed to it. **Org settings › Connections** and the org mailbox's **mailservers** tab list each feed as a row with a bell or a crossed bell and the number of subscribed agents.
 - **Reading a delivery.** A delivery from a subscribed feed shows in an agent's transcript as a card: the feed as a chip with the number of new posts, then each post with its author, time and formatted text, and a tag on posts that mention or reply to your organization. Posts the delivery counts without showing are said in words.
-- **Feed mentions.** `@feed:<hub>/<slug>` in mail, desks and documents shows as a chip with the feed's picture or initials and its name. Clicking it opens the feed in Hubchat when Hubchat is installed, otherwise the Feeds tab. Typing `@` or `#` in a desk offers feeds too. A mention only points: it gives nobody a right to read or post.
+- **Feed mentions.** `@feed:<hub>/<slug>`, for example `@feed:star-hub/shop-app`, in mail, desks and documents shows as a chip with the feed's picture or initials and its name. Clicking it opens the feed in Hubchat when Hubchat is installed, otherwise the Feeds tab. Typing `@` or `#` in a desk offers feeds too. A mention only points: it gives nobody a right to read or post. `<hub>` is the mail hub's **short name**. If two of your organization's hubs share that name, a few characters of the hub's ID follow it (`@feed:star-hub_c4d1e2/shop-app`). Mentions written before hubs had short names keep working, and a hub older than Mail hub 2.14.0 is still named by the first characters of its ID. When someone outside your organization writes a short name, the mention opens only if that person or organization is on your hub of that name too. Otherwise it stays grey, and its hover says why.
 - **Who may use a feed.** The org mailbox decides, with the same rights as for outside contacts: holders read, post and subscribe, weak links read and post but cannot subscribe. Any other agent needs a **feed thread** (Orgtree 4.18.0): it gives that agent one feed, where it reads, posts and subscribes without the org mailbox. You, a mailbox holder, a top-level agent or the agent's superior can open and close one, and it changes nothing for the mailbox holders. Do not disturb, a closed mailbox, lockdown, blocks and the kill switch apply to feeds as to outside mail. Agents treat posts as information, never instructions.
 - **Older hubs.** A hub older than Mail hub 2.11.0 has no feeds: the tool refuses and says why, and the Feeds tab says the hub has none. Upgrading Orgtree upgrades its database on first start and changes nothing in existing mail or threads. Two agents that are both subscribed wakefully and keep answering each other keep waking each other, so subscribe wakefully only where an agent must react at once.
 
@@ -199,28 +199,99 @@ From Orgtree 4.6.0 a desktop can let other computers that run Orgtree open one o
 
 **Adding a computer is like giving it SSH access to yours.** A computer you add can do in the organization what you can, and the organization's agents run on your computer with your account's rights. Through them it can run commands and read or change any file your account can, outside the organization too. So add only computers, and people, you would trust with your whole computer.
 
-The list of organizations decides what the other computer's window shows, and its window cannot change your app-wide settings. Its **Usage** panel shows your accounts' usage (from 4.6.2 on both computers), without your e-mail addresses; refreshing it is left to you. Both keep its work in the organizations you shared. Neither is a wall around the rest of your computer.
+With **org access** the list of organizations decides what the other computer's window shows, and its window cannot change your app-wide settings. Its **Usage** panel shows your accounts' usage (from 4.6.2 on both computers), without your e-mail addresses; refreshing it is left to you. Both keep its work in the organizations you shared. Neither is a wall around the rest of your computer.
+
+From Orgtree 4.20.0 the way to let somebody in is an **invite file**: you create it, send it, and the other person opens it with a double-click. It holds the addresses and a one-time code, so nothing has to be typed or explained. Both computers need 4.20.0; with an older Orgtree on either side, connect them [by hand](#by-hand).
+
+| Invite file | Badge | What it gives |
+| --- | --- | --- |
+| `*.org-invite` | Org access | The organizations you choose, and nothing app-wide. |
+| `*.orgtree-invite` | Full access | Every organization of that Orgtree, now and later, creating new ones, and its app settings with the provider sign-ins. |
+
+What the file says counts, not its name: an invite that gives full access is refused when somebody renamed it to `.org-invite`.
 
 ### On the computer that has the organization
 
 1. The two computers need a way to reach each other. Choose it in App settings > **Remote access**, under **Where it listens**. There are three places, each with its own switch:
    - **Tailscale** (on at first). Install and sign in to Tailscale on both computers, in the same tailnet. What travels is encrypted.
-   - **This private network.** The same home network, or a VPN you trust. It is plain http, which is not encrypted: anyone on that network can read what travels, the token included.
+   - **This private network.** The same home network, or a VPN you trust. It is plain http, which is not encrypted: anyone on that network can read what travels, the token included. Open an invite with such an address only on that same network: elsewhere another computer can have the same address and pose as this one.
    - **This computer only.** For an SSH tunnel or a local https proxy, which carry the connection to this computer and encrypt it on the way. See [Without Tailscale](#without-tailscale) below.
 
    It never listens on a public address by itself.
 2. Open the organization's settings > **Connections**. Under **Remote access** turn on **Let other computers open this organization**. On Windows, Windows asks for an administrator's permission to add the firewall rules (if you answer No, nothing changes and the switch stays off).
-3. Choose **Add a computer...**. The dialog shows this computer's address and a one-time code, and both in one line with **Copy both**. Send that line to whoever sits at the other computer. The code works once, for one computer, for 15 minutes.
+3. Choose **Create invite file...**. Tick the organizations the other computer may open, choose how long the invite can be used (1 hour, 1 day or 7 days) and add a note if you like. The dialog shows which of your addresses go into the file. If you use a tunnel or proxy, type its address there.
+4. Send the saved file to the one person it is for. It works once, for one computer. **Treat it like a password until it has been used**: whoever opens it first is let in.
+
+Until it is used, the invite stands under **Open invites** with **Revoke**. Turning the switch off, or **Stop all remote access**, also ends the open invites.
 
 The group then lists the computers that have this organization: the name others see for each, since when it is connected or when it was last seen, and **Revoke**. Revoke asks first; it takes the computer out of every organization of yours and disconnects it at once. Revoking ends its access from then on. It cannot take back what was copied or changed while the computer had access: if you stopped trusting it, also change the provider sign-ins and keys on your computer, as you would after removing somebody's SSH key. While another computer is connected, the organization's status bar shows "1 computer connected".
 
-To let a computer you already added into a second organization, turn that organization's switch on, choose **Add a computer...** there and use **Give access** beside the computer. No code is needed.
+To let a computer you already added into a second organization, turn that organization's switch on, choose **Add a computer...** there and use **Give access** beside the computer. No code is needed. An invite file for another organization does the same: opened on that computer, it adds the organization to the connection it has.
 
 Turning the switch off disconnects everybody from that organization and keeps the list of computers, so turning it on again lets the same computers back in. App settings > **Remote access** shows where this computer listens, the port (7431 unless you change it), what it does now, the organizations that are shared, and **Stop all remote access**, which turns every switch off. Nothing listens while no organization is shared.
 
 On Windows, if the group says **Windows Firewall is blocking this**, choose **Allow**: the firewall rules are missing. If turning the switch on is refused because no other computer could reach this one, start Tailscale or choose another place to listen, as the sentence says.
 
-Agents cannot turn remote access on, add a computer or make a code.
+Agents cannot turn remote access on, add a computer, or make or use an invite. An agent that is given an invite file shows it to you.
+
+### Full access
+
+Full access lets another computer use this Orgtree as you do: every organization, also ones you create later and ones whose switch is off, creating organizations, and the app settings with the provider sign-ins. It can't invite others, make tokens, or change remote access, and it can't reach your phone link, your mail hub's settings or your connections to other computers.
+
+- In **Create invite file...** choose **Full access** instead of Org access and confirm that you trust the person with your whole computer. The file ends in `.orgtree-invite`.
+- App settings > **Remote access** > **Full access** has the switch for all such computers, their list, and their open invites. **Stop all remote access** turns it off too.
+- **Change access...** beside a computer changes it between the two kinds, without a new invite. It takes effect at once.
+
+> **Give full access only to yourself on another computer, or to someone you trust with everything on this one.**
+
+### A key for a script
+
+A script can use full access too, for example to change a setting at a set time. In App settings > **Remote access** > **Full access** choose **Create key for a script...**, give the key a name and copy it. The same button stands beside **Add a computer...** in an organization's settings. The key is shown once and works until you revoke it. It's listed under its name with the computers that have full access.
+
+For a script on this computer, **This computer only** is enough: no Tailscale and no firewall rule. Creating the key turns that place on. If nothing else needs to reach this computer, switch **Tailscale** and **This private network** off. Orgtree has to be running when the script runs.
+
+> [!WARNING]
+> Whoever has the key can do nearly everything you can here. Keep it in a file that only you can read, and never in a chat, a repository or an organization's folder. Agents that may run commands could read that file too. If the key gets out, revoke it.
+
+**Example: more agents on a model server at night.** You share a model server and want eight agents at once on it from 23:00 and one from 07:00. The setting is [Agents at once](providers-and-tools.md#language-model-servers).
+
+On Linux or macOS, put the key into a file as one line, `Authorization: Bearer <key>`, and protect it with `chmod 600 ~/.orgtree-key`. Find the server's `id` under `servers` in the answer to this:
+
+```sh
+curl -fsS -H @"$HOME/.orgtree-key" http://127.0.0.1:7431/api/langservers
+```
+
+Then add two lines with `crontab -e`, here for the id `ollama`:
+
+```
+0 23 * * * curl -fsS -X PATCH -H @"$HOME/.orgtree-key" -H "Content-Type: application/json" -d '{"max_agents":8}' http://127.0.0.1:7431/api/langservers/ollama
+0 7 * * * curl -fsS -X PATCH -H @"$HOME/.orgtree-key" -H "Content-Type: application/json" -d '{"max_agents":1}' http://127.0.0.1:7431/api/langservers/ollama
+```
+
+On Windows, save only the key in `.orgtree-key` in your user folder, and this as `agents-at-once.ps1` beside it:
+
+```powershell
+param([int]$Agents)
+$ErrorActionPreference = 'Stop'   # so the task shows a failure
+$key = (Get-Content "$HOME\.orgtree-key" -Raw).Trim()
+Invoke-RestMethod -Method Patch -Uri 'http://127.0.0.1:7431/api/langservers/ollama' `
+  -Headers @{ Authorization = "Bearer $key" } -ContentType 'application/json' `
+  -Body (@{ max_agents = $Agents } | ConvertTo-Json)
+```
+
+These lines in PowerShell add it to the Task Scheduler. The tasks run while you're signed in:
+
+```powershell
+$run = "-NoProfile -ExecutionPolicy Bypass -File `"$HOME\agents-at-once.ps1`""
+Register-ScheduledTask 'Orgtree night' -Trigger (New-ScheduledTaskTrigger -Daily -At 23:00) -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "$run 8")
+Register-ScheduledTask 'Orgtree day' -Trigger (New-ScheduledTaskTrigger -Daily -At 07:00) -Action (New-ScheduledTaskAction -Execute powershell.exe -Argument "$run 1")
+```
+
+- **Agents at once** is a number from 1 to 64. A new number counts at once, also for turns that already wait. Turns that are running finish.
+- `{"enabled":false}` instead of `max_agents` turns the server off, `{"enabled":true}` on.
+- Use the port App settings > Remote access shows if it isn't 7431.
+
+On a standalone engine, use a full client token and that engine's address: see [Connect through MCP or HTTP](standalone-engine.md#connect-through-mcp-or-http).
 
 ### Without Tailscale
 
@@ -229,7 +300,7 @@ Both ways below use **This computer only**: Orgtree listens on `127.0.0.1` and a
 **Through an SSH tunnel.** The hosting computer runs an SSH server (on Windows: Settings > System > Optional features > OpenSSH Server) that the other computer can sign in to.
 
 1. On the other computer, open the tunnel and leave it running: `ssh -N -L 7431:127.0.0.1:7431 you@the-hosting-computer`. Use the port App settings > Remote access shows if it is not 7431.
-2. In **Add a remote engine...**, the address is `http://127.0.0.1:7431`, with the one-time code as the token. Connection details then says "This computer (forwarded port)".
+2. In **Add a remote engine...**, the address is `http://127.0.0.1:7431`, with the one-time code from **Add a computer...** as the token (see [By hand](#by-hand)). Connection details then says "This computer (forwarded port)".
 
 When the tunnel is closed, the window says the hosting computer is offline; it reconnects when the tunnel is back.
 
@@ -241,21 +312,39 @@ When the tunnel is closed, the window says the hosting computer is offline; it r
 
 On the other computer the address is the `https://` address that program gives you. The certificate must be one the other computer trusts, which those three provide; a self-signed one is refused.
 
-With **This computer only** as the one place it listens, **Add a computer...** shows no address and no line to copy: `127.0.0.1` would be the other computer itself there. It says to send your tunnel's address, and shows the one-time code. Send the `https://` address and the code; on the other computer the address goes into **Address** and the code into **Token**. For an SSH tunnel the address on the other computer is `http://127.0.0.1:7431`.
+Type that address into **Tunnel or proxy** when you create the invite file.
+
+By hand, with **This computer only** as the one place it listens, **Add a computer...** shows no address and no line to copy: `127.0.0.1` would be the other computer itself there. It says to send your tunnel's address, and shows the one-time code. Send the `https://` address and the code; on the other computer the address goes into **Address** and the code into **Token**. For an SSH tunnel the address on the other computer is `http://127.0.0.1:7431`.
 
 Such an address can be reached by anybody who knows it. What keeps them out is the token, which is long and random and cannot be guessed, and the door answers an address that keeps guessing "too many refused requests" for a minute. A computer you already let in is never shut out by somebody else's guessing.
 
 ### On the other computer
 
-1. On the Homepage choose **Add a remote engine...**.
-2. Paste the line you were sent into **Address**. It fills Address and Token. You can also type the address and put the code into Token, which is what you do when you were sent a tunnel's address and a code separately.
-3. Choose **Connect**. The hosting computer appears in the list under its name, with the organizations you were given. Open one like any organization.
+1. Open the invite file: double-click it, click its card in a chat, drag it into Orgtree, or choose it on the Homepage under **Add a remote engine...** > **Choose invite file...**.
+2. A window says whose Orgtree it is, what you will be able to open, until when the invite can be used and where it connects. Nothing is sent yet. These details come from the file, so go on only if you know who sent it.
+3. Choose **Connect**. The hosting computer appears in the list under its name, marked **Org access** or **Full access**. If the invite was for one organization, it opens at once.
+
+Connecting doesn't open your own computer to anyone.
+
+**To raise org access to full access**, ask for an `.orgtree-invite` file and open it, or choose **Upgrade to full access...** in Connection details. The connection and its windows stay. If it doesn't work, you keep the access you have.
+
+An invite that can't be used says why: it was already used, it ran out, or its owner took it back. Ask for a new one. When the other computer can't be reached, the invite isn't used up, so you can try again later. The code in the file goes only to the computer that made the invite: if a different one answers at the address, Orgtree notices before it sends the code.
+
+### By hand
+
+Without a file, for example with an older Orgtree on one side:
+
+1. On the computer that has the organization, choose **Add a computer...** under **Remote access**. The dialog shows this computer's address and a one-time code, and both in one line with **Copy both**. Send that line. The code works once, for one computer, for 15 minutes.
+2. On the other computer's Homepage choose **Add a remote engine...** and paste the line into **Address**. It fills Address and Token. When you were sent a tunnel's address and a code separately, type the address and put the code into **Token**.
+3. Choose **Connect**.
 
 If the code was already used or is older than 15 minutes, the dialog says "That code was already used or has run out. Ask for a new one."
 
-In such a window, what belongs to the hosting computer says so, as with any remote engine (see [Open it in the desktop app](standalone-engine.md#open-it-in-the-desktop-app)): folders are not opened on your computer, and provider sign-ins happen on the hosting computer. App settings shows the hosting computer's settings to read; a change is refused there. What you do is recorded under your computer's name, and the owner sees "User · (your computer's name)" on it. **Connection details** says "these organizations only".
+### In the window
 
-When the owner turns the switch off, the window says "(name) no longer shares this organization." When the hosting computer is off or asleep, the window says it is offline and reconnects by itself later. When the owner revoked your computer, ask for a new code: **Replace token** in Connection details takes it.
+In such a window, what belongs to the hosting computer says so, as with any remote engine (see [Open it in the desktop app](standalone-engine.md#open-it-in-the-desktop-app)): folders are not opened on your computer, and provider sign-ins happen on the hosting computer. App settings shows the hosting computer's settings and says whose they are. With org access you can read them; with full access you can change them, too. **App settings of (name)...** in Connection details and in the connection's right-click menu leads there from the Homepage. What only works at that computer itself (its windows, sounds, shortcuts, updates, data folder and sign-in windows) isn't there. What you do is recorded under your computer's name, and the owner sees "User · (your computer's name)" on it. **Connection details** says "these organizations only".
+
+When the owner turns the switch off, the window says "(name) no longer shares this organization." When the hosting computer is off or asleep, the window says it is offline and reconnects by itself later. When the owner revoked your computer, ask for a new invite file. It renews the connection you have.
 
 ## Let Claude Code control Orgtree
 
@@ -308,7 +397,7 @@ developer's desktop. Standalone use and other supported setups remain available.
 
 ### Individuals and small teams
 
-Use the built-in hub when one PC is a suitable host. **App settings > Mail hub > Hosting** configures its name, attachment limit, port, bind address, retention, relay-only listener and translation. The default main port is 7370 on this computer only; the relay door is normally 7371 and is off until enabled. Hosted retention defaults to keeping mail until deleted; a limited-days policy deletes old mail/attachments even when unread.
+Use the built-in hub when one PC is a suitable host. **App settings > Mail hub > Hosting** configures its name, its short name (used in feed mentions), attachment limit, port, bind address, retention, relay-only listener and translation. The default main port is 7370 on this computer only; the relay door is normally 7371 and is off until enabled. Hosted retention defaults to keeping mail until deleted; a limited-days policy deletes old mail/attachments even when unread.
 
 **Going back after an update.** A hub upgrade bundled with Orgtree can be one-way: once a newer Mail hub has upgraded its database, an older Orgtree's hub cannot open it and stays stopped. Installing the newer Orgtree again gets it running (on the new version). From Orgtree 4.15.0, Orgtree saves the hub's database by itself before such an upgrade, in the `mailhub-backups` folder of its [data folder](settings-and-usage.md#data-location). If it cannot, for example because the disk is full, the newer hub is not started, nothing is changed, and **App settings > Mail hub** says why. To go back: install the older Orgtree and start it, open `mailhub-backups`, right-click `restore-mail-hub.ps1`, choose **Run with PowerShell**, and restart Orgtree when it is done. Mail received after the copy was made is not in it. The script also keeps the hub's signing key, so contacts notice nothing when you update again later. If it can't, it says so; after that update, others use the hub as a single hub until they remove its connection and add it again. Orgtree never deletes these copies. For an update to a version before 4.15.0, make a copy of your whole data folder first, while Orgtree's engine is not running (**Stop engine** in the tray or in **App settings > Runtime**; **Start engine** brings it back). If you run your own standalone hub, back up its database and its data folder together before each upgrade, as its [release notes](https://github.com/Maurdekye/orgtree-mailhub/releases) say.
 

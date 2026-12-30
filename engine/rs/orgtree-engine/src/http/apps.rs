@@ -85,7 +85,7 @@ pub async fn runtime(State(engine):State<Arc<Engine>>,Path(slug):Path<String>,he
         let mut engine=crate::engine::Engine::for_tests(std::path::PathBuf::new());
         std::sync::Arc::get_mut(&mut engine).unwrap().cfg.desktop_token="root-test-secret".into();
         let none=axum::http::HeaderMap::new();
-        let member=Scope::Member{orgs:vec!["org-a".into(),"org-b".into()],client_id:"frame".into()};
+        let member=Scope::Member{orgs:vec!["org-a".into(),"org-b".into()],client_id:"frame".into(),full:false};
         assert!(super::native_user(&engine,&none,Some(&member),"org-a").is_ok(),"a member of this org hosts and grants");
         assert!(super::native_user(&engine,&none,Some(&member),"org-b").is_ok(),"each org it was given");
         let err=super::native_user(&engine,&none,Some(&member),"org-c").unwrap_err();

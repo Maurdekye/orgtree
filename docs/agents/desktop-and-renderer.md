@@ -241,6 +241,10 @@ m6ac4fe1109a2).
   (`setAttentionLayout`), brings that window forward (`revealSurface`; the click may have been in the popped-out
   queue) and leaves the camera alone. Every agent link ends in `centerOn`, so mail, docket, presentation and prose
   links all follow. "Show on canvas" (`onCanvas`) is still the canvas.
+- **`src/slowmotion.ts`: no graphics card, no smooth endless animation** (GitHub #15). The window state carries
+  `softwareDrawing` (`main/software-drawing.ts`); while it is true, one timer per window holds every endless CSS
+  animation and moves them together every 125 ms, and `convo.ts` draws a stream's text at the same pace. A new
+  spinner needs no entry. A new `requestAnimationFrame` loop that runs without end does: ask `drawnBySoftware()`.
 - **`src/mainwindow.ts`** holds the one fact: `getWindowControlsState()` at mount, then the `window-state` events the
   main process sends at show, hide, minimize and restore. Unknown is "shown" (no bridge, a test, an older shell), so
   nothing changes there. `document.hidden` is not used: with running panels the main process switches background
@@ -3657,9 +3661,16 @@ These entries were moved verbatim from the root AGENTS.md to keep it under its s
 The desktop shows feeds and never writes in them: people post in Hubchat, agents through tools. The design and the
 lead's clarifications live with the feeds team (design revision 14, sections 6.1 and 6.4; K18, K19, K23, K27, K32).
 
-- **The mention is `@feed:<hub>/<slug>`** (`packages/contracts/reference-tokens.ts`). The hub part is the hyphen-free
-  hub id cut to 8 hex characters, grown 4 at a time while two of the org's hubs share it; a reader takes the one hub
-  whose id it prefixes, and none or two is unavailable, never a guess (K18). The token names a hub, not an org.
+- **The mention is `@feed:<hub>/<slug>`** (`packages/contracts/reference-tokens.ts`). The hub part is the
+  short name the hub announces (`hub_slug`), with `_` and digits of its id while another of the org's hubs has or once
+  had that name; a hub that announces none, and every mention written before 2026-12-29, uses the id form (8 or more hex
+  digits). A reader takes the one hub it names, and none or two is unavailable, never a guess (K18). The token names a
+  hub, not an org.
+- **A short name in somebody else's text needs its writer.** Another hub elsewhere may have the same name, so in outside
+  text only the hubs its writer is on (`net.hubs[].roster`), and the hub that carried it, count. A surface that draws a
+  mail body or a post passes its world through `worldOfMail` / `worldWrittenBy` (`reflinks.tsx`); one that forgets reads
+  the text as the org's own and may open the wrong hub's feed. Clicks go through `openResolvedFeed`, which opens the hub
+  the chip was decided to, never the written token again.
   `tests/feed-mention-fixture.json` is a byte copy of the feeds team's shared fixture: change it there, through its
   owner, and copy it again.
 - **One store** (`canvas/feedrefs.ts`) holds each org's feeds and hubs from the pushed record, plus the batched

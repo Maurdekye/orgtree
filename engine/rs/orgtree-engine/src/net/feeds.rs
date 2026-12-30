@@ -9,7 +9,8 @@ use chrono::{DateTime, Utc};
 use serde_json::{json, Map, Value};
 
 use super::HTTP;
-use crate::domain::hub_feeds::HubSupport;
+use crate::domain::hub_feeds::{hub_key, HubSupport};
+use crate::domain::hub_names::HubName;
 use crate::engine::Engine;
 
 /// A decimal string (or a JSON number) as an unsigned count, sequence or revision.
@@ -685,22 +686,147 @@ pub(crate) fn mark_read_body(s: Sel<'_>, feed: &str, op: &str, ids: &[String], t
 
 // ------------------------------------------------------------ calls
 
-/// The own ids of the org's enabled hubs, as far as their `/healthz` was read: what a K18 mention's hub part is
-/// sized against. Read from memory alone.
+/// ALL the org's hubs as feed mentions name them (K18), by hub row: also those that are down or turned off, with their
+/// last known names, and those never known (`HubName::unknown`). A mention must not change with a connection, nor pass
+/// over a second hub with the same name. The computer's own hub counts once the org was on it: until then the desktop
+/// hides it, and no mention can mean it. Read from memory alone.
 #[nolog]
-pub(crate) fn org_hub_ids(engine: &Engine, org_id: i64) -> Vec<String> {
+pub(crate) fn org_hub_rows(engine: &Engine, org_id: i64) -> Vec<(String, HubName)> {
+    let mut rows: std::collections::BTreeMap<String, HubName> =
+        engine.net.hub_names.pin().iter().filter(|((o, _), _)| *o == org_id).map(|((_, id), n)| (id.clone(), n.clone())).collect();
     let parts = engine.net.parts.load_full();
-    let Some(p) = parts.iter().find(|p| p.org_id == org_id) else {
-        return Vec::new();
+    if let Some(p) = parts.iter().find(|p| p.org_id == org_id) {
+        for (id, _) in p.hubs.iter().filter(|(id, _)| id != super::LOCAL_HUB_ID || p.registered.contains(id) || rows.contains_key(id)).cloned().collect::<Vec<_>>() {
+            let name = hub_name(engine, org_id, &id);
+            rows.insert(id, name);
+        }
+    }
+    rows.into_iter().collect()
+}
+
+/// `org_hub_rows` without the rows.
+#[nolog]
+pub(crate) fn org_hubs(engine: &Engine, org_id: i64) -> Vec<HubName> {
+    org_hub_rows(engine, org_id).into_iter().map(|(_, n)| n).collect()
+}
+
+/// The org's hub row `hub` as mentions name it, as last known.
+#[nolog]
+pub(crate) fn hub_name(engine: &Engine, org_id: i64, hub: &str) -> HubName {
+    let kept = engine.net.hub_names.pin().get(&(org_id, hub.to_string())).cloned().unwrap_or_else(|| HubName::unknown(""));
+    match engine.net.presence.hub_id_read(org_id, hub) {
+        // another hub at this row's address now: what was kept is not its name
+        Some(id) if kept.hub_id != id => HubName::unknown(&id),
+        _ => kept,
+    }
+}
+
+/// The hub with this id as last known on any of the org's hub rows, else its id alone, its names unknown.
+#[nolog]
+pub(crate) fn known_hub(engine: &Engine, org_id: i64, hub_id: &str) -> HubName {
+    let key = hub_key(hub_id);
+    let names = engine.net.hub_names.pin();
+    let found = names.iter().find(|((o, _), n)| *o == org_id && !n.unknown && hub_key(&n.hub_id) == key).map(|(_, n)| n.clone());
+    found.unwrap_or_else(|| HubName::unknown(hub_id))
+}
+
+/// Keep what a hub's `/healthz` says of its names (`net.hub_names`, and `ot.orgs.net -> 'hub_names'` for the time after
+/// a restart while the hub is down). True when it changed.
+#[logged]
+pub(crate) async fn keep_hub_name(engine: &Engine, org_id: i64, hub: &str, health: &Value) -> bool {
+    let key = (org_id, hub.to_string());
+    let before = engine.net.hub_names.pin().get(&key).cloned();
+    let now = HubName::of_health(health, before.as_ref());
+    if before.as_ref() == Some(&now) {
+        return false;
+    }
+    engine.net.hub_names.pin().insert(key, now.clone());
+    let saved = async {
+        engine.db.get().await?.execute(
+            "UPDATE ot.orgs SET net = jsonb_set(
+                CASE WHEN jsonb_typeof(net->'hub_names') = 'object' THEN net ELSE coalesce(net, '{}'::jsonb) || '{\"hub_names\":{}}' END,
+                ARRAY['hub_names', $2], $3, true)
+              WHERE id = $1",
+            &[&org_id, &hub, &now.to_json()],
+        ).await?;
+        anyhow::Ok(())
     };
-    p.hubs.iter().filter_map(|(id, _)| engine.net.presence.hub_id_read(org_id, id)).collect()
+    if let Err(e) = saved.await {
+        tracing::warn!(org = org_id, hub, error = %format!("{e:#}"), "a mail hub's short name could not be saved; it is read again at the next connection");
+    }
+    true
+}
+
+/// The org's hub rows as saved (`net`): the names kept before a restart for those nothing was read of yet, and
+/// `HubName::unknown` where none were. A row the org no longer has is left out. The desktop's feed rows carry mentions
+/// made from these names, so a name that came, went or changed (true) tells it to read again; the same list says nothing.
+#[nolog]
+pub(crate) fn load_hub_names(engine: &Engine, org_id: i64, net: &Value) -> bool {
+    let mut news = false;
+    let rows = |id: &str| net["hubs"].as_array().is_some_and(|a| a.iter().any(|h| h["id"] == id));
+    let names = engine.net.hub_names.pin();
+    let addresses = engine.net.hub_addresses.pin();
+    for (id, address) in net["hubs"].as_array().into_iter().flatten().filter_map(|h| Some((h["id"].as_str()?, h["address"].as_str().unwrap_or("").trim()))) {
+        let key = (org_id, id.to_string());
+        if !address.is_empty() && addresses.get(&key).is_none_or(|a| a != address) {
+            addresses.insert(key.clone(), address.to_string());
+        }
+        if names.get(&key).is_some_and(|n| !n.unknown) {
+            continue;
+        }
+        let now = match net["hub_names"].get(id) {
+            Some(v) => HubName::of_health(v, None),
+            None if id == super::LOCAL_HUB_ID && !net["state"][id]["registered_at"].is_string() => continue,
+            None => HubName::unknown(""),
+        };
+        if names.get(&key) != Some(&now) {
+            names.insert(key, now);
+            news = true;
+        }
+    }
+    let gone: Vec<(i64, String)> = names.iter().filter(|((o, id), _)| *o == org_id && !rows(id)).map(|(k, _)| k.clone()).collect();
+    for k in gone {
+        news |= names.remove(&k).is_some();
+        addresses.remove(&k);
+    }
+    if news {
+        mentions_changed(engine, org_id);
+    }
+    news
+}
+
+/// The org's hubs as mentions name them changed: the hub rows and the feed rows are sent again.
+#[nolog]
+pub(super) fn mentions_changed(engine: &Engine, org_id: i64) {
+    crate::changes::notify_id(engine, org_id, vec![crate::changes::Change::Net, crate::changes::Change::OrgInbox]);
+}
+
+/// The hubs, by `hub_key` (empty: its id isn't known), where the org knows an outside writer to be: a contact (`@net:<address>`, or the address
+/// alone as a post names it) by its hubs' lists of people, another org on this computer (`@org:<slug>`) by the hubs
+/// that org is on.
+#[nolog]
+pub(crate) fn writer_hubs(engine: &Engine, org_id: i64, from: &str) -> Vec<String> {
+    let parts = engine.net.parts.load_full();
+    if let Some(slug) = from.strip_prefix("@org:") {
+        let Some(p) = parts.iter().find(|p| p.slug == slug) else { return Vec::new() };
+        return org_hubs(engine, p.org_id).iter().map(|h| hub_key(&h.hub_id)).collect();
+    }
+    let peer = from.strip_prefix("@net:").unwrap_or(from);
+    let Some(p) = parts.iter().find(|p| p.org_id == org_id) else { return Vec::new() };
+    p.hubs
+        .iter()
+        .filter(|(id, addr)| super::payload::routes::reaches(engine, p, id, addr, peer))
+        .map(|(id, _)| hub_key(&hub_name(engine, org_id, id).hub_id))
+        .collect()
 }
 
 /// A hub's name in a refusal: the name it gave, else its address.
 #[nolog]
 pub(crate) fn label(engine: &Engine, org_id: i64, hub: &str) -> String {
     let parts = engine.net.parts.load_full();
-    let addr = parts.iter().find(|p| p.org_id == org_id).and_then(|p| p.hubs.iter().find(|(h, _)| h == hub).map(|(_, a)| a.clone()));
+    let addr = parts.iter().find(|p| p.org_id == org_id).and_then(|p| p.hubs.iter().find(|(h, _)| h == hub).map(|(_, a)| a.clone()))
+        // turned off, or not taking part for another reason: never by the row's own id, which nobody knows
+        .or_else(|| engine.net.hub_addresses.pin().get(&(org_id, hub.to_string())).cloned());
     match addr {
         Some(a) => format!("mail hub {}", engine.net.names.pin().get(&a).cloned().unwrap_or(a)),
         None => format!("mail hub {hub}"),
@@ -733,13 +859,50 @@ pub(crate) async fn supports(engine: &Engine, org_id: i64) -> Vec<HubSupport> {
         } else {
             None
         };
+        let name = hub_name(engine, org_id, hid);
         out.push(HubSupport {
             hub: hid.clone(),
-            hub_id: engine.net.presence.hub_id_read(org_id, hid),
+            hub_id: Some(name.hub_id).filter(|s| !s.is_empty()),
+            short_name: name.slug,
+            former: name.former,
+            names_unknown: name.unknown && !(hid == super::LOCAL_HUB_ID && !p.registered.contains(hid)),
             feeds: f.as_ref().map(|f| f.feeds),
             max_feed_history: f.as_ref().and_then(|f| f.max_feed_history),
             why,
         });
+    }
+    out
+}
+
+/// `supports`, and the org's hubs that take no part now: a mention that means one of them says so, and no other hub with
+/// its short name is used instead (K18). The hub list is read as saved now: a hub added a moment ago counts before the
+/// network pass has seen it. Nothing for an org that takes no part at all.
+#[logged]
+pub(crate) async fn supports_all(engine: &Engine, org_id: i64) -> Vec<HubSupport> {
+    let saved = async { anyhow::Ok(engine.db.get().await?.query_opt("SELECT net FROM ot.orgs WHERE id = $1", &[&org_id]).await?.map(|r| r.get::<_, Value>(0))) };
+    match saved.await {
+        Ok(Some(net)) => {
+            load_hub_names(engine, org_id, &net);
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!(org = org_id, error = %format!("{e:#}"), "feeds: the saved hub list could not be read; the last pass's is used"),
+    }
+    let mut out = supports(engine, org_id).await;
+    if !out.is_empty() {
+        for (hub, name) in org_hub_rows(engine, org_id) {
+            if !out.iter().any(|h| h.hub == hub) {
+                out.push(HubSupport {
+                    hub,
+                    hub_id: Some(name.hub_id).filter(|s| !s.is_empty()),
+                    short_name: name.slug,
+                    former: name.former,
+                    names_unknown: name.unknown,
+                    feeds: None,
+                    max_feed_history: None,
+                    why: Some("turned off for this organization now".to_string()),
+                });
+            }
+        }
     }
     out
 }

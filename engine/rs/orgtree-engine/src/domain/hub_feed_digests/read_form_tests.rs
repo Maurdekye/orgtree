@@ -22,7 +22,7 @@ fn post(id: &str, seq: u64, from: &str, body: &str) -> DigestPost {
         files: vec![],
         ours: false,
         agent: None,
-        cut: false,
+        mention_note: None, cut: false,
         reference: None,
         reactions: vec![],
     }

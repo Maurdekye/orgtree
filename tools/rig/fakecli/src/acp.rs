@@ -93,10 +93,25 @@ fn slow_start()->Option<String> {
     let delay=read("acp-start-delay-ms").and_then(|s|s.parse::<u64>().ok()).unwrap_or(0);
     if let Ok(mut file)=std::fs::OpenOptions::new().create(true).append(true).open(dir.join("acp-starts.jsonl")) {
         let _=writeln!(file,"{}",json!({"at":super::now_ms(),"pid":std::process::id(),"delay":delay,
+            "unpacked":std::env::var("BUN_TMPDIR").ok(),"tmp":std::env::var("TEMP").ok(),
             "cwd":std::env::current_dir().unwrap_or_default().to_string_lossy()}));
     }
+    if dir.join("acp-second-process").is_file() {second_process();}
     std::thread::sleep(Duration::from_millis(delay));
     read("acp-version")
+}
+
+/// As the real CLI (measured on 2.0.28): a second process of its own, with a program file in the
+/// launch's temporary folder, that outlives this one until its job ends it. A running program's
+/// file cannot be deleted on Windows.
+fn second_process() {
+    let (Ok(exe),Some(tmp))=(std::env::current_exe(),std::env::var_os("TEMP")) else {return};
+    let copy=PathBuf::from(tmp).join("rig-second.exe");
+    if std::fs::copy(exe,&copy).is_err() {return;}
+    let mut cmd=Command::new(copy);
+    cmd.arg("acp-hold").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    #[cfg(windows)] { use std::os::windows::process::CommandExt; cmd.creation_flags(0x08000000); }
+    let _=cmd.spawn();
 }
 
 pub fn run()->i32 {

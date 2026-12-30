@@ -20,7 +20,23 @@ pub fn manage(engine: &Engine, args: &Value) -> ApiResult<Value> {
             if engine.orgs.get(org).is_none() { return Err(ApiError::not_found(format!("no organization {org}"))); }
         }
     }
-    registry.manage(args)
+    // the computers with org access are in the other registry (`remote_access/`): one list, one way to end each
+    match args["action"].as_str() {
+        Some("revoke") if args.as_object().is_some_and(|a| a.len() == 2) && args["id"].as_str().is_some_and(|id| engine.access.registry.row(id).is_some()) => {
+            let id = args["id"].as_str().unwrap_or_default();
+            engine.access.revoke(id)?;
+            Ok(json!({ "revoked": id }))
+        }
+        None | Some("list") => {
+            let mut listed = registry.manage(args)?;
+            let members = engine.access.registry.rows(None).into_iter().map(|row| crate::remote_access::api::shown(engine, &row));
+            if let Some(clients) = listed["clients"].as_array_mut() {
+                clients.extend(members);
+            }
+            Ok(listed)
+        }
+        _ => registry.manage(args),
+    }
 }
 
 /// The clients, and `you`: whose token asked (`caller::Origin`), so a
@@ -59,6 +75,9 @@ pub async fn label(State(engine): State<Arc<Engine>>, Path(id): Path<String>, sc
     }
     let registry = engine.clients.as_ref().filter(|_| engine.cfg.standalone)
         .ok_or_else(|| ApiError::not_found("client tokens are available in standalone mode only"))?;
+    if engine.access.registry.row(&id).is_some() {
+        return Ok(Json(crate::remote_access::api::shown(&engine, &engine.access.registry.set_label(&id, label)?)));
+    }
     Ok(Json(registry.set_label(&id, label)?))
 }
 

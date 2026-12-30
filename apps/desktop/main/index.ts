@@ -68,6 +68,7 @@ import { WINDOW_EVENTS_LOG, WindowEventLog, watchWindowEvents } from './window-e
 import { STALL_LOG, StallLog, shouldRecordRendererLoaf } from './stall-log'
 import { StallTracer, TRACE_DIR, processTrace } from './stall-trace'
 import { startShaderWarmup } from './shader-warmup-window'
+import { followSoftwareDrawing } from './software-drawing'
 import { copyBeforeUpdate, recordStartupFailure, reportStartupFailure } from './startup-failure'
 import { GpuSampler, IpcTracker, LazyStackWorker, MainLagProbe, MainStackStore, PingWatchdog, stallSwitches, stallWatchEnabled, trackIpc, withStackPolicy } from './stall-probe'
 import type { IpcLike } from './stall-probe'
@@ -492,6 +493,15 @@ What happened since the update is missing then. The database that is in use now 
     ...windowState(record),
     minimized: !!record && !record.window.isDestroyed() && record.window.isMinimized(),
     maximized: !!record && !record.window.isDestroyed() && record.window.isMaximized(),
+    softwareDrawing: softwareDrawing(),
+  })
+  const softwareDrawing = followSoftwareDrawing({
+    onReady: fn => { void app.whenReady().then(fn) },
+    onUpdate: fn => { app.on('gpu-info-update', fn) },
+    status: () => app.getGPUFeatureStatus(),
+    changed: () => { for (const record of records.values()) publishWindowState(record) },
+    later: (fn, ms) => setTimeout(fn, ms),
+    cancel: handle => clearTimeout(handle as NodeJS.Timeout),
   })
   const engine = new Engine()
   const credentialBridge = new CredentialBridge()
@@ -1039,7 +1049,7 @@ What happened since the update is missing then. The database that is in use now 
     const explicitTheme = currentTheme?.visualThemeExplicit === true ? currentTheme.visualTheme : undefined
     const theme = effectiveTheme ?? explicitTheme ?? 'claude'
     const screenRows = nativeStreamerOn() ? orderedRows?.map(row => ({ ...row, name: nativeScreenText(row.name, true) })) ?? null : orderedRows
-    try { await popup.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(trayListHtml(screenRows, theme))) }
+    try { await popup.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(trayListHtml(screenRows, theme, softwareDrawing()))) }
     catch { if (trayPopup === popup) closeTrayPopup(); return }
     if (trayPopup !== popup || popup.isDestroyed()) return
     popup.show()

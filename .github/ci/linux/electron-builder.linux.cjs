@@ -46,6 +46,18 @@ module.exports = {
         mimeType: 'application/vnd.orgtree.mailhub-invite+json',
         role: 'Viewer',
       },
+      {
+        ext: 'org-invite',
+        name: 'Orgtree invite (org access)',
+        mimeType: 'application/vnd.orgtree.org-invite+json',
+        role: 'Viewer',
+      },
+      {
+        ext: 'orgtree-invite',
+        name: 'Orgtree invite (full access)',
+        mimeType: 'application/vnd.orgtree.orgtree-invite+json',
+        role: 'Viewer',
+      },
     ],
   },
   deb: {

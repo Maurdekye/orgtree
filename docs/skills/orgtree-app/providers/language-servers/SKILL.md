@@ -21,7 +21,7 @@ The form starts on Ollama, its preset address, first available compatible harnes
 | API key (Custom add) | Optional password field, stored locally, never returned for display. |
 | Model ids (Custom) | Exact server IDs separated by spaces/commas, or chosen after discovery. |
 | Context size (Custom) | Actual token window agents are told, default 1,000,000. A window below 65,536 tokens shows **too small for an agent** (an agent's own prompt takes about 35K tokens); it is a warning, not a hire gate, so set the window the server really runs. |
-| Agents at once | Integer 1–64, default 1. Additional agents wait for admission. |
+| Agents at once | Integer 1–64, default 1. Additional agents wait for admission. A change counts at once, also for turns that already wait: a higher number starts them in their order, a lower one stops no running turn. |
 | Seat price | Organizational credits per model seat, 0–100, default 1; not provider dollars. |
 | Name | Optional on add; names the server in menus. |
 

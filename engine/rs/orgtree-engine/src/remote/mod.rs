@@ -4,6 +4,7 @@
 //!
 //! - `store`: the saved connections and their sealed tokens.
 //! - `handshake`: the checks before a token is trusted to an address.
+//! - `invite`: opening an invite file (`invites/`).
 //! - `link`: one task per connection; it keeps the remote's app feed open,
 //!   mirrors its org list into this engine's list, and owns the state.
 //! - `routes`, `relay`, `socket`: which requests belong to a remote engine,
@@ -16,6 +17,7 @@
 pub mod address;
 pub mod api;
 pub mod handshake;
+pub mod invite;
 pub mod link;
 pub mod relay;
 pub mod routes;
@@ -223,6 +225,8 @@ pub struct Remote {
     me: ArcSwapOption<Me>,
     /// The remote process last seen (`X-Orgtree-Instance`), empty before any.
     boot: ArcSwap<String>,
+    /// Which install it said it is, since this engine started (`install_id.rs`).
+    install: ArcSwapOption<String>,
     /// The rows last handed to the app feed.
     rows: ArcSwap<Vec<Row>>,
     pub inflight: Arc<Semaphore>,
@@ -250,6 +254,7 @@ impl Remote {
             conn: ArcSwapOption::empty(),
             me: ArcSwapOption::empty(),
             boot: ArcSwap::from_pointee(boot),
+            install: ArcSwapOption::empty(),
             rows: ArcSwap::from_pointee(Vec::new()),
             inflight: Arc::new(Semaphore::new(INFLIGHT_MAX)),
             failures: Mutex::new(Vec::new()),
@@ -332,6 +337,33 @@ impl Remote {
         self.boot.store(Arc::new(id.to_string()));
         true
     }
+    /// Which install answered at this connection.
+    #[nolog]
+    pub fn note_install(&self, install: Option<&str>) {
+        self.install.store(install.map(|id| Arc::new(id.to_string())));
+    }
+    /// What this desktop's token may do there.
+    #[nolog]
+    pub fn access(&self) -> crate::invites::Access {
+        if self.saved.load().mode.as_deref() == Some("host") { crate::invites::Access::Org } else { crate::invites::Access::Full }
+    }
+    #[nolog]
+    pub fn install(&self) -> Option<Arc<String>> {
+        self.install.load_full()
+    }
+    /// Is `probe` this connection's engine? Its data folder's path alone does not say it (two PCs
+    /// with the same user name, two containers): what it says of itself does; for an engine too old to
+    /// say, the process that answers while this connection is up. One that is away counts as the same.
+    #[nolog]
+    fn is_engine(&self, probe: &handshake::Probe) -> bool {
+        if self.saved().data_root_id != probe.data_root_id {
+            return false;
+        }
+        if let (Some(mine), Some(theirs)) = (self.install(), &probe.install) {
+            return *mine == *theirs;
+        }
+        !(self.phase() == Phase::Connected && !probe.boot_id.is_empty() && !self.boot().is_empty() && *self.boot() != probe.boot_id)
+    }
     #[nolog]
     pub fn rows(&self) -> Arc<Vec<Row>> {
         self.rows.load_full()
@@ -403,8 +435,9 @@ impl Remote {
             "client_name": saved.client_name, "own_token": saved.client_id.is_some(), "me": me,
             // what the engine is, and what this desktop's token may do there: everything on an engine
             // that runs by itself; on a hosting desktop the organizations it was given and nothing else
-            "mode": saved.mode.as_deref().unwrap_or("standalone"),
+            "mode": if saved.mode.is_some() { "host" } else { "standalone" },
             "scope": if saved.mode.as_deref() == Some("host") { "member" } else { "full" },
+            "access": self.access().as_str(),
             "last_error": state.error, "error_code": state.code,
             "refusal": self.refusal(),
             "last_connected_at": saved.last_connected_at,
@@ -467,6 +500,9 @@ pub struct AddInput {
     pub token: Token,
     pub name: Option<String>,
 }
+
+/// A token for a saved connection that proved itself there: its client's id and name, and what answered.
+type Fresh = (Token, Option<String>, Option<String>, handshake::Probe);
 
 /// A change to a saved connection; absent fields stay.
 #[derive(Default)]
@@ -631,7 +667,8 @@ impl Remotes {
         let name = wanted.unwrap_or_else(|| address.host.clone());
         let timing = self.timing();
         let probe = handshake::probe(&address, &input.token, &timing, &name, true).await?;
-        if probe.data_root_id == engine.cfg.data_root_id {
+        // this very process answers, not one whose data folder has the same path
+        if if probe.boot_id.is_empty() { probe.data_root_id == engine.cfg.data_root_id } else { probe.boot_id == engine.boot.id } {
             return Err(Refusal::input("E5b", text::E5B));
         }
         // a hosting desktop is called by its computer's name unless the user chose one
@@ -640,18 +677,13 @@ impl Remotes {
             Some(computer) if hosted && !named && store::valid_name(computer) => computer.clone(),
             _ => name,
         };
-        let _write = self.write.lock().await;
-        let dir = self.dir.load_full();
-        if let Some(existing) = dir.remotes.iter().find(|r| r.saved().data_root_id == probe.data_root_id) {
+        if let Some(existing) = self.dir.load().remotes.iter().find(|r| r.is_engine(&probe)) {
             return Err(Refusal::input("E5c", text::e5c(&existing.name())));
         }
-        if dir.remotes.len() >= store::MAX_REMOTES {
+        if self.dir.load().remotes.len() >= store::MAX_REMOTES {
             return Err(Refusal::input("", text::TOO_MANY));
         }
-        let key = self.key().map_err(|why| Refusal::new(Kind::Storage, "E15", text::e15(&why)))?;
-        let id = uuid::Uuid::new_v4().to_string();
-        let tags: Vec<String> = dir.remotes.iter().map(|r| r.tag()).collect();
-        let tag = store::tag_for(&name, &tags.iter().map(String::as_str).collect::<Vec<_>>());
+        self.key().map_err(|why| Refusal::new(Kind::Storage, "E15", text::e15(&why)))?;
         // this desktop's own token, so it can be revoked alone and the pasted
         // one is not kept; an engine that cannot make one keeps the pasted token
         let client_name = format!("Orgtree desktop ({})", self.computer);
@@ -661,14 +693,38 @@ impl Remotes {
             // kept there: it is no token to work with, and one that is (another computer's) is
             // not this desktop's to use.
             Err(why) if hosted => {
-                tracing::warn!(remote = %tag, error = %why, "the hosting desktop made no token for what was pasted; nothing is saved");
+                tracing::warn!(remote = %name, error = %why, "the hosting desktop made no token for what was pasted; nothing is saved");
                 return Err(Refusal::new(Kind::Refused, "E18", text::E18));
             }
             Err(why) => {
-                tracing::warn!(remote = %tag, error = %why, "the remote engine made no client token; the pasted token is kept");
+                tracing::warn!(remote = %name, error = %why, "the remote engine made no client token; the pasted token is kept");
                 (input.token.clone(), None, None)
             }
         };
+        self.save_new(engine, probe, token, client_id, client_name, name, false).await
+    }
+
+    /// Keep a new connection: the engine `probe` found, with the token this desktop has there. When it cannot be
+    /// kept the token is taken back. `known_apart`: it was asked about the connections there are and is none of them, so
+    /// a data folder with the same path says nothing.
+    #[nolog]
+    pub(super) async fn save_new(&self, engine: &Arc<Engine>, probe: handshake::Probe, token: Token, client_id: Option<String>, client_name: Option<String>, name: String, known_apart: bool) -> Result<Arc<Remote>, Refusal> {
+        let _write = self.write.lock().await;
+        let dir = self.dir.load_full();
+        let same = |r: &Remote| if known_apart { r.install().is_some_and(|install| Some(&*install) == probe.install.as_ref()) } else { r.is_engine(&probe) };
+        if let Some(existing) = dir.remotes.iter().find(|r| same(r)) {
+            let taken = Refusal::input("E5c", text::e5c(&existing.name()));
+            undo_mint(&probe, &token, &client_id).await;
+            return Err(taken);
+        }
+        if dir.remotes.len() >= store::MAX_REMOTES {
+            undo_mint(&probe, &token, &client_id).await;
+            return Err(Refusal::input("", text::TOO_MANY));
+        }
+        let key = self.key().map_err(|why| Refusal::new(Kind::Storage, "E15", text::e15(&why)))?;
+        let id = uuid::Uuid::new_v4().to_string();
+        let tags: Vec<String> = dir.remotes.iter().map(|r| r.tag()).collect();
+        let tag = store::tag_for(&name, &tags.iter().map(String::as_str).collect::<Vec<_>>());
         let sealed = match store::seal_token(&key, &id, &token) {
             Ok(sealed) => sealed,
             Err(why) => {
@@ -677,13 +733,14 @@ impl Remotes {
             }
         };
         let saved = SavedRemote {
-            id, name, tag, url: address.base(), data_root_id: probe.data_root_id.clone(), client_id: client_id.clone(), client_name,
+            id, name, tag, url: probe.address.base(), data_root_id: probe.data_root_id.clone(), client_id: client_id.clone(), client_name,
             sealed_token: sealed, enabled: true, created_at: crate::util::now_iso(), last_connected_at: None,
             last_version: Some(probe.version.clone()), last_boot_id: Some(probe.boot_id.clone()).filter(|b| !b.is_empty()), label_sent: None,
-            mode: hosted.then(|| "host".to_string()),
+            mode: probe.saved_mode(),
             orgs: Vec::new(),
         };
         let remote = Remote::new(saved, token.clone(), Phase::Connecting);
+        remote.note_install(probe.install.as_deref());
         let mut all = dir.remotes.clone();
         all.push(remote.clone());
         if let Err(refusal) = self.commit(dir.with(all)) {
@@ -714,7 +771,7 @@ impl Remotes {
             None => Address::parse(&before.url).map_err(|e| Refusal::input("E1", e))?,
         };
         // a new token or address proves itself against the engine first
-        let mut fresh: Option<(Token, Option<String>, Option<String>, handshake::Probe)> = None;
+        let mut fresh: Option<Fresh> = None;
         if patch.token.is_some() || patch.url.is_some() {
             let pasted = patch.token.clone().unwrap_or_else(|| (*remote.token()).clone());
             if pasted.is_empty() {
@@ -737,22 +794,30 @@ impl Remotes {
             };
             fresh = Some((token, client_id, client_name, probe));
         }
+        self.settle(engine, id, patch.name, patch.enabled, fresh, patch.token.is_some()).await
+    }
+
+    /// Keep what changed of a saved connection. `fresh` is a token and address that proved themselves; with
+    /// `new_token` the one it replaces is revoked once this one is kept.
+    #[nolog]
+    pub(super) async fn settle(&self, engine: &Arc<Engine>, id: &str, name: Option<String>, enabled: Option<bool>, fresh: Option<Fresh>, new_token: bool) -> Result<Arc<Remote>, Refusal> {
         let _write = self.write.lock().await;
         let dir = self.dir.load_full();
-        if dir.get(id).is_none() {
-            return Err(missing());
-        }
+        let Some(remote) = dir.get(id) else {
+            return Err(Refusal::new(Kind::Missing, "", "no such remote engine"));
+        };
+        let before = remote.saved();
         let mut saved = (*remote.saved()).clone();
-        if let Some(name) = &patch.name {
+        if let Some(name) = &name {
             saved.name = name.trim().to_string();
         }
-        if let Some(enabled) = patch.enabled {
+        if let Some(enabled) = enabled {
             saved.enabled = enabled;
         }
         let mut replaced: Option<(Token, Option<String>)> = None;
         if let Some((token, client_id, client_name, probe)) = fresh {
-            saved.url = address.base();
-            if patch.token.is_some() {
+            saved.url = probe.address.base();
+            if new_token {
                 let key = self.key().map_err(|why| Refusal::new(Kind::Storage, "E15", text::e15(&why)))?;
                 saved.sealed_token = store::seal_token(&key, &saved.id, &token).map_err(|why| Refusal::new(Kind::Storage, "E15", text::e15(&why)))?;
                 replaced = Some(((*remote.token()).clone(), saved.client_id.clone()));
@@ -760,6 +825,8 @@ impl Remotes {
                 saved.client_name = client_name;
                 // another client there: it has no name from this desktop yet
                 saved.label_sent = None;
+                // the new token may do more or less than the old one
+                saved.mode = probe.saved_mode();
                 remote.token.store(Arc::new(token));
             }
             saved.last_version = Some(probe.version);
@@ -880,7 +947,7 @@ impl Remotes {
 
     /// The link connected: what it learned about the remote is kept.
     #[nolog]
-    pub async fn connected(&self, remote: &Arc<Remote>, version: &str) {
+    pub async fn connected(&self, remote: &Arc<Remote>, version: &str, mode: Option<String>) {
         let _write = self.write.lock().await;
         let dir = self.dir.load_full();
         if dir.get(&remote.id).is_none() {
@@ -890,6 +957,8 @@ impl Remotes {
         let mut saved = (*before).clone();
         saved.last_connected_at = Some(crate::util::now_iso());
         saved.last_version = Some(version.to_string());
+        // the owner there can change what this desktop may do
+        saved.mode = mode;
         saved.last_boot_id = Some((*remote.boot()).clone()).filter(|b| !b.is_empty());
         remote.saved.store(Arc::new(saved));
         if let Err(refusal) = self.commit(dir.with(dir.remotes.clone())) {
@@ -1040,7 +1109,7 @@ pub fn start(engine: &Arc<Engine>) {
 /// This computer's name as a client token's name carries it: printable, at
 /// most 60 characters.
 #[nolog]
-fn computer_name() -> String {
+pub(crate) fn computer_name() -> String {
     let raw = std::env::var("COMPUTERNAME").or_else(|_| std::env::var("HOSTNAME")).unwrap_or_default();
     let clean: String = raw.chars().filter(|c| !c.is_control()).take(60).collect();
     let clean = clean.trim().to_string();

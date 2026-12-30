@@ -48,6 +48,8 @@ pub struct Engine {
     pub custom_apps: crate::domain::apps::bridge::Registry,
     pub elicitations: crate::runtime::elicitation::Registry,
     pub live_feed: crate::live_feed::LiveFeed,
+    /// which install this is, among all others (install_id.rs)
+    pub install: String,
     /// the remote engines this desktop is connected to (remote/mod.rs)
     pub remotes: crate::remote::Remotes,
     /// the computers this desktop lets open some of its organizations (remote_access/mod.rs)
@@ -122,6 +124,7 @@ impl Engine {
             custom_apps: Default::default(),
             elicitations: Default::default(),
             live_feed: Default::default(),
+            install: uuid::Uuid::new_v4().to_string(),
             remotes,
             access,
             local_mcp,

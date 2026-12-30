@@ -304,6 +304,7 @@ pub async fn read(engine:&Arc<Engine>,caller:&Caller,args:&Value)->Result<Done> 
     }
     // more of the caller's own still held (what it just took is no longer held)
     let more=!eligible(&tx,who.org_id,&who.name,holder,&scope,0,None,false,1,false,None).await?.is_empty();
+    crate::domain::hub_names::add_mail_notes(engine,&*tx,&mut items).await?;
     tx.commit().await?;drop(c);
     crate::domain::mail::consumed(engine,&receipts);
     if !items.is_empty() {changes::notify_id(engine,who.org_id,vec![Change::OrgInbox,Change::Mailbox(who.id)]);}

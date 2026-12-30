@@ -98,7 +98,7 @@ pub struct SavedRemote {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label_sent: Option<String>,
     /// `host` when the engine is a desktop that lets this one open some of its organizations
-    /// (the token is a member's then); absent for a standalone engine.
+    /// (the token is a member's then), `host-full` when this one has full access there; absent for a standalone engine.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     #[serde(default)]
