@@ -97,7 +97,7 @@ mod agy_thinking_pg_tests {
         assert_eq!(parse_after("1:1"), Some((1,1)));
         let (mut client,connection)=cfg.connect(tokio_postgres::NoTls).await.unwrap();
         let connection=tokio::spawn(async move { connection.await.unwrap(); });
-        client.batch_execute("CREATE SCHEMA ot;
+        client.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; CREATE SCHEMA ot;
             CREATE TABLE ot.agents(id bigint PRIMARY KEY);
             INSERT INTO ot.agents VALUES (1);
             CREATE TABLE ot.convo(agent_id bigint,seq bigint,ver bigint,body jsonb CHECK(NOT body ? 'synthetic_reject'),tool_inputs jsonb,PRIMARY KEY(agent_id,seq));").await.unwrap();

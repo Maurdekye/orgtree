@@ -74,7 +74,7 @@ fn name_sent(mail: &mut Value, sent: &HashMap<String, String>) {
     if let Some(thread) = mail["id"].as_str().and_then(|id| sent.get(id)) { mail["thread"] = json!(thread); }
 }
 
-#[logged]
+#[nolog] // `messages` is a whole page of the transcript, with private text
 pub(super) async fn restore(client: &Client, agent_id: i64, messages: &mut [Value]) -> Result<()> {
     let (got, sent) = unnamed(messages);
     if got.is_empty() && sent.is_empty() { return Ok(()); }
