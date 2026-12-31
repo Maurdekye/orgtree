@@ -586,6 +586,11 @@ export const getNodeDetail = (slug: string, id: string): Promise<NodeDetail> =>
   req(`/api/orgs/${slug}/nodes/${encodeURIComponent(id)}/detail`)
 export const deleteOrg = (slug: string): Promise<{ ok: boolean }> =>
   req(`/api/orgs/${slug}`, { method: 'DELETE' })
+/** The organization's shared temp folder. `bytes` is null while it is still being measured. */
+export interface SharedTemp { path: string; bytes: number | null; files: number | null }
+export const getSharedTemp = (slug: string): Promise<SharedTemp> => req(`/api/orgs/${slug}/temp-folder`)
+export const emptySharedTemp = (slug: string): Promise<{ freed: number; at_least: boolean; left: number }> =>
+  req(`/api/orgs/${slug}/temp-folder`, { method: 'POST' })
 export const runOp = (slug: string, body: OpRequest): Promise<OpResult> =>
   req<OpResult>(`/api/orgs/${slug}/ops`, {
     method: 'POST',

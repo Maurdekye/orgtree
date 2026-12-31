@@ -24,6 +24,7 @@ import { ownsNotifications, useWindowIdentity } from './shell/identity'
 import { restoredWindows, restoreWindowKind } from './windowlayout'
 import { desktop } from './desktop'
 import { activeAgentsOnlyForOrg, activeAgentsPreferencePatch, mergeActiveAgentsPreference } from './activeagentprefs'
+import { SharedTempFolder } from './canvas/tempfolder'
 import { scratchFolderAction } from './scratch-folder'
 import { RemoteFilesPanel } from './canvas/remotefiles'
 import { PortablePanel } from './canvas/portable'
@@ -2522,7 +2523,7 @@ export default function App() {
       )}
       {doomedOrg && (
         <ConfirmModal title={`permanently delete ${doomedOrg.name}?`}
-          body={`Erases the organization and its ${doomedOrg.nodes} node(s) — ledger, mail, lineage, audiences. Workspace and scratch folders remain on disk. This cannot be undone.`}
+          body={`Erases the organization and its ${doomedOrg.nodes} node(s) — ledger, mail, lineage, audiences. Its temp folders are deleted; its other files stay on disk. This cannot be undone.`}
           confirmLabel="delete organization"
           onConfirm={() => deleteOrg(doomedOrg.slug)
             .then(() => { if (slug === doomedOrg.slug) setSlug(null); refreshOrgs() })
@@ -3981,6 +3982,7 @@ export function SettingsPanel({ tree, toast, close, initialTab, target }: {
             </button>
           </SetRow>
         </SetGroup>}
+        <SharedTempFolder slug={tree.slug} active={tab === 'basic'} toast={toast} />
         <SetGroup title="Credits">
           <SetRow label="Top-level grant cap"
             hint="The largest grant any top-level agent may hold">

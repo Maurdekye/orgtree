@@ -329,7 +329,7 @@ export function BackupsSettings({ toast, active }: { toast: ToastFn; active: boo
         {status.has_key && <SetRow label="Recovery key" field="backup-key" hint="Opens the backups on another computer. Keep it somewhere else than on this one.">
           <button type="button" disabled={busy} onClick={() => { void doing(async () => { const k = await getRecoveryKey(); setOpen({ kind: 'key', value: k.recovery_key, earlier: k.earlier ?? [], isNew: false }) }) }}>Show…</button>
         </SetRow>}
-        <SetBlock label="Not in a backup" hint="Project folders outside Orgtree's data folder, and sign-ins and conversations that a CLI keeps in your own user folder (your default login). Also left out: logs and folders that programs make again, such as node_modules." />
+        <SetBlock label="Not in a backup" hint="Project folders outside Orgtree's data folder, and sign-ins and conversations that a CLI keeps in your own user folder (your default login). Also left out: the temp folders of agents, teams and organizations, logs, and folders that programs make again, such as node_modules." />
       </>}
     </SetGroup>
     {p && list && <SetGroup title="Saved backups">

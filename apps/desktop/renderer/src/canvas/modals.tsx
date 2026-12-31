@@ -1511,7 +1511,7 @@ function ProjectConfig({node,map,tree,slug,op,toast,onScratchFolder,refs,onFocus
         confirmLabel="Retire" onConfirm={() => op({ op: 'retire', node: node.id }).then(close).catch(() => {})}
         close={() => setAsking(null)} />}
       {asking === 'dissolve' && <ConfirmModal title={`Dissolve ${node.id}?`}
-        body="Every agent under it is retired with it. Context is kept; rehire brings each back."
+        body="Every agent under it is retired with it. Context is kept; rehire brings each back. Their temp folders are deleted."
         confirmLabel="Dissolve" onConfirm={() => op({ op: 'dissolve', node: node.id }).then(close).catch(() => {})}
         close={() => setAsking(null)} />}
       {asking === 'delete' && <DeleteNodeConfirm node={node} tree={tree} slug={slug}
@@ -2320,7 +2320,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
       )}
       {asking === 'retire' && (
         <ConfirmModal title={`Retire ${node.id}?`}
-          body={`It stops working and frees ${fmtCredits((node.seat ?? 0) + (node.grant ?? 0))} credit(s) back to its superior. Its context is KEPT — rehire brings it back exactly as it was.`}
+          body={`It stops working and frees ${fmtCredits((node.seat ?? 0) + (node.grant ?? 0))} credit(s) back to its superior. Its context is KEPT — rehire brings it back as it was, without its temp folder, which is deleted.`}
           confirmLabel="Retire"
           onConfirm={() => op({ op: 'retire', node: node.id })
             .then(r => { if (r.history_entry) toast([`${node.id} retired`], historyUndo(slug, r)); close() }).catch(() => {})}
@@ -2328,7 +2328,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
       )}
       {asking === 'dissolve' && (
         <ConfirmModal title={`Dissolve ${node.id}?`}
-          body="Its entire suborganization is retired with it. Context is kept; rehire brings nodes back."
+          body="Its entire suborganization is retired with it. Context is kept; rehire brings nodes back. Their temp folders are deleted."
           confirmLabel="Dissolve"
           onConfirm={() => op({ op: 'dissolve', node: node.id }).then(close).catch(() => {})}
           close={() => setAsking(null)} />

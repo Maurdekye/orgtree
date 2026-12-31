@@ -221,6 +221,8 @@ export interface DataLocationPreflight {
   resolvedRoot: string
   usedSubfolder: boolean
   sourceBytes: number
+  /** in temp folders, which stay in the old folder; not part of `sourceBytes` */
+  tempBytes?: number
   requiredBytes: number
   freeBytes: number
   activeAgents: number

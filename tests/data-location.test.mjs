@@ -2248,6 +2248,35 @@ test('R8: a move completes with no post-copy pass while a file keeps changing, a
   assert.equal(datalocation.readDataLocationMoveReport(userData), null, 'nothing to report')
 })
 
+// USER 2026-12-31 14:45Z m7880d88e610a: the temp folders of agents, teams and the organization stay behind.
+test('a move leaves the temp folders behind and says how much that is', async () => {
+  const { datalocation: dl } = await loadDataLocationModules()
+  const datalocation = requireDatalocation(dl)
+  const trustCheck = async () => ({ ok: true, detail: 'trusted' })
+  const { dir, userData, defaultData, forbidden } = makeSandbox()
+  const put = (rel, bytes) => { const f = path.join(defaultData, ...rel.split('/')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, Buffer.alloc(bytes, 1)) }
+  const left = ['scratch/acme/ann/temp/cache/big', 'scratch/acme/_shared/temp/log', 'scratch/acme/_teams/7/temp/x', 'temp-trash/y/z']
+  const moved = ['scratch/acme/ann/notes.md', 'scratch/acme/ann/project/temp/x', 'scratch/acme/_teams/7/AGENTS.md', 'workspaces/acme/temp/x', 'scratch/acme/bob/temp']
+  for (const f of left) put(f, 1000)
+  for (const f of moved) put(f, 10)
+  const target = path.join(dir, 'TempTarget')
+  const common = { currentRoot: defaultData, userData, forbiddenRoot: forbidden, trustCheck }
+  const measured = await datalocation.measureDirectoryBytes(defaultData)
+  const pre = await datalocation.preflightDataLocation({ ...common, pickedPath: target })
+  assert.equal(pre.ok, true, pre.error)
+  assert.equal(pre.tempBytes, 4000)
+  assert.equal(pre.sourceBytes, measured.totalBytes - 4000)
+  const res = await datalocation.executeDataLocationMove({ ...common, options: { targetPath: target, deletePrevious: false },
+    stopOldEngine: async () => true, startAndVerifyNewEngine: async () => {}, restartOldEngineOnRollback: async () => { throw new Error('must not roll back') } })
+  assert.equal(res.ok, true, res.error)
+  for (const f of moved) assert.ok(fs.existsSync(path.join(target, f)), f)
+  for (const f of left) assert.ok(!fs.existsSync(path.join(target, f)) && fs.existsSync(path.join(defaultData, f)), f)
+  assert.ok(!fs.existsSync(path.join(target, 'scratch/acme/ann/temp')))
+  assert.equal(datalocation.isTempFolderPath('scratch/acme/ann/Temp/x', true), true)
+  assert.equal(datalocation.isTempFolderPath('scratch/acme/ann/Temp/x', false), false)
+  assert.equal(datalocation.isTempFolderPath('scratch/acme/_teams/temp', true), false)
+})
+
 // R8 review (@idle-limit-sol, MEDIUM): a file that leaves the source between the scan and its copy
 // is skipped; the move log names it, so the user can see what was not copied.
 test('R8: a file that left the source before its copy is skipped and named in the move log', async () => {

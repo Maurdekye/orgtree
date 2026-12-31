@@ -80,6 +80,17 @@ const EPHEMERAL_ROOT_FILES = new Set([
   DATA_LOCATION_MOVED_STAMP,
 ])
 
+/** The top-level `temp` folder of an agent, a team or project, or an organization's shared folder, or something in
+ *  it (engine: temp_folders.rs), and what is being deleted of them. A move leaves them behind: they hold build
+ *  caches and the like, which can be large and can be made again. */
+export function isTempFolderPath(relPosix: string, windows = process.platform === 'win32'): boolean {
+  const parts = relPosix.split('/')
+  if (parts[0] === 'temp-trash') return true
+  if (parts[0] !== 'scratch') return false
+  const name = parts[2] === '_teams' ? parts[4] : parts[3]
+  return name !== undefined && (windows ? name.toLowerCase() : name) === 'temp'
+}
+
 function isEphemeralEntry(relPosix: string, fileName: string): boolean {
   if (!relPosix.includes('/')) {
     if (EPHEMERAL_ROOT_FILES.has(fileName)) return true
@@ -468,6 +479,8 @@ export interface MeasureDirectoryOptions {
 
 export interface MeasureDirectoryResult {
   totalBytes: number
+  /** of `totalBytes`: in temp folders, which a move leaves behind */
+  tempBytes?: number
   totalFiles: number
   unreadableEntries: DataLocationUnreadableEntry[]
 }
@@ -475,7 +488,7 @@ export interface MeasureDirectoryResult {
 export type MeasureDirectoryFn = (
   root: string,
   options?: MeasureDirectoryOptions,
-) => Promise<{ totalBytes: number; totalFiles: number; unreadableEntries?: DataLocationUnreadableEntry[] }>
+) => Promise<{ totalBytes: number; tempBytes?: number; totalFiles: number; unreadableEntries?: DataLocationUnreadableEntry[] }>
 
 function errnoCode(err: unknown): string | undefined {
   const code = (err as NodeJS.ErrnoException | null | undefined)?.code
@@ -494,9 +507,11 @@ export async function measureDirectoryBytes(
   if (!root || !fs.existsSync(root)) return { totalBytes: 0, totalFiles: 0, unreadableEntries: [] }
 
   let totalBytes = 0
+  let tempBytes = 0
   let totalFiles = 0
   let lastProgressMs = 0
-  const unreadableEntries: DataLocationUnreadableEntry[] = []
+  // what a move does not read is nothing to ask about
+  const unreadableEntries = { list: [] as DataLocationUnreadableEntry[], push(entry: DataLocationUnreadableEntry) { if (!isTempFolderPath(entry.relativePath)) this.list.push(entry) } }
 
   const maybeEmitProgress = (force = false) => {
     if (!onProgress) return
@@ -563,6 +578,7 @@ export async function measureDirectoryBytes(
               return
             }
             totalBytes += st.size
+            if (isTempFolderPath(path.posix.dirname(item.relPosix))) tempBytes += st.size
             totalFiles += 1
             maybeEmitProgress(false)
           }
@@ -600,6 +616,7 @@ export async function measureDirectoryBytes(
               return
             }
             totalBytes += st.size
+            if (isTempFolderPath(path.posix.dirname(item.relPosix))) tempBytes += st.size
             totalFiles += 1
             maybeEmitProgress(false)
           }
@@ -626,9 +643,9 @@ export async function measureDirectoryBytes(
   }
 
   await walk(root, '')
-  unreadableEntries.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
+  unreadableEntries.list.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
   maybeEmitProgress(true)
-  return { totalBytes, totalFiles, unreadableEntries }
+  return { totalBytes, tempBytes, totalFiles, unreadableEntries: unreadableEntries.list }
 }
 
 async function reprobeCachedUnreadableEntries(entries: readonly DataLocationUnreadableEntry[]): Promise<boolean> {
@@ -748,6 +765,7 @@ export class DataLocationSizeCache {
           const res: MeasureDirectoryResult = {
             totalBytes: raw.totalBytes,
             totalFiles: raw.totalFiles,
+            ...(raw.tempBytes ? { tempBytes: raw.tempBytes } : {}),
             unreadableEntries: raw.unreadableEntries ? [...raw.unreadableEntries] : [],
           }
           if (this.inFlight.get(key) === created) {
@@ -1658,6 +1676,7 @@ export async function preflightDataLocation(params: {
   }
 
   let sourceBytes = 0
+  let tempBytes = 0
   let unreadableEntries: DataLocationUnreadableEntry[] = []
   // a restore reads nothing from the current folder; the engine checks the room it needs
   if (!params.forRestore) try {
@@ -1677,7 +1696,8 @@ export async function preflightDataLocation(params: {
         })
       }
     }
-    sourceBytes = measured.totalBytes
+    tempBytes = measured.tempBytes ?? 0
+    sourceBytes = measured.totalBytes - tempBytes
     unreadableEntries = measured.unreadableEntries
   } catch (err) {
     if (params.signal?.aborted || isAbortError(err)) {
@@ -1839,6 +1859,7 @@ export async function preflightDataLocation(params: {
     resolvedRoot,
     usedSubfolder,
     sourceBytes,
+    ...(tempBytes > 0 ? { tempBytes } : {}),
     requiredBytes,
     freeBytes,
     activeAgents,
@@ -1946,6 +1967,7 @@ async function scanSourceTree(
       const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
       if (isEphemeralEntry(relPosix, entry.name)) continue
       if (entry.isSymbolicLink()) continue
+      if (!entry.isFile() && isTempFolderPath(relPosix)) continue
       const fullSrc = path.join(dir, entry.name)
       if (matchesCanonicalKeySet(fullSrc, skipSet)) {
         scan.skippedPaths.push(path.resolve(fullSrc))
@@ -2048,7 +2070,7 @@ function isTrackedRelPath(sourceRoot: string, relPosix: string, skipSet: Readonl
     const name = parts[i]!
     if (name === '' || name === '.' || name === '..') return false
     const rel = parts.slice(0, i + 1).join('/')
-    if (isEphemeralEntry(rel, name)) return false
+    if (isEphemeralEntry(rel, name) || isTempFolderPath(rel)) return false
     full = path.join(full, name)
     if (matchesCanonicalKeySet(full, skipSet)) return false
     if (i < parts.length - 1) {
