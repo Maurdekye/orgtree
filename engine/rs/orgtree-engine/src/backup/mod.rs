@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 /// In the data folder, but no part of a backup: made again by Orgtree, only
 /// useful to it while it runs, or a backup itself.
 const NOT_SAVED: &[&str] = &[
-    "shared-skills", "diagnostics", "host-logs", "crash_reports", "credential-adapters", ".import-staging", "import-jobs",
+    crate::temp_folders::TRASH, "shared-skills", "diagnostics", "host-logs", "crash_reports", "credential-adapters", ".import-staging", "import-jobs",
     "pg/cluster/data", "pg/cluster/log", "pg/before-update", "pg/replaced", "backup-restored.json", "profiles/opencode-discovery",
     // tells two installations apart, so a restored one makes its own (install_id.rs)
     "install.json",
@@ -120,7 +120,10 @@ pub async fn make(plan: &Plan, h: &mut helper::Helper, stop: &CancellationToken,
             continue;
         }
         let roots: Vec<Value> = ["scratch", "workspaces"].iter().map(|d| json!({"src": plan.data_root.join(d).join(&org), "as": format!("data/{d}/{org}")})).collect();
-        run_part(h, json!({"cmd": "part", "name": format!("org {org}"), "run": plan.run, "roots": roots, "skip_regenerable": true})).await?;
+        let scratch = plan.data_root.join("scratch").join(&org);
+        let temps: Vec<String> = crate::temp_folders::of_org(&scratch).iter().filter_map(|t| t.strip_prefix(&scratch).ok())
+            .map(|t| format!("data/scratch/{org}/{}", t.to_string_lossy().replace('\\', "/"))).collect();
+        run_part(h, json!({"cmd": "part", "name": format!("org {org}"), "run": plan.run, "roots": roots, "exclude": temps, "skip_regenerable": true})).await?;
         saved.push(org);
     }
 

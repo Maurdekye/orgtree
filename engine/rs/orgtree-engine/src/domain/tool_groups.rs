@@ -53,12 +53,13 @@ pub fn intersect(child: &Value, parent: &Value) -> Value {
 /// able to report done/blocked, to inspect its own next turn even with every
 /// group switched off, to ask where its turns run and to end (and restart)
 /// its own turn (docket let-agents-query-machine-sign-in-state-and-which).
+/// Storage is there for every agent to empty its own temp folder; `allows_call` asks for more for the rest.
 /// Interrupting another agent still needs `runtime`, which
 /// `control::interrupt` checks.
 #[nolog]
 pub fn required(name: &str) -> Option<&'static [&'static str]> {
     Some(match name.strip_prefix("orgtree_")? {
-        "status" | "next_turn" | "session" | "interrupt" => &[],
+        "status" | "next_turn" | "session" | "interrupt" | "storage" => &[],
         "apps" | "org_logo" | "hub_invite" | "backup" => &["orgmod"],
         "work" => &["docket"],
         "staff" => &["docket", "team"],
@@ -88,6 +89,10 @@ pub fn allows(tools: &Value, name: &str) -> bool {
 pub fn allows_call(tools: &Value, name: &str, args: &Value) -> bool {
     if name == "orgtree_list_tiers" && args["refresh"].as_bool() == Some(true) {
         return allows(tools, name) && enabled(tools, "runtime");
+    }
+    if name == "orgtree_storage" {
+        let own = args["scope"].as_str().unwrap_or("self") == "self" && args["node"].is_null() && args["include_shared"].as_bool() != Some(true);
+        return if args["action"] == "sizes" { enabled(tools, "inspection") } else { own || enabled(tools, "team") };
     }
     if name == "orgtree_project" && !enabled(tools,"team") {
         return enabled(tools,"watchdogs")
@@ -126,6 +131,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn storage_empties_the_own_temp_folder_without_a_group_and_nothing_else() {
+        let off = |g: &str| json!({"orgtree":{g:false}});
+        let may = |tools: &Value, args: Value| allows_call(tools, "orgtree_storage", &args);
+        assert!(may(&off("team"), json!({"action":"empty_temp"})) && may(&off("inspection"), json!({"action":"empty_temp","scope":"self"})));
+        for args in [json!({"action":"empty_temp","scope":"team"}), json!({"action":"empty_temp","node":"bob"}), json!({"action":"empty_temp","include_shared":true})] {
+            assert!(!may(&off("team"), args.clone()) && may(&json!({}), args));
+        }
+        assert!(!may(&off("inspection"), json!({"action":"sizes"})) && may(&off("team"), json!({"action":"sizes","scope":"org"})));
+    }
+
+    #[test]
     fn provider_status_refresh_requires_runtime_and_inspection() {
         let no_runtime = json!({"orgtree":{"runtime":false}});
         assert!(allows_call(&no_runtime,"orgtree_list_tiers",&json!({})));
@@ -149,7 +165,7 @@ mod tests {
         for tool in crate::tools::defs::implemented() {
             assert!(required(tool).is_some(), "unclassified tool: {tool}");
             assert!(allows(&json!({}), tool), "default lost {tool}");
-            assert_eq!(allows(&off, tool), matches!(*tool, "orgtree_status" | "orgtree_next_turn" | "orgtree_session" | "orgtree_interrupt"), "all off: {tool}");
+            assert_eq!(allows(&off, tool), matches!(*tool, "orgtree_status" | "orgtree_next_turn" | "orgtree_session" | "orgtree_interrupt" | "orgtree_storage"), "all off: {tool}");
         }
         assert!(!allows(&json!({}), "orgtree_unknown"));
         assert!(!allows(&json!({"orgtree":{"docket":false}}), "orgtree_staff"));

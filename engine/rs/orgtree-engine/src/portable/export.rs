@@ -131,6 +131,12 @@ pub fn engine_owned(path: &str) -> bool {
         || path.strip_prefix(".agents/rules/").is_some_and(|rule| rule.starts_with("orgtree-identity-") && !rule.contains('/'))
 }
 
+/// The folder's own temp folder, by its path in it (`temp_folders.rs`): throwaway files, which no copy takes along.
+#[nolog]
+fn temp_folder(path: &str) -> bool {
+    crate::temp_folders::is_name(path)
+}
+
 /// The file the zip is written to, and what went wrong with it.
 struct Sink {
     file: std::io::BufWriter<std::fs::File>,
@@ -665,7 +671,7 @@ fn folder_bytes(folder: &Path, scratch: bool) -> u64 {
             let name = entry.file_name().to_string_lossy().to_string();
             let inner = if relative.is_empty() { name } else { format!("{relative}/{name}") };
             let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else { continue };
-            if crate::http::scratch_files::is_link(&metadata) || (scratch && engine_owned(&inner)) {
+            if crate::http::scratch_files::is_link(&metadata) || (scratch && engine_owned(&inner)) || temp_folder(&inner) {
                 continue;
             }
             if metadata.is_dir() {
@@ -1146,7 +1152,10 @@ fn folder(pack: &mut Pack<'_>, data_root: &Path, within: &Path, folder: &Path, p
     if !pack.zip.folder(prefix, std::fs::metadata(&resolved).ok().and_then(|m| m.modified().ok())) {
         return Err(pack.stopped());
     }
-    let skip = |path: &str| scratch && engine_owned(path);
+    if std::fs::read_dir(resolved.join(crate::temp_folders::NAME)).is_ok_and(|mut l| l.next().is_some()) {
+        pack.not_included.push(format!("{prefix}/{} (temporary files)", crate::temp_folders::NAME));
+    }
+    let skip = |path: &str| (scratch && engine_owned(path)) || temp_folder(path);
     pack.tree(prefix, &resolved, place, &skip)
 }
 
@@ -1170,5 +1179,6 @@ mod tests {
         ] {
             assert!(!engine_owned(path), "{path}");
         }
+        assert!(temp_folder("temp") && !temp_folder("project/temp") && !temp_folder("temporary") && !temp_folder("temp/x"));
     }
 }

@@ -37,6 +37,7 @@ pub mod orgs;
 pub mod pictures;
 pub mod projecticon;
 pub mod settings;
+mod temp_folder;
 pub mod templates;
 pub mod tree;
 pub mod usermcp;
@@ -155,6 +156,7 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/orgs/{slug}/retry", post(orgops::retry))
         .route("/api/orgs/{slug}/retired", get(retired::page))
         .route("/api/orgs/{slug}/settings", post(settings::save_org))
+        .route("/api/orgs/{slug}/temp-folder", get(temp_folder::get).post(temp_folder::empty))
         .route("/api/orgs/{slug}/profile-picture", get(pictures::get).post(pictures::set).layer(axum::extract::DefaultBodyLimit::max(7*1024*1024)))
         .route("/api/orgs/{slug}/profile-picture/preview", post(pictures::preview).layer(axum::extract::DefaultBodyLimit::max(7*1024*1024)))
         .route("/api/orgs/{slug}/net/profile-picture", get(pictures::mention))

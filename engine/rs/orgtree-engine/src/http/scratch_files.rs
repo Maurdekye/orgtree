@@ -203,6 +203,8 @@ pub(crate) fn unlinked_root(data_root: &FsPath, within: &FsPath, folder: &FsPath
 #[nolog]
 pub fn sweep_stale_parts(scratch: &FsPath, older_than: std::time::Duration, now: std::time::SystemTime) -> usize {
     let mut gone = 0;
+    // build caches can be large, and what is in there is thrown away anyway
+    let temps: Vec<PathBuf> = std::fs::read_dir(scratch).into_iter().flatten().flatten().flat_map(|org| crate::temp_folders::of_org(&org.path())).collect();
     let mut todo = vec![scratch.to_path_buf()];
     while let Some(folder) = todo.pop() {
         let Ok(read) = std::fs::read_dir(&folder) else { continue };
@@ -213,7 +215,9 @@ pub fn sweep_stale_parts(scratch: &FsPath, older_than: std::time::Duration, now:
                 continue;
             }
             if metadata.is_dir() {
-                todo.push(path);
+                if !temps.contains(&path) {
+                    todo.push(path);
+                }
                 continue;
             }
             let name = entry.file_name().to_string_lossy().to_string();

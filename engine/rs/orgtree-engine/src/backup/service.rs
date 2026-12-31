@@ -258,7 +258,7 @@ async fn one(engine: &Arc<Engine>, folder: &Path, run: &str, by: &str, left_out:
     let state = kv(engine, STATE).await?;
     let try_it = !state["tested"]["error"].is_null() || time(&state["tested"]["at"]).is_none_or(|t| Utc::now() - t > TEST_EVERY);
     let cluster = engine.cfg.path("pg/cluster/data");
-    let test_takes = if try_it { tokio::task::spawn_blocking(move || disks::folder_size(&cluster)).await? } else { 0 };
+    let test_takes = if try_it { tokio::task::spawn_blocking(move || disks::folder_size(&cluster, &[])).await? } else { 0 };
     before(&mut h, &mine, &bad(&state), (first, test_takes), &|| Some((free_bytes(folder)?, disks::total(folder)?))).await?;
     let wanted: Vec<String> = left_out.iter().cloned().collect();
     let rows = engine.conn().await?.query("SELECT id, slug FROM ot.orgs WHERE uuid::text = ANY($1)", &[&wanted]).await?;
@@ -483,7 +483,8 @@ fn measure(engine: &Arc<Engine>) {
         let data = engine.cfg.data_root.clone();
         let sizes = tokio::task::spawn_blocking(move || {
             super::org_folders(&data).into_iter().map(|o| {
-                let n: u64 = ["scratch", "workspaces"].iter().map(|d| disks::folder_size(&data.join(d).join(&o))).sum();
+                let temps = crate::temp_folders::of_org(&data.join("scratch").join(&o));
+                let n: u64 = ["scratch", "workspaces"].iter().map(|d| disks::folder_size(&data.join(d).join(&o), &temps)).sum();
                 (o, json!(n))
             }).collect::<serde_json::Map<_, _>>()
         }).await;

@@ -128,6 +128,7 @@ pub const DENIED_FOR_VIEWER: &[&str] = &[
     "/api/orgs/{slug}/retry",
     "/api/orgs/{slug}/retired",
     "/api/orgs/{slug}/settings",
+    "/api/orgs/{slug}/temp-folder",
     "/api/orgs/{slug}/profile-picture",
     "/api/orgs/{slug}/profile-picture/preview",
     "/api/orgs/{slug}/net/profile-picture",

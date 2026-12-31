@@ -25,6 +25,7 @@ mod lockdown;
 mod thread;
 pub(crate) mod feed;
 mod backup;
+pub(crate) mod storage;
 pub(crate) mod hub_invite;
 mod next_turn;
 mod portable;
@@ -302,6 +303,7 @@ async fn dispatch(engine: &Arc<Engine>, caller: &Caller, name: &str, args: &Valu
         "orgtree_feed" => boxed(|| feed::run(engine, caller, args)).await,
         "orgtree_hub_invite" => boxed(|| hub_invite::run(engine, caller, args)).await,
         "orgtree_backup" => boxed(|| backup::run(engine, caller, args)).await,
+        "orgtree_storage" => boxed(|| storage::run(engine, caller, args)).await,
         "orgtree_message" => boxed(|| mailtools::message(engine, caller, args, false)).await,
         "orgtree_send_notice" => boxed(|| mailtools::message(engine, caller, args, true)).await,
         "orgtree_status" => boxed(|| mailtools::status(engine, caller, args)).await,

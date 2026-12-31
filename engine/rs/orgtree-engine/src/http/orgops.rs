@@ -353,6 +353,10 @@ pub async fn delete(State(e): State<Arc<Engine>>, Path(slug): Path<String>) -> A
     // held open stays, reported, and the next org of the name sweeps it
     let trash = trash_dir(&e, &slug, at, &o.id.to_string());
     let kept = move_folders(&e, &slug, &trash, 20).await;
+    // its temp folders go for good (USER 2026-12-31 m62bba289446a)
+    if let Err(error) = crate::temp_folders::org_deleted(&e, o.id, &slug, &trash).await {
+        tracing::warn!(org = %slug, error = %format!("{error:#}"), "a deleted organization's temp folders could not be deleted");
+    }
     changes::notify(&e, &o, vec![Change::Registry]);
     Ok(Json(json!({ "ok": true, "trash": trash.to_string_lossy(), "folders_kept": kept })))
 }

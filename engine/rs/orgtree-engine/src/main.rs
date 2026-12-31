@@ -84,6 +84,8 @@ mod rig;
 mod runtime;
 mod settings;
 mod shared_notes;
+mod storage;
+mod temp_folders;
 #[cfg(windows)]
 mod token_rights;
 mod tools;
@@ -421,6 +423,7 @@ async fn run_with_cluster(
     domain::user_regs::startup_sweep(&engine).await;
     runtime::watchdogs::start(&engine).await;
     backup::service::start_schedule(&engine);
+    temp_folders::start(&engine);
     // project slots: a holder that went away while the engine was down loses
     // its slot, and free slots go to the line (domain/slots.rs)
     // boxed: its grant/fire/mail chain must not sit in main's own future, on

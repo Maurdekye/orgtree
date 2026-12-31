@@ -28,7 +28,7 @@ async fn connect(c: &Cluster) -> tokio_postgres::Client {
 async fn a_backup_made_during_constant_writes_comes_back_whole() {
     let top = std::env::temp_dir().join(crate::util::uid("backup-cluster-"));
     let data = top.join("data");
-    for f in ["scratch/one/a/note.md", "scratch/two/b/note.md", "profiles/p/auth.json", "app-settings.json", "shared-skills/x/SKILL.md", "install.json"] {
+    for f in ["scratch/one/a/note.md", "scratch/one/a/temp/cache/x", "scratch/one/_teams/7/temp/x", "scratch/one/a/project/temp/x", "temp-trash/y/x", "scratch/two/b/note.md", "profiles/p/auth.json", "app-settings.json", "shared-skills/x/SKILL.md", "install.json"] {
         std::fs::create_dir_all(data.join(f).parent().unwrap()).unwrap();
         std::fs::write(data.join(f), f).unwrap();
     }
@@ -70,6 +70,9 @@ async fn a_backup_made_during_constant_writes_comes_back_whole() {
     let r = h.call(json!({"cmd": "restore", "parts": parts, "to": back, "strip": "data"}), &mut |_| {}).await.unwrap();
     assert_eq!(r["problems"], json!([]));
     assert!(back.join("scratch/one/a/note.md").is_file() && back.join("profiles/p/auth.json").is_file() && back.join("app-settings.json").is_file());
+    // the temp folders are left out, and only those
+    assert!(!back.join("scratch/one/a/temp").exists() && !back.join("scratch/one/_teams/7/temp").exists() && !back.join("temp-trash").exists());
+    assert!(back.join("scratch/one/a/project/temp/x").is_file());
     assert!(!back.join("scratch/two").exists() && !back.join("shared-skills").exists() && !back.join("install.json").exists());
     let mut restored = Cluster::start(&cfg(back), &|_| {}).await.unwrap();
     let c2 = connect(&restored).await;

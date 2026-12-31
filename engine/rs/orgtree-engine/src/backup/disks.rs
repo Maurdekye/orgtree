@@ -58,14 +58,14 @@ pub fn suggest(_data: &Path) -> Option<PathBuf> {
     None
 }
 
-/// As the helper would save it: without what programs make again. Links are not followed.
-pub fn folder_size(top: &Path) -> u64 {
+/// As the helper would save it: without `skip` and what programs make again. Links are not followed.
+pub fn folder_size(top: &Path, skip: &[PathBuf]) -> u64 {
     let (mut n, mut todo) = (0, vec![top.to_path_buf()]);
     while let Some(d) = todo.pop() {
         for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
             let Ok(m) = e.metadata() else { continue };
             if m.is_dir() {
-                if !matches!(e.file_name().to_str(), Some("node_modules" | "__pycache__")) && !e.path().join("CACHEDIR.TAG").is_file() {
+                if !skip.contains(&e.path()) && !matches!(e.file_name().to_str(), Some("node_modules" | "__pycache__")) && !e.path().join("CACHEDIR.TAG").is_file() {
                     todo.push(e.path());
                 }
             } else if m.is_file() {

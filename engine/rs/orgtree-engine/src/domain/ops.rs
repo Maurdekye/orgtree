@@ -75,6 +75,8 @@ pub(crate) struct Effects {
     mailboxes: Vec<i64>,
     docket: Option<crate::domain::docket::AfterCommit>,
     scratch: Vec<String>,
+    /// agents were retired: their temp folders are deleted after commit
+    temps: bool,
     registry: bool,
     pulses: Vec<crate::changes::Change>,
     /// watchdogs to stop / start after commit
@@ -1262,7 +1264,10 @@ pub(crate) async fn run_in_tx_without_audience_notices(engine: &Arc<Engine>, org
 
 #[logged]
 pub(crate) async fn apply_effects(engine: &Arc<Engine>, org: &Arc<OrgHandle>, mut fx: Effects) {
-    for path in &fx.scratch { let _ = std::fs::create_dir_all(path); }
+    for path in &fx.scratch {
+        let _ = std::fs::create_dir_all(path);
+        crate::temp_folders::make(&engine.cfg.data_root, std::path::Path::new(path));
+    }
     // hub feeds of gone nodes (design 6.2, K54): the op committed, so their events and the second sweep go now
     let feeds = std::mem::take(&mut fx.feeds);
     crate::domain::hub_feeds::after_ending(engine, org.id, feeds, Some("retired")).await;
@@ -1274,6 +1279,10 @@ pub(crate) async fn apply_effects(engine: &Arc<Engine>, org: &Arc<OrgHandle>, mu
                 let _ = tokio::time::timeout(std::time::Duration::from_secs(10), rx).await;
             }
         }
+    }
+    // the agents' programs have ended, or do now
+    if fx.temps {
+        crate::temp_folders::sweep_soon(engine);
     }
     for id in &fx.reconfigure {
         if let Some(h) = engine.agents.get(*id) {
@@ -2904,6 +2913,8 @@ async fn retire(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: 
         )
         .await?;
     let kids: Vec<i64> = rows.iter().map(|r| r.get::<_, i64>(0)).filter(|id| *id != n.id).collect();
+    crate::temp_folders::due(tx, &rows.iter().map(|r| r.get(0)).collect::<Vec<i64>>()).await?;
+    fx.temps = true;
     moot_asks(tx, &ids, fx).await?;
     user_regs::clear_on_departing(org, tx, actor, &ids, fx).await?;
     // hub threads (USER 2026-12-03 m3bdf028e3871, plan section 4.2): a retired node's thread links end, later mail of those
@@ -2976,6 +2987,8 @@ async fn dissolve(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req
         )
         .await?;
     let done: Vec<i64> = rows.iter().map(|r| r.get(0)).collect();
+    crate::temp_folders::due(tx, &done).await?;
+    fx.temps = true;
     moot_asks(tx, &done, fx).await?;
     user_regs::clear_on_departing(org, tx, actor, &done, fx).await?;
     // hub threads: a dissolved project's binding, and its members' links, end like a retired node's
@@ -3011,6 +3024,8 @@ async fn delete(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: 
         &[&ids],
     )
     .await?;
+    crate::temp_folders::due(tx, &ids).await?;
+    fx.temps = true;
     // hub threads: a deleted node's links end (a node archived before lost them then)
     let threads = super::hub_thread_ops::nodes_gone(tx, org.id, &ids, "its node was deleted").await?;
     fx.mailboxes.extend(threads.notify);
