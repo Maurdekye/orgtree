@@ -45,6 +45,14 @@ test('a pinned panel is no-drag by its own box, never by its descendants', () =>
   }
 })
 
+test('an open dialog keeps the title bar out from under its X, by its own box', () => {
+  for (const dialog of ['.overlay:not(.overlay-pinned):not(.overlay-detached) > *', '.phone-scrim > *', '.sk-scrim > *']) {
+    assert.ok(rules.some(r => r.selectors.includes(dialog) && region(r.body) === 'no-drag'), `${dialog} is not no-drag`)
+  }
+  // what scrolls inside it must not block the header above it
+  assert.match(css, /:where\(\.overlay:not\(\.overlay-pinned\):not\(\.overlay-detached\) > \*, \.phone-scrim > \*, \.sk-scrim > \*\) \* \{ -webkit-app-region: initial; \}/)
+})
+
 test('no rule re-inherits an app region with unset/inherit/none', () => {
   for (const r of rules) {
     const v = region(r.body)
