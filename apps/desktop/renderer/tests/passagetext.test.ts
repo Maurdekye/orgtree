@@ -1,9 +1,12 @@
 // passagetext.test.ts — a quote never hides or changes the words somebody picked (review of the passage quotes, 2026-12-31:
 // a quoted code block read "[code]", `__init__.py` read "init.py", an opened list ran together in one line).
-import './testguard.mjs'
+import './harness'   // a page for the selection map, and the shared guard
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { passageLine, passageText } from '../src/canvas/passagetext'
+import { selectedSourceRange } from '../src/canvas/selectionmap'
+import { md } from '../src/canvas/shared'
+import { selectionSnapshot } from '../src/replySelection'
 
 const snap = (part: string, excerpt: string, prefix = '', suffix = '') => ({ version: 1 as const, revision: 1, excerpt, prefix, suffix,
   state: 'exact' as const, selector: { part, projection: 'source-v1' as const, unit: 'unicode-scalar' as const, expected_sha256: 'a'.repeat(64), start: 0, end: 1 } })
@@ -67,4 +70,27 @@ test('marks that were picked whole, or are no marks at all, are treated as befor
 test('a passage that starts inside bold text of a list item keeps the items after it', () => {
   assert.equal(passageText(snap('document.body', 'Scope:** trim it\n- **Sound:** later', '1. x\n\n- **', ' on')), 'Scope: trim it\n• Sound: later')
   assert.equal(passageText(snap('document.body', '- one\n- **two', 'List:\n\n', '** more\n- three')), '• one\n• two')
+})
+
+test('whatever words the reader marks, the quote shows exactly those (every word range, through the real selection map)', () => {
+  const sources = ['**Board density:** Should *starter puzzles* open with ~~clustered~~ pairs or `scattered obstacles`?',
+    'One **bold *and italic* inside** and __under *mixed* lines__ here.', 'Read [the **whole** plan](https://example.invalid/a_b) or `a*b*c` first, then ==go on== now.',
+    'Plain start **"quoted":** then (**in brackets**) and _done_.', '- **Scope:** trim it today\n- Sound `off` at *start* only', '## A **big** heading here']
+  let checked = 0
+  for (const source of sources) {
+    const root = document.createElement('div'); root.innerHTML = md(source).__html; document.body.append(root)
+    const words: [Text, number, number][] = [], walker = document.createTreeWalker(root, 4)
+    for (let n = walker.nextNode() as Text | null; n; n = walker.nextNode() as Text | null) for (const m of n.data.matchAll(/\S+/g)) words.push([n, m.index, m.index + m[0].length])
+    for (let a = 0; a < words.length; a++) for (let b = a; b < words.length; b++) {
+      const range = document.createRange(); range.setStart(words[a]![0], words[a]![1]); range.setEnd(words[b]![0], words[b]![2])
+      const at = selectedSourceRange(root, source, range)
+      if (!at) continue
+      const selector = { part: 'text', projection: 'source-v1' as const, unit: 'unicode-scalar' as const, expected_sha256: 'a'.repeat(64), ...at }
+      const same = (text: string) => text.replace(/[•\s]+/g, ' ').trim()
+      assert.equal(same(passageText(selectionSnapshot(source, selector, 1))), same(range.toString()), `${source} [${at.start}, ${at.end}]`)
+      checked++
+    }
+    root.remove()
+  }
+  assert.ok(checked > 300, `${checked} ranges checked`)
 })

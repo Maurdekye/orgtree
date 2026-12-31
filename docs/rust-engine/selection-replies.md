@@ -12,7 +12,8 @@ normal reply's frame. It names the source in plain words (never `selector.part`)
 context is sent, not drawn), and puts several passages in one block with a line each and "Clear all". `SelectionDraft.sender`
 is the author's name for that heading and is never sent. The words come from `canvas/passagetext.ts`, never
 `plainMd` (which says "[code]" and joins lines): plain-text parts unchanged, Markdown without its marks but with its
-lines and code. Several quotes are listed apart from replies to whole messages.
+lines and code. A passage that starts or ends inside a mark (picked from the first bold word on) is read together with
+the captured context, so no half of a mark is left over. Several quotes are listed apart from replies to whole messages.
 [decided: user 2026-12-31 "Build it as shown"; verified: `tests/passagequotes.test.tsx`]
 
 ## Identity, validation and storage
