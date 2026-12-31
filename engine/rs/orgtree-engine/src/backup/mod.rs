@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 /// In the data folder, but no part of a backup: made again by Orgtree, only
 /// useful to it while it runs, or a backup itself.
 const NOT_SAVED: &[&str] = &[
-    crate::temp_folders::TRASH, "shared-skills", "diagnostics", "host-logs", "crash_reports", "credential-adapters", ".import-staging", "import-jobs",
+    crate::temp_folders::TRASH, crate::storage::FILE, "shared-skills", "diagnostics", "host-logs", "crash_reports", "credential-adapters", ".import-staging", "import-jobs",
     "pg/cluster/data", "pg/cluster/log", "pg/before-update", "pg/replaced", "backup-restored.json", "profiles/opencode-discovery",
     // tells two installations apart, so a restored one makes its own (install_id.rs)
     "install.json",

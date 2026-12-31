@@ -198,6 +198,46 @@ async fn the_tool_shows_and_empties_what_it_may() {
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "needs PostgreSQL"]
+async fn the_settings_show_and_empty_one_folder_or_everything_below() {
+    use crate::http::storage;
+    use axum::extract::{Path as Slug, Query, State};
+    let w = World::new().await;
+    let lead = w.agent("lead", None, "live").await;
+    let sub = w.agent("sub", Some(lead), "live").await;
+    w.agent("gone", Some(sub), "archived").await;
+    w.agent("other", None, "live").await;
+    w.fill(&crate::domain::teams::workspace(&w.e.cfg.teams_dir("acme"), sub));
+    w.fill(&w.e.cfg.org_notes_dir("acme"));
+    w.e.conn().await.unwrap().execute("UPDATE ot.agents SET inflight_at = now() WHERE id = $1", &[&sub]).await.unwrap();
+    let which = |node: Option<&str>| Query(serde_json::from_value::<storage::Which>(json!({ "node": node })).unwrap());
+    let get = async |node: Option<&str>| loop {
+        let v = storage::get(State(w.e.clone()), Slug("acme".into()), which(node)).await.map_err(|_| "get").unwrap().0;
+        if v["measuring"] == 0 && v["all"]["measured_at"].is_string() {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    let empty = async |node: Option<&str>, all: bool| storage::empty(State(w.e.clone()), Slug("acme".into()), which(node), axum::Json(serde_json::from_value(json!({ "all": all })).unwrap())).await.map_err(|_| "empty").unwrap().0;
+    let v = get(Some("lead")).await;
+    assert_eq!((&v["own"]["temp_bytes"], &v["own"]["bytes"], &v["own"]["folders"]), (&json!(1000), &json!(1010), &json!(1)), "{v}");
+    assert_eq!((&v["all"]["temp_bytes"], &v["all"]["agents"], &v["all"]["retired"], &v["all"]["working"]), (&json!(4000), &json!(3), &json!(1), &json!(["sub"])), "{v}");
+    let v = get(None).await;
+    assert_eq!((&v["own"]["temp_bytes"], &v["all"]["temp_bytes"], &v["all"]["temp_folders"]), (&json!(1000), &json!(6000), &json!(6)), "{v}");
+
+    assert_eq!(empty(Some("lead"), false).await["freed"], 1000);
+    assert!(w.own("sub/temp/cache/big").exists() && !w.own("lead/temp/cache").exists());
+    assert_eq!(empty(None, false).await["freed"], 1000);
+    assert!(w.own("sub/temp/cache/big").exists(), "the org's own only");
+    assert_eq!(get(Some("lead")).await["all"]["temp_bytes"], 3000, "known at once");
+    assert_eq!(empty(Some("lead"), true).await["freed"], 3000);
+    assert!(w.own("other/temp/cache/big").exists() && w.own("sub/notes.md").exists());
+    assert_eq!(empty(None, true).await["freed"], 1000);
+    assert_eq!(get(None).await["all"]["temp_bytes"], 0);
+    w.end().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs PostgreSQL"]
 async fn a_deleted_organization_takes_its_temp_folders_with_it() {
     let w = World::new().await;
     let lead = w.agent("lead", None, "live").await;

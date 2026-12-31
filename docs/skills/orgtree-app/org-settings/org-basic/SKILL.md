@@ -41,11 +41,15 @@ charter; keep unsaved edits as they are. Browser/phone and older shells omit
 the group. Personal scratch and each agent's own-led team folder remain in
 that agent's Open submenu.
 
-The **Shared temp folder** group shows how much the org's shared `temp` folder
-holds and has **Empty…**, which asks first and deletes at once, independent of
-Save. Files in use stay. It is the only temp folder with a button: agents
-empty their own and those below them with `orgtree_storage`. The group is
-missing when a remote org's engine is older than this feature.
+The **Storage** group shows how much room the org's shared folder and the whole
+org take and how much of it is in temp folders. **Empty temp folder** empties
+the org's shared one and **Empty all temp folders** every one in the org, each
+with the size it frees on the button; both ask first and act at once,
+independent of Save. Files in use stay. The last numbers show at once and are
+measured again when they are older than ten minutes, or with **Measure again**.
+Agent settings and project settings end their first tab with the same group for
+that agent or project and for everything below it. The group is missing when a
+remote org's engine is older than this feature.
 
 | Control | Key | Default | Effect and limits |
 | --- | --- | --- | --- |

@@ -186,7 +186,8 @@ Every agent's working folder, every team's and project's shared folder and every
 
 - A folder called `temp` directly in one of these folders is always treated this way, also when an agent made it itself before this version. A `temp` folder further down, for example inside a project, is an ordinary folder.
 - **When an agent is retired, its temp folder is deleted.** The rest of its folder stays.
-- The shared ones stay until somebody empties them. **Org settings > General > Shared temp folder** shows the size of the organization's and has an **Empty…** button. For the others, ask an agent, or delete the files yourself in a file manager.
+- The shared ones stay until somebody empties them.
+- **Storage** in Org settings, agent settings and project settings shows how much room the folders take and how much of it is temporary. Two buttons empty the temp folder of that organization, agent or project alone, or all of them with everything below it. Each button shows how much it frees and asks first. Files that a program is using stay.
 - Deleting an organization deletes all its temp folders.
 - Backups, exports and copies leave them out, and so does moving the data folder: they stay in the old folder.
 

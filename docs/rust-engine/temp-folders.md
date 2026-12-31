@@ -5,7 +5,7 @@
 | The rule, making, deleting | `temp_folders.rs` |
 | Measuring, and the numbers kept for ten minutes | `storage.rs` |
 | `orgtree_storage` for agents | `tools/storage.rs`, rights in `domain/tool_groups.rs` `allows_call` |
-| The org's shared one in Org settings | `http/temp_folder.rs`, `canvas/tempfolder.tsx` |
+| The Storage block in org, agent and project settings | `http/storage.rs`, `canvas/storageblock.tsx` |
 | The data move | `apps/desktop/main/datalocation.ts` `isTempFolderPath` |
 | What agents are told | `runtime/identity.rs` `TEMP_FOLDERS` |
 
@@ -44,5 +44,8 @@ duplicates and their estimate, the data move, and the cleanup of unfinished uplo
 
 ## Measuring
 
-One walk at a time in the whole engine. A call waits a while and gets what is known by then; the rest goes on. The
-numbers are kept in memory only. Emptying drops the numbers of the folders it changed.
+One walk at a time in the whole engine. Every folder has its own number, and sums are added up from them, so a change in
+one does not cause all of them to be measured again. A number older than ten minutes is measured again when somebody
+asks; until then the old one is shown with its time. The numbers are written to `<data>/storage-sizes.json`, so they are
+there at once after a restart (USER 2026-12-31 m4b450d54e89f). Emptying sets the temp part of the folders it emptied to
+zero at once. The tool waits up to 20 seconds, the settings do not wait and ask again every two seconds.

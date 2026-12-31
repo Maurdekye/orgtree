@@ -6469,7 +6469,7 @@
     "each field",
     "one save vs immediate tabs",
     "shared scratch folder button independent of Save",
-    "the shared temp folder: its size and Empty"
+    "Storage: sizes, both Empty buttons, Measure again"
    ],
    "sources": [
     "apps/desktop/renderer/src/App.tsx:3127-3155",
@@ -6490,8 +6490,8 @@
      "label": "Organization folder"
     },
     {
-     "file": "apps/desktop/renderer/src/canvas/tempfolder.tsx",
-     "label": "Temporary files"
+     "file": "apps/desktop/renderer/src/canvas/storageblock.tsx",
+     "label": "Last measured"
     },
     {
      "file": "apps/desktop/renderer/src/App.tsx",

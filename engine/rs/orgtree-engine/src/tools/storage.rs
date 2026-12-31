@@ -33,16 +33,16 @@ struct Input {
 }
 
 /// One node of the chosen part, retired ones included.
-struct Node {
-    id: i64,
-    name: String,
-    project: bool,
-    live: bool,
-    working: bool,
+pub(crate) struct Node {
+    pub id: i64,
+    pub name: String,
+    pub project: bool,
+    pub live: bool,
+    pub working: bool,
     /// an agent's working folder
-    own: PathBuf,
+    pub own: PathBuf,
     /// the folder its team or the project shares
-    shared: PathBuf,
+    pub shared: PathBuf,
 }
 
 #[logged]
@@ -75,7 +75,7 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
         }
         _ => crate::refuse!(BadRequest, "scope must be self, below, team, node or org"),
     };
-    let mut nodes = part(engine, &client, caller, top).await?;
+    let mut nodes = part(engine, &client, caller.org_id, &caller.org_slug, top).await?;
     match scope {
         "self" => nodes.retain(|n| n.id == me.id),
         "below" => nodes.retain(|n| n.id != me.id),
@@ -83,7 +83,7 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
     }
     match i.action.as_str() {
         "sizes" => {
-            let below: HashSet<i64> = part(engine, &client, caller, Some(me.id)).await?.iter().map(|n| n.id).collect();
+            let below: HashSet<i64> = part(engine, &client, caller.org_id, &caller.org_slug, Some(me.id)).await?.iter().map(|n| n.id).collect();
             let all = nodes.len();
             nodes.retain(|n| below.contains(&n.id) || see.as_ref().is_none_or(|s| s.contains(&n.id)));
             let hidden = nodes.len() < all;
@@ -102,14 +102,14 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
 }
 
 #[logged]
-async fn part(engine: &Engine, client: &Client, caller: &Caller, top: Option<i64>) -> Result<Vec<Node>> {
+pub(crate) async fn part(engine: &Engine, client: &Client, org: i64, slug: &str, top: Option<i64>) -> Result<Vec<Node>> {
     let rows = client.query(
         "WITH RECURSIVE down(id) AS (
            SELECT id FROM ot.agents WHERE org_id = $1 AND state <> 'deleted' AND CASE WHEN $2::bigint IS NULL THEN parent_id IS NULL ELSE id = $2 END
            UNION SELECT a.id FROM ot.agents a JOIN down d ON a.parent_id = d.id WHERE a.org_id = $1 AND a.state <> 'deleted')
          SELECT a.id, a.name, a.kind = 'project', a.state = 'live', a.inflight_at IS NOT NULL, a.scratch_dir FROM down JOIN ot.agents a USING (id) ORDER BY a.id",
-        &[&caller.org_id, &top]).await?;
-    let (scratch, teams) = (engine.cfg.scratch_root(&caller.org_slug), engine.cfg.teams_dir(&caller.org_slug));
+        &[&org, &top]).await?;
+    let (scratch, teams) = (engine.cfg.scratch_root(slug), engine.cfg.teams_dir(slug));
     Ok(rows.iter().map(|r| {
         let (id, name): (i64, String) = (r.get(0), r.get(1));
         Node { id, project: r.get(2), live: r.get(3), working: r.get(4), shared: crate::domain::teams::workspace(&teams, id),
@@ -192,13 +192,12 @@ async fn sizes(engine: &Arc<Engine>, caller: &Caller, scope: &str, nodes: Vec<No
     if scope == "org" {
         folders.push(("shared_folders", "the org".into(), engine.cfg.org_notes_dir(&caller.org_slug)));
     }
-    let known = crate::storage::sizes(folders.iter().map(|f| f.2.clone()).collect(), PATIENCE).await;
+    let paths: Vec<PathBuf> = folders.iter().map(|f| f.2.clone()).collect();
+    let (known, waiting) = crate::storage::sizes(&engine.cfg.data_root, &paths, PATIENCE).await;
     let mut lists: HashMap<&str, Vec<(String, Size, Duration)>> = HashMap::new();
-    let mut waiting = 0;
     for (list, name, dir) in folders {
-        match known.get(&dir) {
-            Some((s, age)) => lists.entry(list).or_default().push((name, *s, *age)),
-            None => waiting += 1,
+        if let Some(k) = known.get(&dir) {
+            lists.entry(list).or_default().push((name, k.size, k.age()));
         }
     }
     let all: Vec<_> = lists.values().flatten().cloned().collect();
@@ -208,7 +207,7 @@ async fn sizes(engine: &Arc<Engine>, caller: &Caller, scope: &str, nodes: Vec<No
     }
     if waiting > 0 {
         v["still_measuring"] = json!(waiting);
-        v["note"] = json!("The numbers are not complete: large folders are still being measured in the background. Call again in a minute.");
+        v["note"] = json!("Folders are still being measured in the background: they are missing or have an older number (measured_s_ago). Call again in a minute.");
     }
     if hidden {
         v["partial_view"] = json!("only the part of the org that your org visibility shows you");
@@ -249,7 +248,7 @@ async fn empty(engine: &Arc<Engine>, me: &Me, i: &Input, nodes: Vec<Node>) -> Re
             nothing += 1;
             continue;
         }
-        crate::storage::forget(f);
+        crate::storage::emptied(&engine.cfg.data_root, f, e.left == 0 && !e.refused);
         freed += e.freed.bytes;
         partial |= e.freed.partial;
         if let Some(id) = tell.filter(|_| !e.refused) {

@@ -20,14 +20,14 @@ Shows how much room the working folders take, and empties temp folders. You get 
 
 Needs the inspection tools. The answer has a total and three lists, each largest first: `agents`, `retired_agents` and `shared_folders`. Every line has the size without the temp folder, the size of the temp folder, both together, the number of files, and how many seconds ago it was measured. The 50 largest of a list are named; `others` adds up the rest.
 
-- **Large folders take time.** They are measured in the background. A call waits up to 20 seconds; `still_measuring` says how many folders are missing. Call again a minute later instead of measuring yourself.
-- A number is used for ten minutes and then measured again.
+- **Large folders take time.** They are measured in the background. A call waits up to 20 seconds; `still_measuring` says how many folders are missing or still have an older number. Call again a minute later instead of measuring yourself.
+- A number is used for ten minutes and then measured again. The last ones are kept over a restart.
 - You see what your org visibility shows you, and always everyone below you. `partial_view` says when `org` is not everything.
 - Links are not followed. A folder that two agents share counts once (`counted_once`).
 
 ## `empty_temp`
 
-Deletes what is in the `temp` folders; the folders stay. Your own needs no permission; those of agents below you need the team tools. You can't empty anyone else's, nor the org-wide one: only the user does that, in Org settings.
+Deletes what is in the `temp` folders; the folders stay. Your own needs no permission; those of agents below you need the team tools. You can't empty anyone else's, nor the org-wide one: only the user does that, in the settings.
 
 - **It can't be undone.** Before you empty someone else's, remember that a build cache may take long to make again.
 - Agents that are working at the moment are left out and named in `left_out_working_now`. Include them only when you know that nothing of theirs uses the files.

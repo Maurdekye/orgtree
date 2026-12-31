@@ -37,7 +37,7 @@ Your working folder, each team's and project's shared folder and the org's share
 - files you sent to the user or to another agent. A local agent gets the path of an attachment, not a copy, so it would lose the file
 - pictures or logs that a ticket refers to
 
-**What happens to it.** Backups, exports, copies of an agent or org, and a move of the data folder leave it out. Your own is deleted when you are retired, also when you retire yourself; a rehire starts with an empty one. The shared ones stay until somebody empties them. The user can empty the org's shared one in Org settings, and may ask you to empty yours. [orgtree-tool-storage](../../inspection/tool-storage/SKILL.md) shows the sizes and empties your own and those of the agents below you.
+**What happens to it.** Backups, exports, copies of an agent or org, and a move of the data folder leave it out. Your own is deleted when you are retired, also when you retire yourself; a rehire starts with an empty one. The shared ones stay until somebody empties them. The user can empty any of them in the settings, and may ask you to empty yours. [orgtree-tool-storage](../../inspection/tool-storage/SKILL.md) shows the sizes and empties your own and those of the agents below you.
 
 ## Generated files are not standing notes
 
