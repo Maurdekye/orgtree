@@ -2,6 +2,7 @@ import { verifySelectionProjection } from './selectionprojection'
 import type { SourceIdentity, SourcePart } from '../replySelection'
 import type { SelectionSource } from './replyselection'
 import { sourceDomRange } from './selectionmap'
+import { FEED_SHOW, type FeedShow } from '../popout'
 
 const eventName='orgtree-selection-location'
 type Location={key:string;target:SourceIdentity;part:SourcePart;hash:string;start:number;end:number;at:number}
@@ -48,7 +49,12 @@ export function listenSelectionLocation(root:HTMLElement,source:SelectionSource)
       const box=range.getBoundingClientRect()
       for(let owner=root.parentElement;owner&&owner!==doc.body;owner=owner.parentElement){
         if(!/(auto|scroll)/.test(doc.defaultView!.getComputedStyle(owner).overflowY))continue
-        const view=owner.getBoundingClientRect();owner.scrollTop+=box.top-view.top-owner.clientHeight/2+box.height/2;break
+        // a feed that follows its newest item owns its scrollTop: it makes the jump itself, and holds the passage
+        const Custom=doc.defaultView?.CustomEvent??CustomEvent
+        if(owner.hasAttribute('data-follow')&&!owner.dispatchEvent(new Custom<FeedShow>(FEED_SHOW,{cancelable:true,detail:{root,at:range}})))break
+        // (rects are in screen pixels, scrollTop in layout pixels: a desk on the canvas is scaled)
+        const view=owner.getBoundingClientRect(),tall=(owner as HTMLElement).offsetHeight,k=tall&&view.height?view.height/tall:1
+        owner.scrollTop+=(box.top-view.top+box.height/2)/k-owner.clientHeight/2;break
       }
     }).catch(()=>{/* The retained quote stays readable when the projection changed. */})
   }

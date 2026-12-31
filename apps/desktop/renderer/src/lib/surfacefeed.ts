@@ -22,7 +22,7 @@
 //    rows change size, the saved place is taken once more. Never after the reader did anything (`rev`), and never
 //    later: from then on a change of the layout is an ordinary one, and the module keeps the row it shows.
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react'
-import { FEED_RESTORE, FEED_SAVE, useSurfaceDocument } from '../popout'
+import { FEED_RESTORE, FEED_SAVE, FEED_SHOW, useSurfaceDocument, type FeedShow } from '../popout'
 import type { FollowSnapshot } from './followbottom'
 import { useFollowBottom, type Feed, type FeedOptions } from './usefollowbottom'
 
@@ -50,7 +50,8 @@ export function useSurfaceFeed(o: FeedOptions): Feed {
   // the place taken before a move, kept until the next move: popout.tsx may ask for it back more than once.
   // `settled`: ends the watch on the layout that is still settling after the move
   const move = useRef<{ saved: FollowSnapshot | null; wanted: boolean; bound: string; el: HTMLElement | null; settled: (() => void) | null }>({ saved: null, wanted: false, bound: host, el: null, settled: null })
-  const listeners = useRef<{ save: () => void; back: () => void; take: () => void; stop: () => void } | null>(null)
+  const listeners = useRef<{ save: () => void; back: () => void; take: () => void; stop: () => void; show: (e: Event) => void } | null>(null)
+  const latest = useRef({ o, feed }); latest.current = { o, feed }
   if (!listeners.current) {
     const stop = () => { move.current.settled?.(); move.current.settled = null }
     /** The saved place: now, and once more each time the feed's box or its rows change size while the layout of
@@ -82,6 +83,22 @@ export function useSurfaceFeed(o: FeedOptions): Feed {
       // document, and the place is put back by the effect below, on the feed that replaces it
       back: () => { const m = move.current; m.wanted = true; if (m.saved && m.el && m.bound === hostOf(m.el.ownerDocument)) take() },
       take, stop,
+      // A passage goes to the middle as a jump of the feed's own, on its row: the feed then holds it there. A write to
+      // scrollTop from outside left the feed holding the row where the jump to the row had put it, and at the next
+      // change of the layout the view went back there (99 px at the next mouse press, 2026-12-31).
+      show: e => {
+        const el = move.current.el, { root, at } = (e as CustomEvent<FeedShow>).detail, { o, feed } = latest.current
+        const rows = o.rows ?? '[data-follow-row]'
+        const row = !el || !el.clientHeight ? null : [...el.querySelectorAll<HTMLElement>(rows)].reverse().find(r => r.contains(root))
+        if (!el || !row) return
+        const view = el.getBoundingClientRect(), box = at.getBoundingClientRect(), ratio = el.offsetHeight ? view.height / el.offsetHeight : 1
+        const k = ratio > 0 && Math.abs(ratio - 1) >= 0.01 ? ratio : 1   // a desk on the canvas is scaled (desk.tsx listScale)
+        const offset = Math.max(0, (el.clientHeight - box.height / k) / 2) - (box.top - row.getBoundingClientRect().top) / k
+        if (!Number.isFinite(offset)) return
+        // let go first, as an upward wheel does, and take the rows as they are now: a fold may have been opened for this
+        feed.release(); feed.changed()
+        if (feed.reveal((o.rowId ?? (r => r.id || r.dataset.followRow || ''))(row), { block: 'start', offset })) e.preventDefault()
+      },
     }
   }
   // after the feed's own binding in this commit (useFollowBottom's layout effect runs first)
@@ -94,8 +111,8 @@ export function useSurfaceFeed(o: FeedOptions): Feed {
   useEffect(() => () => listeners.current!.stop(), [])
   const scroller = useCallback((el: HTMLElement | null) => {
     const m = move.current, on = listeners.current!
-    if (m.el && m.el !== el) { m.el.removeEventListener(FEED_SAVE, on.save); m.el.removeEventListener(FEED_RESTORE, on.back) }
-    if (el && m.el !== el) { el.addEventListener(FEED_SAVE, on.save); el.addEventListener(FEED_RESTORE, on.back) }
+    if (m.el && m.el !== el) { m.el.removeEventListener(FEED_SAVE, on.save); m.el.removeEventListener(FEED_RESTORE, on.back); m.el.removeEventListener(FEED_SHOW, on.show) }
+    if (el && m.el !== el) { el.addEventListener(FEED_SAVE, on.save); el.addEventListener(FEED_RESTORE, on.back); el.addEventListener(FEED_SHOW, on.show) }
     m.el = el
     bind(el)
   }, [bind])
