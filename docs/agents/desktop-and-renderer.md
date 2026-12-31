@@ -3765,6 +3765,17 @@ follow-bottom behaviour for every feed"). @ticket:orgtree/implement-unified-foll
   newest" `feed.follow()`, a keyboard step `feed.step(id)`. The module takes a move it did not make for the
   reader's, and lets go. `feed.rev()` changes whenever the reader scrolls or acts: something a surface keeps waiting
   (a jump whose row is not loaded yet) is dropped once it has changed.
+- **A change of height the surface doesn't announce** (USER 2026-12-31 m49b29d4da395). The module takes a move up for
+  the browser's when it looks before anything else has changed; a shrink and a growth seen in ONE look read as the
+  reader's move, and it lets go. Two cases, both measured in the real renderer:
+  - A row that changes its own height in a commit of its own: an event card is drawn in full and folds to five lines a
+    moment later (106 px); the turn's first line (29 px) came before the look, and the desk stopped following.
+    `useSurfaceFeed` watches the rows with a MutationObserver and calls `changed()` right after each such commit while
+    the feed follows, in every surface.
+  - A box beside the feed that lets go of its height to measure itself: `resizeComposer` reset the text box, so the
+    transcript grew for that moment and a desk stopped following at the fourth line of a draft. The box around the
+    text now holds its height meanwhile. Anything else that measures by resetting a height next to a feed must too.
+  - Tests: `followfold.test.tsx`.
 - **No row is dropped above a reader.** A surface that draws a window of its rows slides or trims it only while the
   feed follows (`feed.following`, `feed.canTrim()`). The module puts a reader's row back at every `changed()`, also
   when a row dropped above for a row added below leaves the feed exactly as tall as it was (spec 3), but it cannot
