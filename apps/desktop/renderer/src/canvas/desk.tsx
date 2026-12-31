@@ -4880,7 +4880,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
         // .viewport is pointer-captured there and loses its click
         // (USER 2026-12-13 meaf550492b80).
         if ((e.target as Element).closest(
-          'button, input, textarea, select, a, label, [role="button"], [contenteditable="true"], .msgs, .mailrow, .eff-pop, .askcard')) {
+          'button, input, textarea, select, a, label, summary, [role="button"], [contenteditable="true"], .msgs, .mailrow, .eff-pop, .askcard')) {
           e.stopPropagation()
         }
       }} {...dropProps}
@@ -4888,7 +4888,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
         // clicking the desk's non-interactive space recenters the camera on
         // it (user ruling) — but never steal clicks meant for controls, and
         // never fight an in-progress text selection
-        if ((e.target as Element).closest('button, input, textarea, select, a, label, [role="button"], [contenteditable="true"], .mailrow, .eff-pop, .askcard')) return
+        if ((e.target as Element).closest('button, input, textarea, select, a, label, summary, [role="button"], [contenteditable="true"], .mailrow, .eff-pop, .askcard')) return
         if (bare || surface?.detached || surfaceDocument.defaultView?.getSelection()?.toString()) return
         onRecenter?.()
       }}>

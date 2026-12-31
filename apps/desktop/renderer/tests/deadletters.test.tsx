@@ -21,10 +21,14 @@ import assert from 'node:assert/strict'
 import { FakeServer, flush, inAct, installFetch, mountView } from './harness'
 import { ProjectDesk } from '../src/canvas/projectdesk'
 import { DeadLettersView } from '../src/canvas/deaddesk'
+import { DEAD_TEXT } from '../src/canvas/deskpress'
+import { readFileSync } from 'node:fs'
+import path from 'node:path'
 import { windowOp } from '../src/orgop'
 import type { CanvasNode, OpRequest, OpResult } from '../src/canvas/shared'
 import type { TreePayload } from '../src/types'
 
+declare const __SRC_DIR__: string
 const noop = () => {}
 const refs = { world: { org: 'org' }, onOpen: noop } as never
 
@@ -246,4 +250,49 @@ test('§4 show dropped re-reads with include_dropped; a dropped letter offers no
   assert.match(row.textContent ?? '', /Dropped .+ ago by boss: obsolete/)
   assert.ok(row.querySelector('details.event-context'), 'its details open the same way')
   assert.equal(row.querySelector('button[data-action="retry"]') === null && row.querySelector('button[data-action="drop"]') === null, true)
+})
+
+// USER-FACING FAULT FOUND WHILE FILMING (2026-12-31): on the canvas a real click on "Details" did nothing. A project desk lives
+// under the canvas viewport, whose pointerdown captures the pointer, and the release and click then go there. The stand-in
+// does what Chromium does (projectlisteners.test.tsx §7).
+test('§5 on the canvas a press on anything to click or mark in the tab stays its own; a press beside it still drags the canvas', async (t) => {
+  serve(t)
+  const nd = project(1)
+  let captured = false
+  const op = (b: OpRequest) => Promise.resolve((b.id ? detail : { project: 'dl', total: 1, dropped: 0, letters: [letter] }) as unknown as OpResult)
+  const desk = () => <div onPointerDown={() => { captured = true }}><ProjectDesk node={nd} slug="org" tree={{ slug: 'org', roots: [] } as unknown as TreePayload}
+    map={new Map([[nd.id, nd], ['dz', agentNode('dz')]])} onJump={noop} op={op} toast={noop} refs={refs} /></div>
+  const press = async (el: Element | null | undefined, what: string) => {
+    assert.ok(el, what)
+    captured = false
+    await inAct(async () => { el!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })); await flush(1) })
+    return captured
+  }
+  const view = await mountView(desk(), (el) => el)
+  t.after(() => view.unmount())
+  const panel = await openTab(view)
+  const row = panel.querySelector('[data-dead="m111"]')!
+  for (const [what, el] of [['Details', row.querySelector('details > summary')], ['the text of a job, which expands by click', row.querySelector('.turn-mail-body')],
+    ['the reason', row.querySelector('.dead-why')], ['an attempt', row.querySelector('.dead-attempt')], ['retry', row.querySelector('[data-action="retry"]')],
+    ['Show dropped', panel.querySelector('.docket-check')]] as const) assert.equal(await press(el, what), false, `${what}: the canvas does not take the press`)
+  assert.equal(await press(panel, 'the panel'), true, 'the empty part of the tab still drags the canvas')
+  assert.equal(await press(row.querySelector('.dead-summary .spacer'), 'beside the sender'), true, 'and so does the empty part of a row')
+})
+
+test('§5 on the canvas a press on Try again stays its own, and text that keeps its press can be marked', async (t) => {
+  serve(t)
+  const nd = project(1)
+  let captured = false
+  const op = (b: OpRequest) => b.id ? Promise.reject(Error('no')) : Promise.resolve({ project: 'dl', total: 1, dropped: 0, letters: [letter] } as unknown as OpResult)
+  const view = await mountView(<div onPointerDown={() => { captured = true }}><ProjectDesk node={nd} slug="org" tree={{ slug: 'org', roots: [] } as unknown as TreePayload}
+    map={new Map([[nd.id, nd]])} onJump={noop} op={op} toast={noop} refs={refs} /></div>, (el) => el)
+  t.after(() => view.unmount())
+  const panel = await openTab(view)
+  await inAct(async () => { panel.querySelector('[data-action="read-again"]')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 })); await flush(1) })
+  assert.equal(captured, false)
+  // the canvas switches marking off; it comes back only where a press can never drag the canvas (styles.css .viewport)
+  const css = readFileSync(path.join(__SRC_DIR__, 'styles.css'), 'utf8')
+  const marks = css.slice(css.indexOf('.viewport input, .viewport textarea')).match(/^[^{]*/)![0]
+  for (const text of DEAD_TEXT.split(', ')) assert.ok(marks.includes(`.viewport ${text}`), `${text} can be marked on the canvas`)
+  for (const file of ['canvas/projectdesk.tsx', 'canvas/OrgCanvas.tsx']) assert.match(readFileSync(path.join(__SRC_DIR__, file), 'utf8'), /closest\(PROJECT_DESK_PRESS\)/, `${file} uses the one shared list`)
 })

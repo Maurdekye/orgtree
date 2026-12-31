@@ -69,6 +69,7 @@ import { ConfirmModal } from './modals'
 import { projectSlotState, slotCount, slotHeaderText, slotsFull } from './slots'
 import { SlotsView } from './slotsdesk'
 import { DeadLettersView } from './deaddesk'
+import { PROJECT_DESK_PRESS } from './deskpress'
 import { ListenersView } from './listenersdesk'
 import { eventListenersOn, listenerCards, mailListenerState, mailQueueCard, mailQueueFolder, listenersLive, projectListenerState, queueAckMode } from './listeners'
 import { MailListenersView } from './maillisteners'
@@ -951,11 +952,11 @@ export function ProjectDesk({ node, slug, tree, map, op, toast, refs, bare, focu
         setButtonAgent(slug, node.id)
         // as the agent desk: only real controls claim the gesture, so a press
         // on the desk's own chrome still pans the canvas. The controls are the
-        // viewport's own list (OrgCanvas.tsx onPointerDown): with "Wrap object
+        // viewport's own list (deskpress.ts): with "Wrap object
         // mentions" on, every object link is a <span role="button">, and a
         // press on one that reached the viewport was captured there, so its
         // click never came (USER 2026-12-11 m598e6e40d110, mail links)
-        if ((e.target as Element).closest('button, input, textarea, select, a, label, [role="button"], [contenteditable="true"], .mailrow, .project-description-md')) {
+        if ((e.target as Element).closest(PROJECT_DESK_PRESS)) {
           e.stopPropagation()
         }
       }}>

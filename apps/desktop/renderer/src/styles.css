@@ -571,6 +571,7 @@ main {
 .viewport input, .viewport textarea, .viewport [contenteditable],
 .viewport .msgs, .viewport .mailrow, .viewport .overlay,
 .viewport .tray-wrap, .viewport .eff-pop, .viewport .askcard,
+.viewport .dead-text, .viewport .dead-why, .viewport .dead-attempt,  /* deskpress.ts DEAD_TEXT */
 .viewport .pinwin /* FR-3 pinned desk window — its root stops pointerdown, pins.tsx */ {
   user-select: text; -webkit-user-select: text;
 }
