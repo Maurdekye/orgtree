@@ -543,6 +543,9 @@ struct Turn {
     /// `(raw_message_id, row_key, body, char_count)`. Committed once per block
     /// boundary rather than on every streamed `agent_message_chunk`.
     acp_open_text: Option<(Option<String>, String, String, usize)>,
+    /// Antigravity ACP: the exact text of the most recent `agent_message_chunk`
+    /// if no thought chunk, tool call, plan, or new input followed it.
+    acp_last_text_chunk: Option<String>,
     acp_text_seq: u64,
     /// Finished blocks whose transcript row is not saved yet, oldest first.
     acp_unsaved: Vec<AcpBlock>,
@@ -779,6 +782,8 @@ impl Turn {
         let text = update["content"]["text"].as_str().filter(|s| !s.is_empty())?;
         self.activity = true;
         self.agy_response_seen = true;
+        self.acp_last_text_chunk = Some(text.to_string());
+        let is_cli_error_chunk = agyrt::agy_acp_error_chunk(text).is_some();
         let raw_id = update["messageId"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -811,7 +816,7 @@ impl Turn {
                     *chars += room;
                 }
             }
-            if !body.trim().is_empty() {
+            if !body.trim().is_empty() && !is_cli_error_chunk {
                 self.agy_final_text_after_tools = true;
             }
         }
@@ -905,6 +910,7 @@ impl Turn {
             stream_message: String::new(),
             acp_text: None,
             acp_open_text: None,
+            acp_last_text_chunk: None,
             acp_text_seq: 0,
             acp_unsaved: Vec::new(),
             acp_thought: None,
@@ -985,6 +991,7 @@ impl Turn {
         self.agy_open_responses.clear();
         self.agy_text.clear();
         self.acp_open_text = None;
+        self.acp_last_text_chunk = None;
         self.draft.clear();
         self.draft_order = None;
         self.draft_key = None;
@@ -6457,6 +6464,7 @@ impl Actor {
                     self.sign_in_wait = Some(e.to_string());
                 } else {
                     self.last_error = Some(e.to_string());
+                    crate::providers::agy_auth::note_unhealthy(&self.engine, &login);
                 }
                 boxed(|| self.close_proc()).await;
                 return Ok(false);

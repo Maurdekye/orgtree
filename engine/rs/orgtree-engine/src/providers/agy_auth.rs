@@ -214,6 +214,15 @@ const CADENCE_RECHECK: Duration = Duration::from_secs(300);
 /// binary path are unchanged (cleared immediately on stamp change, refusal, or
 /// user forced recheck).
 const PREFLIGHT_PASS_TTL: Duration = Duration::from_secs(120);
+/// Minimum spacing between automatic recovery wakes for one Antigravity login
+/// so a flapping connection does not repeatedly restart waiting agents.
+const RECOVERY_WAKE_COOLDOWN: Duration = Duration::from_secs(60);
+
+#[derive(Clone, Copy, Debug, Default)]
+struct RecoveryState {
+    unhealthy: bool,
+    last_wake: Option<std::time::Instant>,
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct VersionKey {
@@ -245,6 +254,10 @@ pub struct AuthGate {
     // Last explicit user-Refresh attempt on a non-prompted `Untrusted` latch,
     // per login key, to rate-limit manual rechecks to `FORCED_RECHECK`.
     untrusted_rechecked: Mutex<HashMap<String, std::time::Instant>>,
+    // Per-login unhealthy/cooldown tracker for one-wake-per-recovery gating.
+    recovery: Mutex<HashMap<String, RecoveryState>>,
+    // Last observed token metadata per registered profile id, for external sign-in detection.
+    observed_profiles: Mutex<HashMap<String, Option<Stamp>>>,
     // The default sign-in's last stable silent-check identity. Never logged or persisted.
     principal: Mutex<Option<CatalogIdentity>>,
     // The last account a passing check NAMED for the default sign-in, kept
@@ -687,6 +700,66 @@ pub fn changed(engine: &Engine) -> bool {
     changed
 }
 
+/// Metadata change detector for any Antigravity login (default or registered
+/// profile). For profiles, the first observation establishes a baseline without
+/// spuriously triggering an immediate forced read on startup.
+#[nolog]
+pub(crate) fn changed_for(engine: &Engine, login: &Login) -> bool {
+    match login {
+        Login::Primary => changed(engine),
+        Login::Profile { id, .. } => {
+            let Ok(now) = metadata_for(engine, login) else { return false };
+            let mut map = engine.providers.agy_auth.observed_profiles.lock().unwrap_or_else(|p| p.into_inner());
+            let prev = map.insert(id.clone(), now);
+            prev.is_some_and(|old| old != now)
+        }
+    }
+}
+
+/// Mark an Antigravity login unhealthy (after a transient admission hold,
+/// failed usage/discovery check, or latch) so its next steady recovery wakes
+/// waiting agents on that login once.
+#[nolog]
+pub(crate) fn note_unhealthy(engine: &Engine, login: &Login) {
+    let key = login_cache_key(login);
+    let mut map = engine.providers.agy_auth.recovery.lock().unwrap_or_else(|p| p.into_inner());
+    map.entry(key.to_string()).or_default().unhealthy = true;
+}
+
+/// Whether this Antigravity login currently needs a recovery check/wake.
+#[nolog]
+pub(crate) fn is_unhealthy(engine: &Engine, login: &Login) -> bool {
+    let key = login_cache_key(login);
+    engine.providers.agy_auth.recovery.lock().unwrap_or_else(|p| p.into_inner())
+        .get(key)
+        .is_some_and(|s| s.unhealthy)
+}
+
+/// Consume at most one recovery wake when `login` returns to healthy.
+/// Automatic (`forced == false`) wakes enforce `RECOVERY_WAKE_COOLDOWN` while
+/// keeping `unhealthy = true` if suppressed by a recent flap, so the next
+/// steady healthy check after the cooldown still wakes waiting agents once.
+#[nolog]
+pub(crate) fn take_recovery_wake(engine: &Engine, login: &Login, forced: bool) -> bool {
+    take_recovery_wake_at(engine, login, std::time::Instant::now(), forced)
+}
+
+#[nolog]
+fn take_recovery_wake_at(engine: &Engine, login: &Login, now: std::time::Instant, forced: bool) -> bool {
+    let key = login_cache_key(login);
+    let mut map = engine.providers.agy_auth.recovery.lock().unwrap_or_else(|p| p.into_inner());
+    let state = map.entry(key.to_string()).or_default();
+    if !state.unhealthy {
+        return false;
+    }
+    if !forced && state.last_wake.is_some_and(|t| now.saturating_duration_since(t) < RECOVERY_WAKE_COOLDOWN) {
+        return false;
+    }
+    state.unhealthy = false;
+    state.last_wake = Some(now);
+    true
+}
+
 #[nolog]
 pub fn blocked(engine: &Engine) -> Option<Failure> {
     blocked_for(engine, &Login::Primary)
@@ -704,6 +777,11 @@ pub fn blocked_for(engine: &Engine, login: &Login) -> Option<Failure> {
         },
         Err(e) => Some(e),
     };
+    if let Some(f) = failure {
+        if !f.waits_for_sign_in() {
+            note_unhealthy(engine, login);
+        }
+    }
     if let (Login::Primary, Some(f)) = (login, failure) {
         connected(engine, false, matches!(f, Failure::SignedOut).then_some(true));
     }
@@ -768,6 +846,7 @@ fn refuse_with_prompt(engine: &Engine, login: &Login, stamp: Stamp, kind: Refusa
     if let Ok(bytes) = serde_json::to_vec(&LatchFile::Kind { stamp, kind, prompted }) {
         if std::fs::write(path, bytes).is_err() { tracing::error!("could not persist AGY auth latch"); }
     }
+    note_unhealthy(engine, login);
     tracing::warn!(
         login = if *login == Login::Primary { "primary" } else { "profile" },
         kind = ?kind,
@@ -791,6 +870,8 @@ pub(crate) fn clear_profile_state(engine: &Engine, id: &str) {
     gate.profiles.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
     gate.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
     gate.untrusted_rechecked.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+    gate.recovery.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+    gate.observed_profiles.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
     let _ = std::fs::remove_file(latch_path_for(engine, &login));
 }
 
@@ -2402,6 +2483,46 @@ mod tests {
         }).await;
         assert!(matches!(file_res, Err(Failure::SignedOut)));
         assert_eq!(calls.load(Ordering::SeqCst), 3, "legacy CDE and file-token checks must never recheck untrusted");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_recovery_wake_fires_once_per_recovery_per_login_and_dampens_flapping() {
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-wake-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Engine::for_tests(dir.clone());
+        let primary = Login::Primary;
+        let profile = Login::Profile { id: "google-1".into(), home: dir.join("g1") };
+        let t0 = std::time::Instant::now();
+
+        // Healthy logins never emit recovery wakes.
+        assert!(!take_recovery_wake_at(&engine, &primary, t0, false));
+        assert!(!take_recovery_wake_at(&engine, &profile, t0, false));
+
+        // Primary and secondary accounts track recovery independently, one wake per recovery.
+        note_unhealthy(&engine, &primary);
+        note_unhealthy(&engine, &profile);
+        assert!(is_unhealthy(&engine, &primary));
+        assert!(is_unhealthy(&engine, &profile));
+        assert!(take_recovery_wake_at(&engine, &primary, t0, false), "first recovery wakes primary once");
+        assert!(!take_recovery_wake_at(&engine, &primary, t0 + Duration::from_secs(1), false), "concurrent/duplicate recovery on primary must not wake twice");
+        assert!(is_unhealthy(&engine, &profile), "primary wake must not clear secondary account recovery");
+        assert!(take_recovery_wake_at(&engine, &profile, t0, false), "first recovery wakes secondary once");
+        assert!(!take_recovery_wake_at(&engine, &profile, t0 + Duration::from_secs(1), false), "duplicate recovery on secondary must not wake twice");
+
+        // Flapping connection inside RECOVERY_WAKE_COOLDOWN suppresses immediate re-wake
+        // while keeping `unhealthy = true` so the next steady check after cooldown wakes once.
+        note_unhealthy(&engine, &primary);
+        assert!(!take_recovery_wake_at(&engine, &primary, t0 + Duration::from_secs(15), false), "flap within cooldown must not restart waiting agents");
+        assert!(is_unhealthy(&engine, &primary), "suppressed flap must stay unhealthy until a real wake runs");
+        assert!(take_recovery_wake_at(&engine, &primary, t0 + RECOVERY_WAKE_COOLDOWN, false), "steady recovery after cooldown wakes once");
+        assert!(!is_unhealthy(&engine, &primary));
+
+        // Explicit user Refresh (forced = true) wakes immediately even inside automatic cooldown.
+        note_unhealthy(&engine, &profile);
+        assert!(take_recovery_wake_at(&engine, &profile, t0 + Duration::from_secs(10), true));
+        assert!(!take_recovery_wake_at(&engine, &profile, t0 + Duration::from_secs(11), false), "usage tick right after forced Refresh must not wake twice");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

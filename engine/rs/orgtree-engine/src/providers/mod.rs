@@ -612,21 +612,24 @@ async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope, use
             // "unknown" for every signed-out or latched install).
             let version = agy_auth::version_cached(engine, &p).await
                 .or_else(|| prev.version.clone().filter(|_| prev.path.as_deref() == Some(p.as_path())));
-            let (connected, signed_out, checked_email) = if user_forced {
+            let (connected, signed_out, waits_windows, checked_email) = if user_forced {
                 match agy_auth::user_preflight(engine, &p).await {
-                    Ok((_, who)) => (true, Some(false), who),
-                    Err(agy_auth::Failure::SignedOut) => (false, Some(true), None),
-                    Err(_) => (false, None, None),
+                    Ok((_, who)) => (true, Some(false), false, who),
+                    Err(e @ agy_auth::Failure::SignedOut) => (false, Some(true), e.waits_for_sign_in(), None),
+                    Err(e) => (false, None, e.waits_for_sign_in(), None),
                 }
             } else {
                 match agy_auth::preflight(engine, &p).await {
-                    Ok(_) => (true, Some(false), None),
-                    Err(agy_auth::Failure::SignedOut) => (false, Some(true), None),
-                    Err(_) => (false, None, None),
+                    Ok(_) => (true, Some(false), false, None),
+                    Err(e @ agy_auth::Failure::SignedOut) => (false, Some(true), e.waits_for_sign_in(), None),
+                    Err(e) => (false, None, e.waits_for_sign_in(), None),
                 }
             };
             st.agy_signed_out = signed_out;
             let now_connected = connected && agy_auth::blocked(engine).is_none();
+            if !now_connected && !waits_windows {
+                agy_auth::note_unhealthy(engine, &agy_auth::Login::Primary);
+            }
             st.agy = CliStatus {
                 installed: true,
                 version,
@@ -636,13 +639,17 @@ async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope, use
                 email: if now_connected { checked_email.or(prev.email) } else { None },
                 kind: if now_connected { prev.kind } else { None },
             };
-            if user_forced && now_connected && !was_connected {
-                let eng = engine.clone();
-                tokio::spawn(async move {
-                    let v = crate::usage::antigravity(&eng, true).await;
-                    crate::usage::publish(&eng, "google", &v);
-                });
-                crate::accounts::wake_waiting(engine, crate::accounts::Waiting::Native("google".into())).await;
+            if now_connected {
+                if user_forced && !was_connected {
+                    let eng = engine.clone();
+                    tokio::spawn(async move {
+                        let v = crate::usage::antigravity(&eng, true).await;
+                        crate::usage::publish(&eng, "google", &v);
+                    });
+                }
+                if agy_auth::take_recovery_wake(engine, &agy_auth::Login::Primary, user_forced) {
+                    crate::accounts::wake_waiting(engine, crate::accounts::Waiting::Native("google".into())).await;
+                }
             }
         }
     }

@@ -242,6 +242,12 @@ mod connection_failure_tests {
             "wsasend: call failed",
             "wsasend: An existing connection was forcibly closed by the remote host.",
             "wsarecv: An existing connection was forcibly closed by the remote host.",
+            r#"Post "https://daily-cloudcode-pa.googleapis.com": tls: failed to verify certificate: x509: certificate has expired or is not yet valid"#,
+            "tls: failed to verify certificate: x509: certificate signed by unknown authority",
+            "connectex: No connection could be made because the target machine actively refused it.",
+            "read tcp 10.0.0.2:1234->142.250.72.10:443: i/o timeout",
+            "context deadline exceeded",
+            "An established connection was aborted by the software in your host machine.",
         ] {
             assert!(!looks_like_connection_failure(agy_only), "shared matcher must reject AGY-only string: {agy_only}");
             assert_eq!(classify(agy_only, &Value::Null, false, false), None, "shared classify must reject AGY-only string: {agy_only}");

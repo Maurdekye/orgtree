@@ -445,6 +445,11 @@ pub async fn identity(State(e): State<Arc<Engine>>, Path(id): Path<String>) -> A
     drop(client);
     refreshed(&e).await;
     if signed_in {
+        // Consume any pending automatic recovery flag so the periodic usage
+        // loop does not wake the same secondary account a second time right after Refresh.
+        if agy_login != crate::providers::agy_auth::Login::Primary {
+            let _ = crate::providers::agy_auth::take_recovery_wake(&e, &agy_login, true);
+        }
         crate::accounts::wake_waiting(&e, crate::accounts::Waiting::Account(id.clone())).await;
     }
     if let Some((why, flag)) = refused {
