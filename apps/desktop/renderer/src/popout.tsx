@@ -225,6 +225,10 @@ function restoreWhenStyled(frame: Window, current: () => boolean, restore: () =>
 /** What a moved surface says to each feed in it that follows its newest item (lib/surfacefeed.ts): take your place
  *  before the move, and take it again after. Events on the feed's own scroller; they do not bubble. */
 export const FEED_SAVE = 'orgtree-feed-save', FEED_RESTORE = 'orgtree-feed-restore'
+/** Something inside a row asks its feed to put a passage in the middle of the view (`detail`: anything with a box on
+ *  screen, a Range). The feed cancels the event when it did. */
+export const FEED_SHOW = 'orgtree-feed-show'
+export interface FeedShow { root: Element; at: { getBoundingClientRect(): DOMRect } }
 const feedEvent = (el: HTMLElement, type: string) => {
   const Custom = el.ownerDocument.defaultView?.CustomEvent ?? CustomEvent
   el.dispatchEvent(new Custom(type))

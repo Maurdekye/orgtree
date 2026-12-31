@@ -3776,6 +3776,11 @@ follow-bottom behaviour for every feed"). @ticket:orgtree/implement-unified-foll
     transcript grew for that moment and a desk stopped following at the fourth line of a draft. The box around the
     text now holds its height meanwhile. Anything else that measures by resetting a height next to a feed must too.
   - Tests: `followfold.test.tsx`.
+- **Something inside a row that jumps by itself** asks the feed: `FEED_SHOW` on the feed's scroller, with the passage's
+  box (`selectionlocation.ts`, a click on a sent quote). It used to write scrollTop after the desk's own jump to the
+  row; the feed still held the row where that jump had put it and went back there at the next change of the layout
+  (99 px at a mouse press, 2026-12-31). On a scaled canvas desk it also landed beside the passage. Tests:
+  `passagejump.test.tsx`.
 - **No row is dropped above a reader.** A surface that draws a window of its rows slides or trims it only while the
   feed follows (`feed.following`, `feed.canTrim()`). The module puts a reader's row back at every `changed()`, also
   when a row dropped above for a row added below leaves the feed exactly as tall as it was (spec 3), but it cannot
