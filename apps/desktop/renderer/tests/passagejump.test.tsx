@@ -20,6 +20,9 @@ const ROWS = ['a', 'b', 'c', 'tall', 'd', 'e', 'f'], high = (id: string) => id =
 const source: SelectionSource = { org: 'o', target: { kind: 'mail', org: 'o', id: 'mail-1' }, part: { part: 'mail.body' } as SelectionSource['part'], text: 'before the passage after', format: 'plain' }
 let feed: Feed
 const here: SelectionDesk = { org: 'o', agent: 'a', generation: 1 }, behind: SelectionDesk = { ...here }
+/** the mail window: the same mail, open outside every desk (drawn first, so it hears of the click first) */
+const MailWindow = () => <div className="mailwindow"><ReplySelectionSurface source={source}><p>{source.text}</p></ReplySelectionSurface></div>
+let mailOpen = false
 function Probe() {
   feed = useSurfaceFeed({ identity: 'probe' })
   const { open } = feed
@@ -28,7 +31,8 @@ function Probe() {
     {ROWS.map(id => <div key={id} data-follow-row={id}>{id === 'tall' ? <ReplySelectionSurface source={source}><p>{source.text}</p></ReplySelectionSurface> : id}</div>)}
   </div></div></TranscriptSelectionContext.Provider>
 }
-async function setup(t: TestContext, scale = 1) {
+async function setup(t: TestContext, scale = 1, mail = false) {
+  mailOpen = mail
   let top = 0
   const all = ROWS.reduce((n, id) => n + high(id), 0), before = (id: string) => ROWS.slice(0, ROWS.indexOf(id)).reduce((n, x) => n + high(x), 0)
   const proto = window.HTMLElement.prototype, isHost = (e: Element) => e.classList.contains('probe')
@@ -46,7 +50,7 @@ async function setup(t: TestContext, scale = 1) {
   const prior = globalThis.fetch; installFetch(new FakeServer()); const fallback = globalThis.fetch, sha256 = await sourceDigest(source.text)
   globalThis.fetch = (async (input, init) => String(input).includes('/reply-source') ? new Response(JSON.stringify({ text: source.text, revision: 1, sha256, projection: 'source-v1', unit: 'unicode-scalar', offset: 0, next_offset: null, total_scalars: source.text.length })) : fallback(input, init)) as typeof fetch
   let doc = document
-  const drawn = () => <SurfaceDocumentOwner owner={doc}><Probe /></SurfaceDocumentOwner>, view = await mountView(drawn(), () => null)
+  const drawn = () => <SurfaceDocumentOwner owner={doc}>{mailOpen && <MailWindow />}<Probe /></SurfaceDocumentOwner>, view = await mountView(drawn(), () => null)
   t.after(async () => { await view.unmount(); undo.forEach(u => u()); globalThis.fetch = prior })
   const host = view.el.querySelector<HTMLElement>('.probe')!, scrolled = () => host.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('scroll'))
   return { host, top: () => top, passage: before('tall') + DOWN - (VIEW - LINE) / 2,
@@ -120,4 +124,18 @@ test('in a desk that was popped out the click still reaches the passage', async 
   await f.popOut()
   await f.jump()
   assert.equal(f.top(), f.passage)
+})
+
+const marked = () => { const at = document.getSelection()!.anchorNode?.parentElement; return !at ? 'nowhere' : at.closest('.mailwindow') ? 'mail window' : at.closest('.probe') ? 'desk' : 'elsewhere' }
+test('the same mail open in the mail window: each click goes to the copy where it was made', async t => {
+  const f = await setup(t, 1, true)
+  await f.jump(source.target, here)
+  assert.equal(marked(), 'desk'); assert.equal(f.top(), f.passage)
+  await f.jump(source.target, null)
+  assert.equal(marked(), 'mail window'); assert.equal(f.top(), 300, 'the chat is left alone')
+})
+test('a click whose own side does not show the mail goes to the copy there is', async t => {
+  const f = await setup(t)
+  await f.jump(source.target, null)
+  assert.equal(marked(), 'desk'); assert.equal(f.top(), f.passage)
 })

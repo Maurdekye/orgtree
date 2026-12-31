@@ -15,6 +15,11 @@ const pending=new WeakMap<Document,Location>()
 /** One agent's chat may be open twice in a window (its desk on the canvas behind its pinned desk), and both draw the
  *  part. The click belongs to the desk it was made in: the other copy leaves it alone. */
 const otherCopy=(wanted:Location,desk:SelectionDesk|null)=>!!wanted.desk&&!!desk&&wanted.desk!==desk&&wanted.desk.org===desk.org&&wanted.desk.agent===desk.agent
+/** Every part on screen. One mail may be open in the mail window and drawn in a desk as well: the copy where the click
+ *  was made (that desk, or outside every desk) goes first, and any other answers only when there is none. */
+const parts=new Set<{root:HTMLElement;desk:SelectionDesk|null;key:()=>string}>()
+const nearer=(wanted:Location,desk:SelectionDesk|null,doc:Document)=>wanted.desk!==desk
+  &&[...parts].some(p=>p.desk===wanted.desk&&p.root.isConnected&&p.root.ownerDocument===doc&&p.key()===wanted.key)
 function key(target:SourceIdentity,part:SourcePart) {
   // A mail's text is the mail's, however the quote names it: by its id, as a mail, or by the chat event that delivered it
   // (a sent reply's form). Compared as three names, a click never got past the message to the passage.
@@ -30,9 +35,10 @@ export function requestSelectionLocation(doc:Document,target:SourceIdentity,part
 }
 export function listenSelectionLocation(root:HTMLElement,source:SelectionSource,desk:SelectionDesk|null=null) {
   const doc=root.ownerDocument;let active=true
+  const part={root,desk,key:()=>key(source.target,source.part)};parts.add(part)
   const locate=()=>{
     const wanted=pending.get(doc)
-    if(!wanted||Date.now()-wanted.at>15000||wanted.key!==key(source.target,source.part)||otherCopy(wanted,desk))return
+    if(!wanted||Date.now()-wanted.at>15000||wanted.key!==part.key()||otherCopy(wanted,desk)||nearer(wanted,desk,doc))return
     const offset=source.offset??0,shown=source.shown??source.text
     if(wanted.start<offset||wanted.end>offset+[...shown].length)return
     void verifySelectionProjection(source,wanted.hash).then(()=>{
@@ -72,7 +78,7 @@ export function listenSelectionLocation(root:HTMLElement,source:SelectionSource,
     }).catch(()=>{/* The retained quote stays readable when the projection changed. */})
   }
   doc.addEventListener(eventName,locate);locate()
-  return()=>{active=false;doc.removeEventListener(eventName,locate)}
+  return()=>{active=false;parts.delete(part);doc.removeEventListener(eventName,locate)}
 }
 
 /** A folded tool has no input DOM until opened. Reveal its retained call by
