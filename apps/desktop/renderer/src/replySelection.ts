@@ -22,10 +22,12 @@ export function appendSelection(current: SelectionDraft[], next: SelectionDraft)
   if (utf8Size(JSON.stringify(result.map(item => item.snapshot))) > 48 * 1024) throw Error('Selection metadata exceeds 48 KiB; split this reply.')
   return result
 }
+/** how much text is saved on each side of a passage */
+export const CONTEXT_BYTES = 256
 export function contextBytes(text: string, side: 'prefix' | 'suffix'): string {
   const chars = [...text]; if (side === 'prefix') chars.reverse()
   let out = ''; let bytes = 0
-  for (const char of chars) { bytes += utf8Size(char); if (bytes > 256) break; out += char }
+  for (const char of chars) { bytes += utf8Size(char); if (bytes > CONTEXT_BYTES) break; out += char }
   return side === 'prefix' ? [...out].reverse().join('') : out
 }
 export async function sourceDigest(text: string): Promise<string> {
