@@ -1,11 +1,11 @@
-import { createContext, useContext, useLayoutEffect } from 'react'
+import { useContext, useLayoutEffect } from 'react'
 import type { ReactNode } from 'react'
 import { useSurfaceDocument } from '../popout'
-import { listenSelectionReveal } from './selectionlocation'
+import { TranscriptSelectionContext, listenSelectionReveal } from './selectionlocation'
 import { ReplySelectionSurface } from './replyselection'
 import type { SourcePart } from '../replySelection'
 
-export const TranscriptSelectionContext = createContext<{ org: string; agent: string; generation: number } | null>(null)
+export { TranscriptSelectionContext }
 
 /** Only retained event identities are eligible. The server separately refuses
  * the entire active turn, even if an individual block already looks finished. */
@@ -22,5 +22,5 @@ export function TranscriptSelection({ org, agent, eventId, part, text, children,
 export function useTranscriptSelectionReveal(org:string,agent:string,eventId:string|undefined,tool:string|null|undefined,open:boolean,reveal:()=>void){
   const desk=useContext(TranscriptSelectionContext),doc=useSurfaceDocument()
   useLayoutEffect(()=>!open&&tool&&eventId&&desk?.org===org&&desk.agent===agent
-    ?listenSelectionReveal(doc,{source_event_ref:{...desk,eventId}},tool,reveal):undefined,[doc,desk,org,agent,eventId,tool,open,reveal])
+    ?listenSelectionReveal(doc,{source_event_ref:{...desk,eventId}},tool,reveal,desk):undefined,[doc,desk,org,agent,eventId,tool,open,reveal])
 }
