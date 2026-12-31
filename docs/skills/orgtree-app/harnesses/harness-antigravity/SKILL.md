@@ -20,7 +20,9 @@ Ordinary close drops stdin (after `session/cancel` if active or `session/close` 
 
 Antigravity seats bound hung tool calls in two layers without affecting Claude or Codex: each Orgtree MCP `tools/call` on the Antigravity bridge times out at 300 seconds with an `isError` reply warning that the action may still have taken effect (check state before retrying), detaching the running handler so committed side effects (such as waking a mail recipient) still finish in the background while keeping the bridge alive for later calls; and an active `read_file`, `write_file`, `edit_file` or `orgtree_*` tool step with no terminal state for 300 seconds (305 seconds for `orgtree_*` to let an MCP timeout reply land first) triggers a graceful-first process close, records `"stuck in tool <name> since <T>"`, and queues at most one fresh resumed turn per original turn naming the hung tool. Any second bounded-tool hang in the resumed turn (same or different tool), or any failure to durably record or wake the resume, stops and reports the stall to the superior without a third attempt. `run_command` keeps the ordinary turn silence limit so foreground builds are not cut off early.
 
-When an Antigravity turn's latest delivered input (original prompt or last delivered follow-up steer) has already received a fresh `orgtree_status` `done` or `idle` after it, emitted a completed non-empty final assistant answer begun after delivery with no non-status tools or unfinished responses after it (either `orgtree_status` before or after the final answer), and has no pending mid-turn steer mail, a trailing Antigravity transport/stream error (`dial tcp`, `no such host`, `wsasend`, `wsarecv`, `forcibly closed by the remote host`, `the stream was interrupted`) or trailing `INVALID_ARGUMENT` (400) ends the turn softly (closing the errored process so the next turn starts fresh) instead of raising a false stall report. Mid-work Go/Windows transport and stream errors enter P34 connection-failure retry on Antigravity only (Claude and Codex keep their existing matchers unchanged), and terminal Antigravity stall reports include `"last status: <status> at <T>"` when status was reported during the turn.
+When an Antigravity turn's latest delivered input (original prompt or last delivered follow-up steer) has already received a fresh `orgtree_status` `done` or `idle` after it, emitted a completed non-empty final assistant answer begun after delivery with no non-status tools or unfinished responses after it (either `orgtree_status` before or after the final answer), and has no pending mid-turn steer mail, a trailing Antigravity transport/stream error (`dial tcp`, `proxyconnect tcp`, `no such host`, `wsasend`, `wsarecv`, `connectex:`, `forcibly closed by the remote host`, `connection was aborted`, `the stream was interrupted`, `tls: failed to verify certificate`, `x509:`, `certificate has expired or is not yet valid`, `certificate signed by unknown authority`, `i/o timeout`, `context deadline exceeded`) or trailing `INVALID_ARGUMENT` (400) ends the turn softly (closing the errored process so the next turn starts fresh) instead of raising a false stall report. Mid-work Go/Windows transport, TLS/certificate, timeout and stream errors enter P34 connection-failure retry on Antigravity only (Claude and Codex keep their existing matchers unchanged), and terminal Antigravity stall reports include `"last status: <status> at <T>"` when status was reported during the turn.
+
+On **ACP**, when the Antigravity CLI ends a turn with a standalone trailing `\n⚠ ...\n` error chunk directly before `end_turn` matching its Go HTTP/network error form (`Post "https://...": ...` or `dial tcp ...` with a connection, timeout or certificate error), Orgtree enters connection-failure backoff and resumes when the connection returns; a standalone `\n⚠ Agent execution terminated due to error.\n` ends as an ordinary turn error with no automatic retry. Errors quoted by the agent inside its own answer do not trigger either path.
 
 When a mid-turn Antigravity step aborts with `INVALID_ARGUMENT` (code 400) without qualifying as a soft end-of-turn or an input-length refusal, Orgtree closes the errored `agy` process gracefully-first (writing a durable graceful-exit or forced-kill record in `codex-kills.log`), keeps held project slot leases and ack-mode mail queue items intact across the recovery, and queues at most one automatic resume per original turn on the same conversation with a short note advising flat `orgtree_work` evidence calls. A second `INVALID_ARGUMENT` (400) on the resumed turn, or any failure to durably record or wake the resume, escalates terminally to the superior and releases project holdings as usual. Other lanes are untouched.
 
@@ -127,7 +129,19 @@ AGY maps `none` and `minimal` to `low`. Flash, Argon, Carbon, Hydrogen, Neon, He
 
 For the default Windows account, Orgtree recognizes both the unified sign-in
 used by CLI 1.6.1 and the legacy credential. It verifies a unified sign-in
-with `agy login --status`. Refresh Providers after signing in to recheck it.
+with `agy login --status`. A network, DNS, certificate or upstream outage
+reported by `agy login --status` (`Error: could not verify saved credentials: ...`)
+counts as temporarily unreachable rather than signed out, writes no hold, and
+retries automatically on the usual cadence; when the connection returns, waiting
+agents on either the default sign-in or a secondary account are woken once. An
+unexpected non-prompt reply holds the account from automatic background checks,
+and **Refresh** (on the default Google row in **App settings → Providers**, the
+page's Providers Refresh, or Usage Refresh) runs one read-only `agy login --status`
+check to recover without a new sign-in. An actual sign-in/OAuth prompt still
+holds the account until a new sign-in changes the stored credential.
+
+On Linux with a file sign-in (`agy models`), a refused certificate still looks
+like signed out to that CLI and is rechecked every five minutes.
 
 On **Antigravity CLI `>= 1.5.30`** (from 4.13.0, verified by the 2026-12-14
 probe), Orgtree supports secondary Google subscription accounts through isolated

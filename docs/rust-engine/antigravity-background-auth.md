@@ -38,8 +38,24 @@ survives engine restart; its file time is when it was written.
   This is needed because AGY refreshes its hourly token in place: the user's
   own AGY can make the stored credential valid again without a sign-in that
   would change its timestamp.
-- `untrusted`: an OAuth/code prompt, or output the check is not known to
-  produce. No CLI runs again until the credential timestamp changes.
+- `untrusted`: output the check is not known to produce, or an OAuth/code
+  prompt. No background CLI runs again until the credential timestamp changes.
+  When the latch was triggered by an actual OAuth/sign-in prompt, the file
+  keeps `kind: "untrusted"` (so older Orgtree versions still honor the hold)
+  and sets `"prompted": true`, which blocks even manual Refresh until the
+  credential changes. For an existing or non-prompted `untrusted` latch on a
+  login verified by read-only `agy login --status` (unified Windows primary or
+  a registered profile), an explicit user Refresh may run one rate-limited
+  `agy login --status` check to recover without a new sign-in; legacy no-arg
+  `AGY_CLI_CDE_AUTH_ACTION=check` and Linux `agy models` never recheck
+  `untrusted`.
+- Network, DNS, certificate and upstream verification failures from
+  `agy login --status` (`Error: could not verify saved credentials: ...`,
+  checked only after sign-in prompts, signed-out lines and
+  `failed to load saved credentials`) return transient `Failure::Unavailable`
+  and never write a latch. On Linux file sign-ins (`agy models`), a refused
+  certificate still looks like signed out to the CLI and recovers on the
+  five-minute recheck cadence.
 - A bare-number latch from 4.3.0-alpha.3 or earlier counts as `refused`. A ten-second
 usage-loop metadata observation notices external sign-in; a successful usage
 read wakes waiting account mail. The admission gate holds mail without starting

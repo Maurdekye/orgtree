@@ -1208,12 +1208,17 @@ export function clearProviderDiscovery(): void {
   providerRequest = null
   providerRefreshRequest = null
 }
-export function getProviders(force = false): Promise<ProvidersPayload> {
-  if (providerRefreshRequest) return providerRefreshRequest
+export function getProviders(force = false, forceProvider?: string): Promise<ProvidersPayload> {
+  if (providerRefreshRequest && !forceProvider) return providerRefreshRequest
   if (!force && providerRequest) return providerRequest
   if (force) providerGeneration++
   const generation = providerGeneration
-  const request = req<ProvidersPayload>(force ? '/api/providers?force=true' : '/api/providers',
+  const url = force
+    ? (forceProvider
+      ? `/api/providers?force=true&force_provider=${encodeURIComponent(forceProvider)}`
+      : '/api/providers?force=true')
+    : '/api/providers'
+  const request = req<ProvidersPayload>(url,
     undefined, force ? 180_000 : undefined).then(payload => {
     if (generation === providerGeneration) providerSnapshot = payload
     return providerSnapshot ?? payload
@@ -1221,8 +1226,8 @@ export function getProviders(force = false): Promise<ProvidersPayload> {
     if (providerRequest === request) providerRequest = null
     if (providerRefreshRequest === request) providerRefreshRequest = null
   })
-  if (force) providerRefreshRequest = request
-  else providerRequest = request
+  if (force && !forceProvider) providerRefreshRequest = request
+  else if (!force) providerRequest = request
   return request
 }
 /** A model choice or the providers page opened: ask the engine to re-read

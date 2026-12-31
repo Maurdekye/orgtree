@@ -374,6 +374,10 @@ export function AccountRegistrySection({ provider, registry, toast, native, cliV
         {nativeActive === false && <div className="dim account-note">{INACTIVE_NOTE}</div>}
         {provider === 'openai' && <ProviderSignIn provider="codex" connected={native.connected === true}
           toast={toast} onRefresh={() => native.onRefresh?.()} />}
+        {provider === 'google' && native.onRefresh &&
+          <div className="account-management">
+            <button disabled={native.busy} onClick={() => native.onRefresh?.()}>Refresh</button>
+          </div>}
       </div>}
     {rows.map(row => {
       // a key account has no sign-in: no Sign in button, no sign-in status (USER 2026-11-08 ma8580cbc0ddb)
