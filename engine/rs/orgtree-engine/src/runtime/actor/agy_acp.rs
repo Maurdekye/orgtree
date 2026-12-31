@@ -773,15 +773,18 @@ impl Actor {
                         let msg = format!("{e:#}");
                         if agy_acp::is_auth_error(&msg) {
                             let ctx_login = self.load_ctx().await.ok().map(|c| self.agy_login(&c));
-                            if let (Some(login), Some(Proc::AgyAcp(p))) = (ctx_login, self.proc.as_ref()) {
+                            if let (Some(login), Some(Proc::AgyAcp(p))) = (ctx_login.as_ref(), self.proc.as_ref()) {
                                 let _ = crate::providers::agy_auth::handle_runtime_auth_output(
                                     &self.engine,
-                                    &login,
+                                    login,
                                     p.auth_stamp,
                                     msg.as_bytes(),
                                 );
                             }
                             self.kill_proc().await;
+                            if let Some(login) = ctx_login {
+                                crate::providers::agy_auth::wake_if_newly_held(&self.engine, &login).await;
+                            }
                             self.end_turn(Some(agy_acp::AUTH_REFUSED_MSG.to_string()), json!({ "agy": true })).await?;
                         } else {
                             self.end_turn(Some(gist(&msg, 600)), json!({ "agy": true })).await?;

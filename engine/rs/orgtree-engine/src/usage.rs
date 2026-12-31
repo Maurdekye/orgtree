@@ -1970,6 +1970,7 @@ async fn antigravity_read(engine: &Arc<Engine>, force: bool, user_forced: bool) 
         if let Some(failure) = crate::providers::agy_auth::blocked(engine) {
             let out = failure.reading();
             record_agy_auth_failure(engine, out.clone());
+            crate::providers::agy_auth::wake_if_newly_held(engine, &crate::providers::agy_auth::Login::Primary).await;
             return out;
         }
     }
@@ -2007,6 +2008,7 @@ async fn antigravity_read(engine: &Arc<Engine>, force: bool, user_forced: bool) 
     // Update the usage cache before clearing marks / thawing frozen seats.
     let retained = engine.usage.retain_last_good("agy", out);
     crate::account_marks::profile_usage(engine, "google", None, observed, &raw_fresh).await;
+    crate::providers::agy_auth::wake_if_newly_held(engine, &crate::providers::agy_auth::Login::Primary).await;
     retained
 }
 
@@ -2086,6 +2088,7 @@ async fn antigravity_account_read(engine: &Arc<Engine>, a: &crate::accounts::Acc
     if raw_fresh["available"] == true {
         crate::account_marks::profile_usage(engine, "google", a.config_dir.as_deref(), observed, &raw_fresh).await;
     }
+    crate::providers::agy_auth::wake_if_newly_held(engine, &login).await;
     retained
 }
 
@@ -2877,7 +2880,7 @@ async fn publish_due(engine: &std::sync::Arc<Engine>, last: &mut std::collection
         if signed_out_before || before["available"] != true || !before["error"].is_null() {
             crate::providers::agy_auth::note_unhealthy(engine, &crate::providers::agy_auth::Login::Primary);
         }
-        let v = antigravity_background(engine, agy_changed).await;
+        let v = antigravity_background(engine, agy_changed || agy_recover_due).await;
         publish(engine, "google", &v);
         // A known full group becoming usable, or a healthy read after an outage/sign-out,
         // releases mail held at the turn gate once per recovery.
@@ -2968,7 +2971,7 @@ async fn publish_due(engine: &std::sync::Arc<Engine>, last: &mut std::collection
                     {
                         crate::providers::agy_auth::note_unhealthy(engine, &login);
                     }
-                    let u = registered_with(engine, a, agy_changed_one, false).await;
+                    let u = registered_with(engine, a, agy_changed_one || agy_recover_one, false).await;
                     if login != crate::providers::agy_auth::Login::Primary {
                         let quota_recovered = quota_window_recovered(&before, &u);
                         let net_or_auth_recovered = fresh_agy_healthy(&u)

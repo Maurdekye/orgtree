@@ -412,9 +412,13 @@ pub async fn identity(State(e): State<Arc<Engine>>, Path(id): Path<String>) -> A
             None => tokio::task::spawn_blocking(crate::providers::locate_agy).await.ok().flatten().map(|(p, _)| p),
         };
         let Some(exe) = exe else { return Err(ApiError::unavailable("the Antigravity CLI is not installed on this machine")) };
-        let (ok, who, ref_err) = classify_agy_profile_identity(
+        let classified = classify_agy_profile_identity(
             crate::providers::agy_auth::user_identity_for(&e, &exe, &agy_login).await,
-        )?;
+        );
+        if classified.is_err() {
+            crate::providers::agy_auth::wake_if_newly_held(&e, &agy_login).await;
+        }
+        let (ok, who, ref_err) = classified?;
         refused = ref_err;
         (ok, who)
     } else if a.provider == "muse" {
@@ -452,6 +456,8 @@ pub async fn identity(State(e): State<Arc<Engine>>, Path(id): Path<String>) -> A
             crate::runtime::recovery::clear_google_parked_login(&e, &agy_login).await;
         }
         crate::accounts::wake_waiting(&e, crate::accounts::Waiting::Account(id.clone())).await;
+    } else if agy_login != crate::providers::agy_auth::Login::Primary {
+        crate::providers::agy_auth::wake_if_newly_held(&e, &agy_login).await;
     }
     if let Some((why, flag)) = refused {
         return Err(ApiError::conflict(why).with(json!({ "auth": auth, flag: true })));

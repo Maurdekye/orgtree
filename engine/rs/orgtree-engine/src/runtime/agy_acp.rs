@@ -785,6 +785,7 @@ impl AgyAcpProc {
                     if !rej.is_cancelled() {
                         rej.cancel();
                         let _ = agy_auth::handle_runtime_auth_output(&engine, &login, auth_stamp, bytes);
+                        agy_auth::spawn_wake_if_newly_held(&engine, &login);
                     }
                     return Some(AUTH_REFUSED_MSG.to_string());
                 }
@@ -807,6 +808,7 @@ impl AgyAcpProc {
                     if !rej.is_cancelled() {
                         rej.cancel();
                         let _ = agy_auth::handle_runtime_auth_output(&engine, &login, auth_stamp, bytes);
+                        agy_auth::spawn_wake_if_newly_held(&engine, &login);
                     }
                     return Some(AUTH_REFUSED_MSG.to_string());
                 }
@@ -1203,7 +1205,7 @@ impl Drop for AgyAcpProc {
 
 #[nolog]
 fn classify_startup_err(
-    engine: &Engine,
+    engine: &Arc<Engine>,
     login: &agy_auth::Login,
     stamp: Stamp,
     auth_rejected: &CancellationToken,
@@ -1215,6 +1217,7 @@ fn classify_startup_err(
         if !auth_rejected.is_cancelled() {
             auth_rejected.cancel();
             let _ = agy_auth::handle_runtime_auth_output(engine, login, stamp, msg.as_bytes());
+            agy_auth::spawn_wake_if_newly_held(engine, login);
         }
         return SpawnError::Fatal(anyhow!(AUTH_REFUSED_MSG));
     }

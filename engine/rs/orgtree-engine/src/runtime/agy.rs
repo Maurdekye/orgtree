@@ -731,6 +731,7 @@ impl RuntimeAuth {
         // Queue the specific refusal before killing: otherwise the other pipe
         // can report EOF first and classify this as a transient network death.
         if let Some(job) = &self.job { job.terminate(); }
+        crate::providers::agy_auth::spawn_wake_if_newly_held(&self.engine, &self.login);
         false
     }
 }

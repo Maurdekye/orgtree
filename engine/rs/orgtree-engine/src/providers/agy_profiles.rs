@@ -1,7 +1,7 @@
 //! A managed login's model evidence belongs to the checked account in that
 //! folder. The primary catalog has its own lifecycle in providers::mod.
 use super::{agy_auth::{self, CatalogIdentity, Login}, agy_models, agy_offers_in, catalog, Engine, AGY_MODELS_REUSE};
-use std::{collections::HashMap, path::{Path, PathBuf}, sync::Mutex, time::Instant};
+use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, Mutex}, time::Instant};
 
 #[derive(Default)]
 pub(super) struct Profiles {
@@ -97,7 +97,7 @@ fn apply(engine: &Engine, login: &Login, result: Result<agy_models::Catalog, agy
 }
 
 #[nolog]
-pub(super) async fn refresh(engine: &Engine, exe: &Path, only: Option<&str>) {
+pub(super) async fn refresh(engine: &Arc<Engine>, exe: &Path, only: Option<&str>) {
     let _guard = engine.providers.agy_profiles.read.lock().await;
     let view = engine.accounts.view();
     let logins: Vec<_> = view.all().into_iter().filter(|a| enabled(a))
@@ -109,6 +109,7 @@ pub(super) async fn refresh(engine: &Engine, exe: &Path, only: Option<&str>) {
         if only.is_some() && only != login.account() { continue; }
         if models(engine, &login).is_some_and(|(at, _)| at.elapsed() < AGY_MODELS_REUSE) { continue; }
         apply(engine, &login, agy_models::read_for(engine, exe, &login).await);
+        agy_auth::wake_if_newly_held(engine, &login).await;
         read = true;
     }
     if read { super::publish(engine); }

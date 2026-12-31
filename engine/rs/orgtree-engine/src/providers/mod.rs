@@ -676,6 +676,9 @@ async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope, use
     let first = !engine.providers.state.load().probed;
     engine.providers.state.rcu(|current| status_refresh::merge_status(current, &st, scope));
     publish(engine);
+    if scope.includes(Scope::Google) {
+        agy_auth::wake_if_newly_held(engine, &agy_auth::Login::Primary).await;
+    }
     claude_logins_prune(engine);
     if first && scope == Scope::All {
         refresh_agy_models(engine).await;
@@ -2149,7 +2152,7 @@ fn agy_models_reusable(last: Option<(std::time::Instant, Option<agy_auth::Princi
 /// attempt under 30 s old is reused only for the same principal. A changed
 /// list is published, so hire tokens and selectors follow it live.
 #[logged]
-pub async fn refresh_agy_models(engine: &Engine) {
+pub async fn refresh_agy_models(engine: &Arc<Engine>) {
     refresh_agy_primary(engine).await;
     if let Some(exe) = engine.providers.agy_path() {
         agy_profiles::refresh(engine, &exe, None).await;
@@ -2157,7 +2160,7 @@ pub async fn refresh_agy_models(engine: &Engine) {
 }
 
 #[nolog]
-async fn refresh_agy_primary(engine: &Engine) {
+async fn refresh_agy_primary(engine: &Arc<Engine>) {
     let mut last = engine.providers.agy_models_read.lock().await;
     if agy_models_reusable(*last, agy_auth::catalog_identity(engine).map(|i| i.principal)) {
         return;
@@ -2169,6 +2172,8 @@ async fn refresh_agy_primary(engine: &Engine) {
     }
     apply_agy_model_read(engine, result);
     *last = Some((std::time::Instant::now(), agy_auth::catalog_identity(engine).map(|i| i.principal)));
+    drop(last);
+    agy_auth::wake_if_newly_held(engine, &agy_auth::Login::Primary).await;
 }
 
 /// Whether the checked default sign-in has no registry list of its own and
@@ -2208,7 +2213,7 @@ mod claude_offer_tests;
 /// check its own registry directly. An omitted login can land on any
 /// eligible account, so refresh all of them using the short reuse window.
 #[logged]
-pub async fn refresh_agy_placement(engine: &Engine, tier: &str, account: Option<&str>) {
+pub async fn refresh_agy_placement(engine: &Arc<Engine>, tier: &str, account: Option<&str>) {
     let account = account.map(str::trim);
     match crate::accounts::choice(account) {
         crate::accounts::Choice::Unset => refresh_agy_models(engine).await,

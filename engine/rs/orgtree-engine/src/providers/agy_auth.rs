@@ -222,6 +222,8 @@ const RECOVERY_WAKE_COOLDOWN: Duration = Duration::from_secs(60);
 struct RecoveryState {
     unhealthy: bool,
     last_wake: Option<std::time::Instant>,
+    held: bool,
+    hold_wake_pending: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -786,6 +788,78 @@ fn take_recovery_wake_at(engine: &Engine, login: &Login, now: std::time::Instant
     true
 }
 
+/// Record that `login` is now held. Only a transition from not-held to held
+/// arms a one-shot wake so agents with waiting mail can emit `REPORT PARKED`;
+/// renewing an already-held latch (e.g. on a five-minute recheck or repeat
+/// Refresh) leaves the wake unarmed.
+#[nolog]
+fn note_held_transition(engine: &Engine, login: &Login, already_latched: bool) {
+    let key = login_cache_key(login);
+    let mut map = engine.providers.agy_auth.recovery.lock().unwrap_or_else(|p| p.into_inner());
+    let state = map.entry(key.to_string()).or_default();
+    state.unhealthy = true;
+    let was_held = state.held || already_latched;
+    state.held = true;
+    if !was_held {
+        state.hold_wake_pending = true;
+    }
+}
+
+#[nolog]
+fn waiting_for(login: &Login) -> crate::accounts::Waiting {
+    match login {
+        Login::Primary => crate::accounts::Waiting::Native(crate::providers::catalog::GOOGLE.into()),
+        Login::Profile { id, .. } => crate::accounts::Waiting::Account(id.clone()),
+    }
+}
+
+/// Consume the one-shot wake armed when `login` transitioned from not-held to held.
+#[nolog]
+pub(crate) fn take_hold_wake(engine: &Engine, login: &Login) -> bool {
+    let key = login_cache_key(login);
+    let mut map = engine.providers.agy_auth.recovery.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(state) = map.get_mut(key) else { return false };
+    std::mem::take(&mut state.hold_wake_pending)
+}
+
+/// If `login` just transitioned from not-held to held, wake its waiting agents
+/// once so they pass through `start_turn` and emit `REPORT PARKED` without
+/// waiting for new mail or a restart.
+#[nolog]
+pub(crate) async fn wake_if_newly_held(engine: &std::sync::Arc<Engine>, login: &Login) {
+    wake_if_newly_held_except(engine, login, None).await;
+}
+
+/// Same as [`wake_if_newly_held`], optionally skipping an actor that already
+/// handled `REPORT PARKED` inside its own `start_turn`.
+#[nolog]
+pub(crate) async fn wake_if_newly_held_except(
+    engine: &std::sync::Arc<Engine>,
+    login: &Login,
+    skip_agent_id: Option<i64>,
+) {
+    if !take_hold_wake(engine, login) {
+        return;
+    }
+    crate::accounts::wake_waiting_except(engine, waiting_for(login), skip_agent_id).await;
+}
+
+/// Non-blocking companion to [`wake_if_newly_held`] for synchronous runtime
+/// guards (`agy.rs`, `agy_acp.rs`), called after stopping the offending CLI.
+#[nolog]
+pub(crate) fn spawn_wake_if_newly_held(engine: &std::sync::Arc<Engine>, login: &Login) {
+    if !take_hold_wake(engine, login) {
+        return;
+    }
+    let eng = engine.clone();
+    let waiting = waiting_for(login);
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(async move {
+            crate::accounts::wake_waiting(&eng, waiting).await;
+        });
+    }
+}
+
 #[nolog]
 pub fn blocked(engine: &Engine) -> Option<Failure> {
     blocked_for(engine, &Login::Primary)
@@ -794,18 +868,21 @@ pub fn blocked(engine: &Engine) -> Option<Failure> {
 /// Whether a login is known not to run now (metadata only, never the CLI).
 #[nolog]
 pub fn blocked_for(engine: &Engine, login: &Login) -> Option<Failure> {
-    let failure = match metadata_for(engine, login) {
-        Ok(None) => Some(Failure::SignedOut),
+    let (failure, already_latched) = match metadata_for(engine, login) {
+        Ok(None) => (Some(Failure::SignedOut), false),
         Ok(Some(stamp)) => match holding(engine, login, stamp) {
-            Some(Refusal::NotIsolated) => Some(Failure::NotIsolated),
-            Some(_) => Some(Failure::SignedOut),
-            None => None,
+            Some(Refusal::NotIsolated) => (Some(Failure::NotIsolated), true),
+            Some(_) => (Some(Failure::SignedOut), true),
+            None => (None, false),
         },
-        Err(e) => Some(e),
+        Err(e) => (Some(e), false),
     };
     if let Some(f) = failure {
         if !f.waits_for_sign_in() {
             note_unhealthy(engine, login);
+        }
+        if f.is_auth_hold() {
+            note_held_transition(engine, login, already_latched);
         }
     }
     if let (Login::Primary, Some(f)) = (login, failure) {
@@ -853,6 +930,7 @@ pub fn refuse_prompted_for(engine: &Engine, login: &Login, stamp: Stamp) {
 fn refuse_with_prompt(engine: &Engine, login: &Login, stamp: Stamp, kind: Refusal, prompted: bool) {
     // An old process must not latch a different login that just replaced it.
     if metadata_for(engine, login).ok().flatten() != Some(stamp) { return; }
+    let had_latch = latch_of(engine, login, stamp).is_some();
     let gate = &engine.providers.agy_auth;
     gate.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).remove(login_cache_key(login));
     match login {
@@ -872,7 +950,7 @@ fn refuse_with_prompt(engine: &Engine, login: &Login, stamp: Stamp, kind: Refusa
     if let Ok(bytes) = serde_json::to_vec(&LatchFile::Kind { stamp, kind, prompted }) {
         if std::fs::write(path, bytes).is_err() { tracing::error!("could not persist AGY auth latch"); }
     }
-    note_unhealthy(engine, login);
+    note_held_transition(engine, login, had_latch);
     tracing::warn!(
         login = if *login == Login::Primary { "primary" } else { "profile" },
         kind = ?kind,
@@ -910,6 +988,13 @@ fn release(engine: &Engine, login: &Login) {
         Login::Profile { id, .. } => { gate.profiles.lock().unwrap_or_else(|p| p.into_inner()).remove(id); }
     }
     gate.untrusted_rechecked.lock().unwrap_or_else(|p| p.into_inner()).remove(login_cache_key(login));
+    {
+        let mut map = gate.recovery.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(state) = map.get_mut(login_cache_key(login)) {
+            state.held = false;
+            state.hold_wake_pending = false;
+        }
+    }
     let _ = std::fs::remove_file(latch_path_for(engine, login));
 }
 
@@ -1611,6 +1696,7 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
     let stamp = match metadata_for(engine, login) {
         Ok(Some(s)) => s,
         Ok(None) => {
+            note_held_transition(engine, login, false);
             if *login == Login::Primary {
                 record_catalog_identity(engine, Stamp(0), None);
                 connected(engine, false, Some(true));
@@ -1700,7 +1786,10 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
                                 return Err(Failure::NotIsolated);
                             }
                             Ok(_) => {}
-                            Err(Failure::DefaultHeld) => return Err(Failure::DefaultHeld),
+                            Err(Failure::DefaultHeld) => {
+                                note_held_transition(engine, login, false);
+                                return Err(Failure::DefaultHeld);
+                            }
                             Err(e) => return Err(check_failure("default_identity_check", e)),
                         }
                     }
@@ -2962,6 +3051,51 @@ mod tests {
             assert!(matches!(res, Err(Failure::Unavailable)), "{tag}: plain error must return Unavailable after dropping pass, got {res:?}");
             assert_eq!(latch, None, "{tag}: plain error must not hold account");
         }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn agy_auth_hold_wake_arms_once_on_not_held_to_held_and_skips_renewals() {
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-hold-wake-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let stamp = Stamp((1 << 63) | 970);
+
+        let engine = Engine::for_tests(dir.clone());
+        catalog_test_metadata(&engine, Ok(Some(stamp)));
+
+        // 1. Network fault (`note_unhealthy` only) never arms a hold wake.
+        note_unhealthy(&engine, &Login::Primary);
+        assert!(!take_hold_wake(&engine, &Login::Primary), "transient fault must not arm hold wake");
+
+        // 2. First not-held -> held (`Refused`) arms exactly one wake.
+        refuse_for(&engine, &Login::Primary, stamp, Refusal::Refused);
+        assert!(take_hold_wake(&engine, &Login::Primary), "first hold transition must arm hold wake");
+        assert!(!take_hold_wake(&engine, &Login::Primary), "hold wake is one-shot");
+
+        // 3. Five-minute recheck renewing the same hold does NOT re-arm, both in-memory and after restart.
+        refuse_for(&engine, &Login::Primary, stamp, Refusal::Refused);
+        assert!(!take_hold_wake(&engine, &Login::Primary), "in-memory hold renewal must not re-arm");
+        let restarted = Engine::for_tests(dir.clone());
+        catalog_test_metadata(&restarted, Ok(Some(stamp)));
+        refuse_for(&restarted, &Login::Primary, stamp, Refusal::Refused);
+        assert!(!take_hold_wake(&restarted, &Login::Primary), "post-restart renewal of persisted latch must not re-arm");
+
+        // 4. After recovery (`release`), a new hold (`Prompted`) arms once again.
+        release(&restarted, &Login::Primary);
+        refuse_prompted_for(&restarted, &Login::Primary, stamp);
+        assert!(take_hold_wake(&restarted, &Login::Primary), "new hold after release must arm hold wake");
+        assert!(!take_hold_wake(&restarted, &Login::Primary));
+        refuse_prompted_for(&restarted, &Login::Primary, stamp);
+        assert!(!take_hold_wake(&restarted, &Login::Primary), "repeat prompted hold must not re-arm");
+
+        // 5. Missing credential (`Ok(None)`) after recovery arms once and does not repeat.
+        release(&restarted, &Login::Primary);
+        catalog_test_metadata(&restarted, Ok(None));
+        assert_eq!(blocked(&restarted), Some(Failure::SignedOut));
+        assert!(take_hold_wake(&restarted, &Login::Primary), "first missing-credential hold must arm hold wake");
+        assert_eq!(blocked(&restarted), Some(Failure::SignedOut));
+        assert!(!take_hold_wake(&restarted, &Login::Primary), "repeated missing-credential check must not re-arm");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
