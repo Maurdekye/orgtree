@@ -2,10 +2,10 @@ import { flush, inAct, mountView } from './harness'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { legacyAppBackend } from './appfeed-fixture'
-import { OrgCanvas } from '../src/canvas/OrgCanvas'
+import { OrgCanvas, resetCanvasSessionForTests } from '../src/canvas/OrgCanvas'
 import { QuickChat } from '../src/QuickChatBox'
 import { clearProviderDiscovery } from '../src/api'
-import { setMuseProvider, setOpenRouterTiers, setLangServerTiers } from '../src/canvas/shared'
+import { setMuseProvider, setOpenRouterTiers, setLangServerTiers, setStartZoomOn } from '../src/canvas/shared'
 import { resetStaffingOptionsForTests } from '../src/canvas/staffingoptions'
 import { bumpLive, flushLive } from '../src/livebus'
 import type { AccountRegistryRow, OrgAccountLane, ProviderInfo, ProvidersPayload, TreePayload } from '../src/types'
@@ -49,7 +49,12 @@ async function fixture(t: TestContext, surface: 'canvas' | 'quickchat', options:
   accounts?: AccountRegistryRow[]
 } = {}) {
   const oldFetch = globalThis.fetch
-  clearProviderDiscovery(); resetStaffingOptionsForTests(); localStorage.clear()
+  clearProviderDiscovery(); resetStaffingOptionsForTests(); resetCanvasSessionForTests(); localStorage.clear()
+  // Disable the opening camera intro glide on OrgCanvas. In jsdom's 0x0 viewport
+  // fitView() clamps to z=0.24, so with start-zoom on OrgCanvas starts at z=1.6
+  // and its real-clock rAF glide jumps to z=0.24 mid-test (~32 ms), collapsing
+  // .hsof behind .hire-expand after expand() already ran.
+  setStartZoomOn(false)
   const providers = options.providers ?? payload()
   // These are the same registries the app feed adopts before rendering.
   setMuseProvider(providers.providers.find(p => p.id === 'muse') ?? null)
@@ -80,7 +85,7 @@ async function fixture(t: TestContext, surface: 'canvas' | 'quickchat', options:
   const view = await mountView(element('first'), el => el)
   t.after(async () => {
     await view.unmount(); globalThis.fetch = oldFetch
-    clearProviderDiscovery(); resetStaffingOptionsForTests(); localStorage.clear()
+    clearProviderDiscovery(); resetStaffingOptionsForTests(); resetCanvasSessionForTests(); localStorage.clear()
     setMuseProvider(null); setOpenRouterTiers([]); setLangServerTiers([])
   })
   await settle()
