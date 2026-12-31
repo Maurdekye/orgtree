@@ -15,7 +15,10 @@
 //  - Follow comes back only through the reader: moving down to the end (within the blank bottom padding), a down
 //    input at the very end, or an explicit action (the jump control, End, a send, opening the feed). Never from
 //    position alone, from content shrinking, from a timer or from a resize. Coming back writes nothing by itself.
-//  - A finger or a pressed mouse button holds every write. A touch that never moved the view was never a release.
+//  - A finger or a pressed mouse button holds every write toward the newest. A touch that never moved the view was
+//    never a release. What is under the hand stays there: rows that land or grow above the view while it is held
+//    (a finger, a button, an open menu) are made up for at once, in FOLLOWING too, or a click would end on other
+//    content than it began on.
 //  - A jump the reader asked for (reveal) holds its row, also when it is the last one, until the reader scrolls,
 //    sends or presses the jump control.
 //  - The end is where the view rests, not where its whole-number sizes put it: at a fractional scale or zoom an
@@ -25,7 +28,7 @@
 //    pushing on toward newer content at the end is no move up either.
 // The core below has no DOM: it sees the feed through a Port. attachFollow() at the end is the DOM side.
 
-export const FOLLOW_SPEC = 4;
+export const FOLLOW_SPEC = 5;
 /** Rounding: scrollHeight and clientHeight are whole numbers over a fractional layout. */
 export const EPS = 2;
 /** A finger that has dragged this far toward older content has scrolled, whatever the view reports. */
@@ -154,6 +157,8 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
    *  the reader's that no input announced, a scrollbar's, counts the same way where it is seen: observe.) */
   function input() { rev++; own = null; orphan = null; stopGlide(); }
   function captureAnchor() { anchor = port.rows(); }
+  /** A hold begins while following: the rows it holds are the ones on screen now. */
+  function holdRows() { if (mode === "following" && seen) captureAnchor(); }
 
   function toReading(why: string) {
     if (mode === "reading") return;
@@ -275,7 +280,8 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
     // A reader who moved is where they want to be: their row is held from there. When the layout changed in the
     // same look, the rows on screen already carry that change, so only the move itself is taken (the row's old
     // place, less the move): what the layout did on top of it is still put back.
-    if (was === "reading" && mode === "reading" && moved && !glide) {
+    // The rows held under a hand while FOLLOWING (settle) are kept the same way.
+    if (was === mode && (mode === "reading" || anchor) && moved && !glide) {
       if (target) { if (layout) { const b = port.box(target.id); if (b) target.off = b.off; } else target.off -= by; }
       else if (!changed || !anchor) captureAnchor();
       else for (const a of anchor) a.off -= by;
@@ -312,11 +318,25 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
     }
     captureAnchor();
   }
+  /** Rows landed or grew above the ones held while FOLLOWING: down by as much. Never up: when rows above go, the
+   *  engine keeps the view at the end by itself, and a write up from there would leave it. */
+  function keepHeld(o: Seen) {
+    for (const a of anchor!) {
+      const b = port.box(a.id); if (!b) continue;
+      const d = b.off - a.off, to = within(o.top + d, o.end);
+      if (d > EPS && to - o.top > 0.5) ownWrite(to, "row");
+      break;
+    }
+    captureAnchor();
+  }
   /** After a look: write what the mode owes, unless a hold says wait. */
   function settle(o: Seen) {
     if (mode === "following") {
+      // Held: the way to the newest waits, but the rows on screen stay where they are when something lands above
+      // them (an older page: the view went up by its whole height under a pressed button, and the click was lost).
+      if (paused(o.t)) { if (!anchor) captureAnchor(); else if (pending) keepHeld(o); return; }
+      anchor = null;
       if (!pending) return;
-      if (paused(o.t)) return;
       pending = false;
       if (o.gap > 0.5) ownWrite(o.max + 1e6, "pin");
     } else {
@@ -447,7 +467,7 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
       // upward movement narrows its return threshold to the very end.
       engaged = null; latch = false;
       finger = { id, y, minY: y, maxY: y, dir: 0, sense: 0, moved: false, wentUp: false, scrolled: false, at: t, inner };
-      done();
+      holdRows(); done();
     },
     touchMove(id: number, y: number | null, ids: number[]) {
       if (disposed) return;
@@ -492,7 +512,7 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
       observe("input"); learnRest(port.now()); stopGlide();
       const was = middle; middle = !was && button === 1;
       press = { wentUp: false, scrolled: false, at: port.now() };
-      done();
+      holdRows(); done();
     },
     pointerUp() {
       if (disposed) return;
@@ -612,6 +632,7 @@ export function createFollow(port: Port, opts: FollowOptions = {}) {
     },
     /** A named hold from the surface (an open context menu): writes wait until it is released. */
     hold(name: string): () => void {
+      if (!disposed && !paused(port.now()) && observe("input")) holdRows();
       holds.set(name, (holds.get(name) ?? 0) + 1);
       let open = true;
       return () => {

@@ -3729,9 +3729,11 @@ follow-bottom behaviour for every feed"). @ticket:orgtree/implement-unified-foll
 - **One module.** `src/lib/followbottom.ts` holds the rules with no DOM (`createFollow`), the player of the shared
   vectors (`runVector`) and the DOM side (`attachFollow`); `src/lib/usefollowbottom.ts` is the React hook. Both files
   and `tests/followbottom.vectors.json` are THE SAME BYTES AS HUBCHAT'S (its `src/lib/` and `tools/`).
-  `tests/followbottom.test.ts` pins their SHA-256 (line endings aside) and plays 127 vectors with fractional or whole-pixel positions.
+  `tests/followbottom.test.ts` pins their SHA-256 (line endings aside) and plays 132 vectors with fractional or whole-pixel positions.
   Change them in both repositories or in neither, update the pins in both, and raise `FOLLOW_SPEC` when the behaviour
-  changes. Revision 4 (2026-12-13) samples visual viewport resizes on the next frame and observes the final fling
+  changes. Revision 5 (2026-12-31) keeps the rows on screen where they are when something lands or grows above them
+  while a button, a finger or an open menu holds a FOLLOWING feed: a press refreshes the desk, an older page landed
+  before the release, and the click went to other content. Revision 4 (2026-12-13) samples visual viewport resizes on the next frame and observes the final fling
   position at `scrollend`. A new swipe has its own direction history. A pin held during a resize or arrival is
   checked again after lift, with the same release thresholds. Since revision 3 the reader's row is looked at again
   at every `changed()`, a jump
