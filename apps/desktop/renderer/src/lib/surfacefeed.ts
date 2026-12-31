@@ -111,7 +111,9 @@ export function useSurfaceFeed(o: FeedOptions): Feed {
     watched.current?.disconnect()
     watched.current = null
     bindContent(el)
-    const Observer = (el?.ownerDocument.defaultView as (Window & { MutationObserver?: typeof MutationObserver }) | null | undefined)?.MutationObserver
+    // the main window's own observer, also for rows in another window: the feed outlives a window that closes, and
+    // an observer made in that window may not
+    const Observer = (window as Window & { MutationObserver?: typeof MutationObserver }).MutationObserver
     if (!el || !Observer) return
     watched.current = new Observer(() => { if (state()?.mode === 'following') changed() })
     watched.current.observe(el, ROW_CHANGES)

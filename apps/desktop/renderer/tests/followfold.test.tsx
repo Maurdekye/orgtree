@@ -5,6 +5,8 @@
 import { flush, inAct, mountView } from './harness'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { JSDOM } from 'jsdom'
+import { createRoot } from 'react-dom/client'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useSurfaceFeed } from '../src/lib/surfacefeed'
 import { resizeComposer } from '../src/composerautosize'
@@ -24,30 +26,40 @@ function Probe({ rows }: { rows: string[] }) {
   </div></div>
 }
 const START = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h']
-async function setup(t: TestContext) {
+async function setup(t: TestContext, other?: Window & typeof globalThis) {
   let top = 0
-  const host = () => document.querySelector<HTMLElement>('.probe')!
+  const host = () => (document.querySelector<HTMLElement>('.probe') ?? other?.document.querySelector<HTMLElement>('.probe'))!
   const height = () => [...host().querySelectorAll<HTMLElement>('[data-h]')].reduce((n, e) => n + Number(e.dataset.h), 0)
   const end = () => Math.max(0, height() - VIEW)
   const laid = <T,>(read: () => T) => { top = Math.min(top, end()); return read() }
-  const proto = window.HTMLElement.prototype, rect = proto.getBoundingClientRect
   const box = (y: number, h: number) => ({ top: y, bottom: y + h, left: 0, right: 300, width: 300, height: h, x: 0, y, toJSON: () => ({}) }) as DOMRect
+  const isHost = (e: Element) => e.classList.contains('probe')
+  for (const proto of [window, ...(other ? [other] : [])].map(w => w.HTMLElement.prototype)) {
+  const rect = proto.getBoundingClientRect
   proto.getBoundingClientRect = function (this: HTMLElement) {
     if (this.classList.contains('probe')) return box(0, VIEW)
     if (this.classList.contains('probe-rows')) return laid(() => box(-top, height()))
     return rect.call(this)
   }
   const saved = ['scrollHeight', 'clientHeight', 'scrollTop'].map(k => [k, Object.getOwnPropertyDescriptor(proto, k)] as const)
-  const isHost = (e: Element) => e.classList.contains('probe')
   Object.defineProperties(proto, {
     scrollHeight: { configurable: true, get() { return isHost(this) ? laid(height) : 0 } },
     clientHeight: { configurable: true, get() { return isHost(this) ? VIEW : 0 } },
     scrollTop: { configurable: true, get() { return isHost(this) ? laid(() => top) : 0 }, set(v: number) { if (isHost(this)) top = Math.max(0, Math.min(v, end())) } },
   })
   t.after(() => { proto.getBoundingClientRect = rect; for (const [k, d] of saved) if (d) Object.defineProperty(proto, k, d); else delete (proto as unknown as Record<string, unknown>)[k] })
-  const view = await mountView(<Probe rows={START} />, () => null); t.after(() => view.unmount())
+  }
+  let render: (rows: string[]) => Promise<unknown>
+  if (other) {
+    const root = createRoot(other.document.body.appendChild(other.document.createElement('div')))
+    render = rows => inAct(async () => { root.render(<Probe rows={rows} />); await flush(2) })
+    await render(START); t.after(() => inAct(() => root.unmount()))
+  } else {
+    const view = await mountView(<Probe rows={START} />, () => null); t.after(() => view.unmount())
+    render = rows => view.render(<Probe rows={rows} />)
+  }
   return { host, end, top: () => laid(() => top), mode: () => host().dataset.follow,
-    draw: async (rows: string[]) => { await view.render(<Probe rows={rows} />) },
+    draw: render,
     /** any other part of the page asks the browser for a size: the layout happens then, not in the next frame */
     layout: () => { void host().scrollHeight },
     wheelUp: async (by: number) => inAct(async () => { host().dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, deltaY: -by })); host().scrollTop = top - by; host().dispatchEvent(new window.Event('scroll')); await flush(2) }) }
@@ -57,6 +69,23 @@ test('a card that folds just before the next row arrives leaves the feed followi
   const f = await setup(t)
   await f.draw([...START, 'card'])
   assert.equal(f.mode(), 'following'); assert.equal(f.top(), f.end())
+  await inAct(async () => { fold(); await flush(2) })
+  f.layout()
+  await f.draw([...START, 'card', 'starting'])
+  assert.equal(f.mode(), 'following', 'nobody scrolled')
+  assert.equal(f.top(), f.end())
+})
+
+test('rows first drawn in another window keep the feed following after they are docked and that window is gone', async t => {
+  const w = new JSDOM('<body></body>').window as unknown as Window & typeof globalThis
+  // what an observer of a closed window comes down to: it never reports
+  Object.assign(w, { MutationObserver: class { observe() {} disconnect() {} takeRecords() { return [] } } })
+  const f = await setup(t, w)
+  document.body.append(f.host().parentElement!)
+  assert.equal(f.host().ownerDocument === document, true, 'POSITIVE CONTROL: docked')
+  w.close()
+  await f.draw([...START, 'card'])
+  assert.equal(f.mode(), 'following')
   await inAct(async () => { fold(); await flush(2) })
   f.layout()
   await f.draw([...START, 'card', 'starting'])
