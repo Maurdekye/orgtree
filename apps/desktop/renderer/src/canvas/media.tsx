@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { fmtBytes, MidElide } from './img'
 import { DownloadIcon } from '../icons'
+import { isVoiceNote } from './voicenote'
+import { VoicePlayer, voiceStarted } from './voiceplayer'
 
 export const MEDIA_MAX_BYTES = 256 * 1024 * 1024
 const formats: Record<string, [kind: 'video' | 'audio', mime: string]> = {
@@ -8,7 +10,8 @@ const formats: Record<string, [kind: 'video' | 'audio', mime: string]> = {
   mp3: ['audio', 'audio/mpeg'], wav: ['audio', 'audio/wav'], ogg: ['audio', 'audio/ogg'],
   m4a: ['audio', 'audio/mp4'], aac: ['audio', 'audio/aac'], flac: ['audio', 'audio/flac'],
 }
-export const mediaFormat = (name?: string | null) => formats[name?.split('.').at(-1)?.toLowerCase() ?? '']
+/** A voice note recorded as WebM is sound, any other WebM a video. */
+export const mediaFormat = (name?: string | null) => isVoiceNote(name) && /\.webm$/i.test(name!) ? ['audio', 'audio/webm'] as [kind: 'video' | 'audio', mime: string] : formats[name?.split('.').at(-1)?.toLowerCase() ?? '']
 
 /** Only the existing authenticated file route, never authored URLs/file://. */
 export function mediaHref(href: string): string | null {
@@ -32,7 +35,8 @@ const NOT_SUPPORTED = 'This format is not supported here. Download the file to o
  *  controls play it. Scrolled away, hidden or unmounted, it is released, and it comes back paused. AUDIO IS THE SAME (USER
  *  2026-11-10 m3ef1104c77c6 "audio downloads should have the audio player already visible, there shouldnt be a button to press
  *  to reveal it. it should work like video downloads"; replaces the 4.5.0 "Play audio" button): same element rules, same
- *  preload, same release, no autoplay. */
+ *  preload, same release, no autoplay. A VOICE NOTE is its player alone (USER 2026-12-31 me3c9dead366f), without the card,
+ *  the name and the size; its Download is in the menu (voicenote.ts). The card is back when it can't be played. */
 function MediaPlayer({ href, name, bytes, note }: { href: string; name: string; bytes?: number | null; note?: string | null }) {
   const [error, setError] = useState('')
   const [onScreen, setOnScreen] = useState(typeof IntersectionObserver === 'undefined')
@@ -41,6 +45,7 @@ function MediaPlayer({ href, name, bytes, note }: { href: string; name: string; 
   const format = mediaFormat(name), src = mediaHref(href)
   const tooBig = bytes != null && bytes > MEDIA_MAX_BYTES
   const kind = format?.[0] ?? 'video'
+  const voice = isVoiceNote(name) && !tooBig && !!src && !error
   const release = (media = element.current) => {
     version.current++
     if (media?.hasAttribute('src')) { media.pause(); media.removeAttribute('src'); media.load() }
@@ -81,18 +86,20 @@ function MediaPlayer({ href, name, bytes, note }: { href: string; name: string; 
     return () => release(media)
   }, [onScreen])
   const fail = () => { release(); setError('Preview unavailable. Download the file to open it in another app.') }
-  return <div ref={card} className={`filecard mediacard ${kind}card`}
+  return <div ref={card} className={voice ? 'voicenote' : `filecard mediacard ${kind}card`}
+    data-voice-href={voice ? href : undefined} data-voice-name={voice ? name : undefined}
     onClick={event => event.stopPropagation()} onKeyDown={event => event.stopPropagation()}
     onPointerDown={event => { if (event.button === 0) event.stopPropagation() }}>
     {!tooBig && src && format ? <>
       {kind === 'video' ? <video ref={node => { element.current = node }} controls preload="metadata" playsInline hidden={!!error} aria-label={name} onError={fail} />
-        : <audio ref={node => { element.current = node }} controls preload="metadata" hidden={!!error} aria-label={name} onError={fail} />}
+        : <audio ref={node => { element.current = node }} controls={!voice} preload="metadata" hidden={voice || !!error} aria-label={name} onError={fail}
+          onPlay={isVoiceNote(name) ? e => voiceStarted(e.currentTarget) : undefined} />}
     </> : null}
-    <span className="fc-body"><span className="fc-row"><span className="fc-name" title={name}><MidElide name={name} /></span>
+    {voice ? <><VoicePlayer media={element} onError={fail} />{note && <span className="fc-note">{note}</span>}</> : <span className="fc-body"><span className="fc-row"><span className="fc-name" title={name}><MidElide name={name} /></span>
       <span className="dim"> · {fmtBytes(bytes)}</span>
       <a className="fdl" href={href} download={name} title="Download"><DownloadIcon fontSize="inherit" /></a></span>
       {note && <span className="fc-note">{note}</span>}
       {(error || tooBig) && <span className="fc-note" role="status">{tooBig ? 'Playback is limited to 256 MiB. Download this file to open it.' : error}</span>}
-    </span>
+    </span>}
   </div>
 }

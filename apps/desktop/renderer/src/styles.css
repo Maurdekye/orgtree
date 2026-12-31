@@ -7558,6 +7558,20 @@ svg.MuiSvgIcon-root {
 .mediacard .fc-name { min-width: 0; flex: 1; display: flex; white-space: nowrap; }
 .mediacard .fcn-head { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mediacard .fcn-tail { flex-shrink: 0; }
+/* a voice note is its player alone (media.tsx, voiceplayer.tsx), as in Hubchat; the ink is the bubble's or the page's */
+.voicenote { display: flex; flex-direction: column; gap: 3px; box-sizing: border-box; width: 280px; max-width: 100%; margin: 3px 0; padding: 2px; }
+.voicenote [hidden] { display: none; }
+.voicenote .fc-note { color: var(--dim); font-size: 11.5px; }
+.voice-player { display: flex; align-items: center; gap: 10px; min-width: 0; user-select: none; -webkit-touch-callout: none; }
+.voice-play { flex: none; width: 40px; height: 40px; padding: 0; border: 0; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; background: var(--accent); color: var(--accent-ink); font-size: 15px; line-height: 1; cursor: pointer; }
+.voice-play:hover { background: var(--accent-hover); }
+.voice-track { position: relative; flex: 1; min-width: 0; }
+.voice-track:has(:focus-visible), .voice-play:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.voice-wave { display: flex; align-items: center; gap: 2px; height: 28px; overflow: hidden; }
+.voice-wave i { flex: 1; border-radius: 3px; background: currentColor; opacity: .55; }
+.voice-wave .played { opacity: 1; }
+.voice-track input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; padding: 0; opacity: 0; cursor: pointer; }
+.voice-time { display: flex; justify-content: space-between; font-size: 12px; font-variant-numeric: tabular-nums; }
 .filecard .fc-ico { color: var(--agent-accent-text, var(--accent)); font-size: 17px; margin-top: 1px; }
 .filecard .fc-name { font-weight: 600; overflow-wrap: anywhere; }
 .filecard .fc-note { display: block; color: var(--dim); font-size: 11.5px; margin-top: 1px; }

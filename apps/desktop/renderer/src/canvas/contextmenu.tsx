@@ -104,6 +104,7 @@ import { OBJECT_NAV_ATTR, OBJECT_ID_ATTR, OBJECT_ORG_ATTR, objectNavElementAt, u
 import { useEsc } from './shared'
 import type { ToastFn } from '../types'
 import { localFileLinkAt, localFileMenu } from './localfile'
+import { voiceNoteAt, voiceNoteEntry } from './voicenote'
 import { isMacPlatform, keyCaps } from '../shortcuts'
 import { AddIcon } from '../icons'
 
@@ -247,7 +248,7 @@ export function textSelectionMenuEntries(anchor: Element, text: string, toast?: 
 export function openFallbackObjectMenu(e: ReactMouseEvent, menu: ContextMenuHandle): void {
   const object = copyObjectAt(e.target)
   const nav = objectNavElementAt(e.target) ?? agentNavElementAt(e.target)
-  const anchor = localFileLinkAt(e.target) ?? (nav && (!object || nav.contains(object)) ? nav : object)
+  const anchor = localFileLinkAt(e.target) ?? (nav && (!object || nav.contains(object)) ? nav : object) ?? voiceNoteAt(e.target)
   if (anchor) menu.open(e, [], anchor)
 }
 
@@ -279,7 +280,8 @@ export function ObjectMenuBoundary({ children, toast, onContextMenu, ...props }:
 /** gap kept between the menu and the viewport edge, px */
 const EDGE_GAP = 4
 
-const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditable="true"]'
+/** (a slider is an input with nothing to edit: a voice note's track) */
+const EDITABLE = 'input:not([type="range"]), textarea, select, [contenteditable=""], [contenteditable="true"]'
 
 /** Where the browser's own menu is the right one (proposal: "keep the browser
  *  menu for editable fields, selected text, ordinary links"). The object's
@@ -481,7 +483,7 @@ export function useContextMenu(toast?: ToastFn): ContextMenuHandle {
     // resolved object menu does below. Keep other objects' automatic prefix.
     const suppliedTicketCopy = object?.hasAttribute('data-copy-ticket-title')
       && surfaceEntries.some(entry => entry !== 'sep' && !('kind' in entry) && entry.label === 'Copy ticket title')
-    const list: MenuEntry[] = agentCopy && agentId
+    const objectMenu: MenuEntry[] = agentCopy && agentId
       ? agentLinkMenuEntries(object ?? navEl ?? el, agentId, [...navEntries, ...surfaceEntries], feedback)
       : object
       ? [...(suppliedTicketCopy ? [] : [objectCopyEntry(object, feedback)]),
@@ -490,6 +492,10 @@ export function useContextMenu(toast?: ToastFn): ContextMenuHandle {
       : (navEl && navId
           ? agentLinkMenuEntries(navEl, navId, [...navEntries, ...surfaceEntries], feedback)
           : objectList.length ? objectList : entriesList)
+    // a voice note has no card with a download link: every menu opened on it offers that first
+    const voice = localFile ? null : voiceNoteAt(e.target, el)
+    const list: MenuEntry[] = !voice ? objectMenu
+      : [voiceNoteEntry(voice, feedback), ...(objectMenu.some(x => x !== 'sep') ? ['sep' as const, ...objectMenu] : [])]
     // nothing to offer is not a menu: the browser's own stands
     if (!list.some((x) => x !== 'sep')) return
     e.preventDefault()

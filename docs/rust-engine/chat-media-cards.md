@@ -24,6 +24,20 @@ resumes playing automatically. A video that is the document's fullscreen element
 is never released because its card reports offscreen. Controls own their normal
 clicks and keyboard input; middle-button canvas pan keeps its existing behavior.
 
+## Voice notes
+
+USER 2026-12-31 (me3c9dead366f): a voice note is Hubchat's player alone, everywhere a file is shown: play, a waveform to
+seek on, the times. No card, name or size. What a voice note is goes by its name (`canvas/voicenote.ts`), so one recorded
+as WebM is sound, not a video. Any other sound file keeps its card.
+
+- **Download** comes first in the menu of whatever it is in (`voiceNoteAt` in `contextmenu.tsx`): a chat bubble, a desk
+  row, or none (`ObjectMenuBoundary`).
+- The line that says how an agent got it, and a delivery's note, stay under the player. So does an upload's progress.
+- The card is back, with the reason, when it can't be played.
+- List rows and quotes without text say "Voice note" (`filesLine` in `attachonly.ts`). The Files tab keeps the file names.
+- A finger that rests on the waveform opens the menu and moves nothing. One voice note sounds at a time.
+- `voiceplayer.tsx` is Hubchat's `VoicePlayer.tsx`: change both. Tests: `tests/voicenotes.test.tsx`.
+
 ## Maximize (fullscreen), USER 2026-10-30
 
 The native fullscreen button calls `element.requestFullscreen()`. Electron asks the

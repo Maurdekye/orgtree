@@ -67,7 +67,7 @@ import {
 } from '../canvas/mail'
 import type { RestoreComposerPayload } from '../canvas/mail'
 import type { ComposerObject } from '../canvas/composerobjects'
-import { attachmentOnlyBody } from '../canvas/attachonly'
+import { attachmentOnlyBody, filesLine } from '../canvas/attachonly'
 import { readSketchHead, sketchAction, type SketchOpener } from '../canvas/sketch'
 import { NodeLink, TierChip, nodeTierOf } from '../canvas/identity'
 import { agentTooltipProps, ChatsWindowLinks, useAgentNavRegistry } from '../canvas/agentnav'
@@ -223,8 +223,7 @@ function mailBrief(m: MailRow): string {
   const text = brief(decoded.kind === 'known' ? noticeSummary(decoded.event, m.from) : m.body)
   // the old placeholder of a files-only message is no text: its files say what it is (attachonly.ts)
   if (text && !attachmentOnlyBody(m.body, m.attachments)) return text
-  const files = m.attachments ?? []
-  return files.length ? (files.length === 1 ? files[0]!.name ?? 'a file' : `${files.length} files`) : ''
+  return filesLine(m.attachments ?? [])
 }
 
 /** What a request says in a list row. */
