@@ -2884,6 +2884,9 @@ async fn publish_due(engine: &std::sync::Arc<Engine>, last: &mut std::collection
         let quota_recovered = quota_window_recovered(&before, &v);
         let net_or_auth_recovered = fresh_agy_healthy(&v)
             && crate::providers::agy_auth::take_recovery_wake(engine, &crate::providers::agy_auth::Login::Primary, false);
+        if net_or_auth_recovered {
+            crate::runtime::recovery::clear_google_parked_login(engine, &crate::providers::agy_auth::Login::Primary).await;
+        }
         if quota_recovered || net_or_auth_recovered {
             crate::accounts::wake_waiting(engine, crate::accounts::Waiting::Native("google".into())).await;
         }
@@ -2970,6 +2973,9 @@ async fn publish_due(engine: &std::sync::Arc<Engine>, last: &mut std::collection
                         let quota_recovered = quota_window_recovered(&before, &u);
                         let net_or_auth_recovered = fresh_agy_healthy(&u)
                             && crate::providers::agy_auth::take_recovery_wake(engine, &login, false);
+                        if net_or_auth_recovered {
+                            crate::runtime::recovery::clear_google_parked_login(engine, &login).await;
+                        }
                         if quota_recovered || net_or_auth_recovered {
                             crate::accounts::wake_waiting(engine, crate::accounts::Waiting::Account(a.id.clone())).await;
                         }

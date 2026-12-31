@@ -681,6 +681,64 @@ pub async fn clear_runs(engine: &Engine, agent_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Clear `parked_run` for one live, unfrozen Google agent once its Google login
+/// passes admission, so a later hold after recovery announces once again
+/// without affecting any other provider or frozen seat.
+#[logged]
+pub async fn clear_google_parked_agent(engine: &Engine, agent_id: i64) -> Result<()> {
+    let client = engine.db.get().await?;
+    client
+        .execute(
+            "UPDATE ot.agents SET extra = extra - 'parked_run'
+              WHERE id = $1 AND provider = 'google' AND frozen IS NULL AND extra ? 'parked_run'",
+            &[&agent_id],
+        )
+        .await?;
+    Ok(())
+}
+
+/// Clear `parked_run` for live, unfrozen Google agents on `login` once that
+/// Google login recovers, so a future hold announces again even if no turn
+/// completed in between. Never touches other providers or frozen seats.
+#[nolog]
+pub async fn clear_google_parked_login(engine: &Engine, login: &crate::providers::agy_auth::Login) {
+    let Ok(client) = engine.db.get().await else { return };
+    let res = match login {
+        crate::providers::agy_auth::Login::Profile { id, .. } => {
+            client
+                .execute(
+                    "UPDATE ot.agents SET extra = extra - 'parked_run'
+                      WHERE state = 'live' AND provider = 'google' AND frozen IS NULL
+                        AND account = $1 AND extra ? 'parked_run'",
+                    &[id],
+                )
+                .await
+        }
+        crate::providers::agy_auth::Login::Primary => {
+            let others: Vec<String> = engine
+                .accounts
+                .view()
+                .all()
+                .into_iter()
+                .filter(|a| a.provider == crate::providers::catalog::GOOGLE && !crate::accounts::is_ambient(a))
+                .map(|a| a.id.clone())
+                .collect();
+            client
+                .execute(
+                    "UPDATE ot.agents SET extra = extra - 'parked_run'
+                      WHERE state = 'live' AND provider = 'google' AND frozen IS NULL
+                        AND (account IS NULL OR NOT (account = ANY($1)))
+                        AND extra ? 'parked_run'",
+                    &[&others],
+                )
+                .await
+        }
+    };
+    if let Err(e) = res {
+        tracing::warn!(error = %format!("{e:#}"), "could not clear Google parked run on recovery");
+    }
+}
+
 /// The connection-freeze record for retry `run` (3.x writes it while
 /// `run <= NET_RETRY_MAX`). The engine's freeze timer wakes a pure connection
 /// freeze with no grace and regardless of auto-resume, with `wake_text`.
@@ -829,6 +887,9 @@ pub async fn parked(engine: &Arc<Engine>, org_id: i64, agent_id: i64, kind: &str
             return Ok(());
         }
         let Some(w) = who(engine, org_id, agent_id).await? else { return Ok(()) };
+        let lane = w.account.clone().unwrap_or_else(|| {
+            if kind == "google_auth" { "google/primary".into() } else { "primary".into() }
+        });
         let (headline, detail) = match kind {
             "auth" => (
                 "had its credential REJECTED",
@@ -836,6 +897,22 @@ pub async fn parked(engine: &Arc<Engine>, org_id: i64, agent_id: i64, kind: &str
                  usage limit: there is no reset time, so nothing will wake it. The remedy is the operator's: replace \
                  the credential, then resume it. Resuming it first only spends another turn on the same refusal. If \
                  you are not the one who holds that credential, pass this up.".to_string(),
+            ),
+            "google_auth" => (
+                "is waiting on a held Google account",
+                if w.parent.is_some() {
+                    format!(
+                        "Its Google account ({lane}) is held (signed out or stopped on a sign-in prompt), so its \
+                         waiting work cannot start. Click Refresh in App settings > Providers or, if it is really \
+                         signed out, sign in again. If you do not hold that account, pass this up."
+                    )
+                } else {
+                    format!(
+                        "Its Google account ({lane}) is held (signed out or stopped on a sign-in prompt), so its \
+                         waiting work cannot start. Click Refresh in App settings > Providers or, if it is really \
+                         signed out, sign in again."
+                    )
+                },
             ),
             _ => (
                 "is parked after repeated BALANCE refusals",
@@ -847,7 +924,6 @@ pub async fn parked(engine: &Arc<Engine>, org_id: i64, agent_id: i64, kind: &str
                 ),
             ),
         };
-        let lane = w.account.clone().unwrap_or_else(|| "primary".into());
         let err = gist(err, 300);
         let (to, audience) = match &w.parent { Some(p) => (p.as_str(), "superior"), None => ("user", "user") };
         let body = format!("{} {headline}. {detail}\nLast error: {err}", w.name);

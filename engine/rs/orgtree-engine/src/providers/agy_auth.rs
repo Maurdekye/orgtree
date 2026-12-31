@@ -404,6 +404,15 @@ impl Failure {
         matches!(self, Self::BeforeSignIn | Self::SignInUnknown)
     }
 
+    /// Whether this failure is a real auth hold that requires user action
+    /// (signed out, sign-in prompt, unisolated profile, or blocked behind a
+    /// held default Google account), as opposed to a transient reachability
+    /// fault, cooldown, or pre-Windows-sign-in wait.
+    #[nolog]
+    pub fn is_auth_hold(self) -> bool {
+        matches!(self, Self::SignedOut | Self::NotIsolated | Self::DefaultHeld)
+    }
+
     #[nolog]
     pub fn reading(self) -> Value {
         let mut v = json!({"available":false,"error":self.to_string(),"provider":"google","account":"google/primary"});

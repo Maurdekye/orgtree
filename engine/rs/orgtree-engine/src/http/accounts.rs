@@ -449,6 +449,7 @@ pub async fn identity(State(e): State<Arc<Engine>>, Path(id): Path<String>) -> A
         // loop does not wake the same secondary account a second time right after Refresh.
         if agy_login != crate::providers::agy_auth::Login::Primary {
             let _ = crate::providers::agy_auth::take_recovery_wake(&e, &agy_login, true);
+            crate::runtime::recovery::clear_google_parked_login(&e, &agy_login).await;
         }
         crate::accounts::wake_waiting(&e, crate::accounts::Waiting::Account(id.clone())).await;
     }

@@ -647,7 +647,11 @@ async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope, use
                         crate::usage::publish(&eng, "google", &v);
                     });
                 }
-                if agy_auth::take_recovery_wake(engine, &agy_auth::Login::Primary, user_forced) {
+                let recovered = agy_auth::take_recovery_wake(engine, &agy_auth::Login::Primary, user_forced);
+                if user_forced || recovered {
+                    crate::runtime::recovery::clear_google_parked_login(engine, &agy_auth::Login::Primary).await;
+                }
+                if recovered {
                     crate::accounts::wake_waiting(engine, crate::accounts::Waiting::Native("google".into())).await;
                 }
             }
