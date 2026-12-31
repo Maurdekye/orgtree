@@ -416,6 +416,13 @@ pub enum Waiting {
 /// that have mail waiting, so held work starts without another message.
 #[logged]
 pub async fn wake_waiting(engine: &Arc<Engine>, which: Waiting) {
+    wake_waiting_except(engine, which, None).await;
+}
+
+/// Same as [`wake_waiting`], optionally skipping one agent (e.g. an actor that
+/// already processed the current hold transition inside its own `start_turn`).
+#[logged]
+pub async fn wake_waiting_except(engine: &Arc<Engine>, which: Waiting, skip_agent_id: Option<i64>) {
     let Ok(client) = engine.db.get().await else { return };
     let pending = "EXISTS (SELECT 1 FROM ot.mail m WHERE m.recipient_agent_id = a.id AND m.state = 'pending')";
     let rows = match &which {
@@ -454,7 +461,11 @@ pub async fn wake_waiting(engine: &Arc<Engine>, which: Waiting) {
     match rows {
         Ok(rows) => {
             for r in rows {
-                crate::runtime::wake(engine, r.get(0), r.get(1));
+                let agent_id: i64 = r.get(1);
+                if skip_agent_id == Some(agent_id) {
+                    continue;
+                }
+                crate::runtime::wake(engine, r.get(0), agent_id);
             }
         }
         Err(e) => tracing::warn!(error = %format!("{e:#}"), "could not wake the agents waiting on an account"),

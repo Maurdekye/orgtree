@@ -735,7 +735,8 @@ impl Actor {
                                     t.rows.get(mid)?.1["text"].as_str().map(str::to_string)
                                 })
                         });
-                        let error = agyrt::acp_stop_error(&outcome.stop_reason, interrupted, last_text.as_deref());
+                        let last_chunk = self.turn.as_ref().and_then(|t| t.acp_last_text_chunk.clone());
+                        let error = agyrt::acp_stop_error(&outcome.stop_reason, interrupted, last_text.as_deref(), last_chunk.as_deref());
                         let clean_end = outcome.stop_reason == "end_turn" && error.is_none();
                         if clean_end {
                             self.finish_acp_blocks().await;
@@ -772,15 +773,18 @@ impl Actor {
                         let msg = format!("{e:#}");
                         if agy_acp::is_auth_error(&msg) {
                             let ctx_login = self.load_ctx().await.ok().map(|c| self.agy_login(&c));
-                            if let (Some(login), Some(Proc::AgyAcp(p))) = (ctx_login, self.proc.as_ref()) {
-                                crate::providers::agy_auth::refuse_for(
+                            if let (Some(login), Some(Proc::AgyAcp(p))) = (ctx_login.as_ref(), self.proc.as_ref()) {
+                                let _ = crate::providers::agy_auth::handle_runtime_auth_output(
                                     &self.engine,
-                                    &login,
+                                    login,
                                     p.auth_stamp,
-                                    crate::providers::agy_auth::Refusal::Untrusted,
+                                    msg.as_bytes(),
                                 );
                             }
                             self.kill_proc().await;
+                            if let Some(login) = ctx_login {
+                                crate::providers::agy_auth::wake_if_newly_held(&self.engine, &login).await;
+                            }
                             self.end_turn(Some(agy_acp::AUTH_REFUSED_MSG.to_string()), json!({ "agy": true })).await?;
                         } else {
                             self.end_turn(Some(gist(&msg, 600)), json!({ "agy": true })).await?;
@@ -905,6 +909,7 @@ impl Actor {
             self.finish_acp_blocks().await;
         }
         let Some(t) = self.turn.as_mut() else { return };
+        t.acp_last_text_chunk = None;
         let (_, frames) = t.observe_acp_thought(update);
         self.set_activity("thinking", None);
         for (kind, extra) in frames {
@@ -948,6 +953,7 @@ impl Actor {
                 let (raw_name, raw_params, prev_name, status, item_snapshot, live_output) = {
                     let Some(turn) = self.turn.as_mut() else { return Ok(()) };
                     turn.activity = true;
+                    turn.acp_last_text_chunk = None;
                     if update["sessionUpdate"] == "tool_call" {
                         turn.acp_text = None;
                     }
@@ -1170,6 +1176,9 @@ impl Actor {
             }
             "plan" => {
                 self.finish_acp_blocks().await;
+                if let Some(t) = self.turn.as_mut() {
+                    t.acp_last_text_chunk = None;
+                }
                 let plan: Vec<Value> = update["entries"]
                     .as_array()
                     .into_iter()
@@ -1230,5 +1239,40 @@ mod agy_acp_login_change_tests {
         assert!(!acp_inplace_reconfigure_allowed(false, false, false, true, false, true, true));
         assert!(!acp_inplace_reconfigure_allowed(false, false, false, true, true, false, true));
         assert!(!acp_inplace_reconfigure_allowed(false, false, false, true, true, true, false));
+    }
+
+    #[test]
+    fn acp_turn_tracks_standalone_error_chunk_only_when_it_is_the_last_update_before_end_turn() {
+        let cert_chunk = "\n\u{26a0} Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent\": tls: failed to verify certificate: x509: certificate has expired or is not yet valid\n";
+
+        // 1. CLI emits standalone cert error chunk directly before end_turn -> connection error, does NOT set final_text_after_tools.
+        let mut t1 = super::Turn::new(1, false);
+        t1.observe_acp_text(&serde_json::json!({ "content": { "text": cert_chunk } }));
+        assert!(!t1.agy_final_text_after_tools, "standalone CLI error chunk must not count as a completed final answer");
+        let err = crate::runtime::agy::acp_stop_error("end_turn", false, t1.acp_text_body(), t1.acp_last_text_chunk.as_deref())
+            .expect("standalone cert error chunk directly before end_turn must fail the turn");
+        assert!(crate::runtime::agy::looks_like_agy_connection_failure(&err), "{err}");
+
+        // 2. Agent quotes the exact same line inside its own answer (with surrounding text) -> clean finish.
+        let mut t2 = super::Turn::new(2, false);
+        t2.observe_acp_text(&serde_json::json!({ "content": { "text": "Here is the error the user saw:" } }));
+        t2.observe_acp_text(&serde_json::json!({ "content": { "text": cert_chunk } }));
+        t2.observe_acp_text(&serde_json::json!({ "content": { "text": "I have diagnosed it." } }));
+        assert!(t2.agy_final_text_after_tools);
+        assert_eq!(
+            crate::runtime::agy::acp_stop_error("end_turn", false, t2.acp_text_body(), t2.acp_last_text_chunk.as_deref()),
+            None,
+            "quoted error followed by answer prose must end cleanly"
+        );
+
+        // 3. Agent quotes the error inside a single multi-line chunk -> clean finish.
+        let mut t3 = super::Turn::new(3, false);
+        let quoted_single = format!("Quoted error:{cert_chunk}");
+        t3.observe_acp_text(&serde_json::json!({ "content": { "text": quoted_single } }));
+        assert_eq!(
+            crate::runtime::agy::acp_stop_error("end_turn", false, t3.acp_text_body(), t3.acp_last_text_chunk.as_deref()),
+            None,
+            "single chunk containing prose plus quoted error must end cleanly"
+        );
     }
 }

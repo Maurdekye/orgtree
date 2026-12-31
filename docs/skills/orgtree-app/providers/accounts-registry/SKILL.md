@@ -16,7 +16,7 @@ Registered Active is app-wide `accounts/{id}/enabled`, default active for a new 
 
 Account refresh checks the selected row's identity. Sign-in, where supported, addresses its own managed/imported profile. An API-key account (a metered key) has no sign-in and no email: its row shows only its id, bound-agent count, Refresh and Remove, with no Sign in button, sign-in status or "email unavailable", and account pickers list it without a sign-in-required note. A bound-agent count identifies impact, not extra permission to remove the login. No OS elevation or whole-app restart is inherent in Active.
 
-The default Codex login row offers the same native Sign in/Sign in again browser flow as a registered Codex row, using the default profile. Once it completes, provider status is refreshed. See [Providers refresh](../providers-tab/SKILL.md#sign-in-and-refresh).
+The default Codex login row offers the same native Sign in/Sign in again browser flow as a registered Codex row, using the default profile. Once it completes, provider status is refreshed. The default Google/Antigravity row offers a **Refresh** button in the same place as registered rows to run a scoped Google sign-in recheck (including one read-only `agy login --status` check if an unexpected non-prompt reply previously held the account). When both the default Google account and a secondary Google account are held, **Refresh** the default Google account first so Orgtree can verify the secondary account is separate; repeating Refresh within 30 seconds waits without marking the account signed out. See [Providers refresh](../providers-tab/SKILL.md#sign-in-and-refresh).
 
 ## Add account
 

@@ -906,9 +906,9 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
       subscription_inference: pushedProviders.subscription_inference })
     setDiscovering(false)
   }, [pushedProviders])
-  const loadProviders = (force = false) => {
+  const loadProviders = (force = false, forceProvider?: string) => {
     setDiscovering(true)
-    return getProviders(force).then(p => {
+    return getProviders(force, forceProvider).then(p => {
       syncProviderRegistries(p)
       setProviders(p.providers)
       setLanes({ apikey_fallback: p.apikey_fallback,
@@ -1084,10 +1084,13 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
           cliVersion={p.status.version}
           native={{ installed: p.status.installed, connected: p.status.connected, email: p.status.email,
             active: lanes.subscription_inference?.[p.id] === undefined ? undefined : lanes.subscription_inference[p.id] !== false,
-            busy, onActive: v => changeLane(setSubscriptionInferenceEnabled, p.id, v),
-            // Native sign-in already verified this provider with a forced,
-            // scoped engine read; display it without probing the others.
-            onRefresh: () => { void loadProviders() } }} />
+            busy: busy || (p.id === 'google' && discovering),
+            onActive: v => changeLane(setSubscriptionInferenceEnabled, p.id, v),
+            // Native sign-in already verified OpenAI with a forced, scoped
+            // engine read; Google's row Refresh runs a scoped Google recheck.
+            onRefresh: p.id === 'google'
+              ? () => { void loadProviders(true, 'google') }
+              : () => { void loadProviders() } }} />
         {/* THE MACHINE-WIDE FALLBACK CHOICE sits under the account list
             because it is a statement ABOUT these accounts: in what order they
             may serve a turn. Omitted when the backend does not publish the map

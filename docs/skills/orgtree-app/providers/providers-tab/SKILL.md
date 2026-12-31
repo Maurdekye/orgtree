@@ -27,14 +27,20 @@ For agent tool parity, `orgtree_list_tiers` with `refresh: true` requests the sa
 Do not paste secrets into chat or treat provider Refresh as a model inference test. Consult the actual discovery result when a tier is unavailable.
 
 An unavailable authentication probe is distinct from a confirmed signed-out
-reply. Keep its actual reason; repeated Refresh is not evidence that an account
-lost credentials. Known signed-out model choices can remain visible in a draft
-preview so the user can choose before signing in, but creating/running a seat
-still passes engine eligibility checks. Hire, desk and settings model menus
-share org account restrictions and installed-harness eligibility; an eligible
-profile can differ from the ambient account. Verified at `2ec8c0e`:
-`providers/mod.rs`, `providers/agy_auth.rs`, `canvas/staffingoptions.ts`,
-`canvas/shared.ts` and `canvas/modals.tsx`.
+reply. On Antigravity, network, DNS, certificate and upstream verification
+errors count as temporarily unreachable rather than signed out and do not hold
+the account; if an unexpected non-prompt reply previously held the account,
+clicking **Refresh** (on the Google account row or Providers Refresh) runs one
+read-only `agy login --status` check, while an actual sign-in prompt stays held
+until a new sign-in changes the stored credential. Keep its actual reason;
+repeated Refresh is not evidence that an account lost credentials. Known
+signed-out model choices can remain visible in a draft preview so the user can
+choose before signing in, but creating/running a seat still passes engine
+eligibility checks. Hire, desk and settings model menus share org account
+restrictions and installed-harness eligibility; an eligible profile can differ
+from the ambient account. Verified at `2ec8c0e`: `providers/mod.rs`,
+`providers/agy_auth.rs`, `canvas/staffingoptions.ts`, `canvas/shared.ts` and
+`canvas/modals.tsx`.
 
 ## Legacy models
 

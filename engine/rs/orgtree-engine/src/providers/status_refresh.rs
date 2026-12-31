@@ -22,7 +22,7 @@ impl Scope {
 }
 
 #[derive(Default)]
-pub struct Gate(Mutex<Option<(Instant, Scope)>>);
+pub struct Gate(Mutex<Option<(Instant, Scope, bool)>>);
 
 /// Keep unrelated live observations and the separately refreshed model registry.
 /// OpenCode's answer is stored by its own check (`runtime::opencode_check`).
@@ -49,12 +49,21 @@ pub(super) fn merge_status(current: &super::State, checked: &super::State, scope
 #[logged]
 impl Gate {
     pub async fn run<F: Future<Output = ()>>(&self, scope: Scope, check: impl FnOnce() -> F) {
+        self.run_with(scope, false, check).await;
+    }
+
+    pub async fn run_forced<F: Future<Output = ()>>(&self, scope: Scope, check: impl FnOnce() -> F) {
+        self.run_with(scope, true, check).await;
+    }
+
+    async fn run_with<F: Future<Output = ()>>(&self, scope: Scope, forced: bool, check: impl FnOnce() -> F) {
         let requested = Instant::now();
         let mut last = self.0.lock().await;
-        if last.is_some_and(|(at, checked)| checked.includes(scope)
+        if last.is_some_and(|(at, checked, was_forced)| checked.includes(scope)
+            && (!forced || was_forced)
             && (at >= requested || at.elapsed() < Duration::from_secs(2))) { return; }
         check().await;
-        *last = Some((Instant::now(), scope));
+        *last = Some((Instant::now(), scope, forced));
     }
 }
 
@@ -93,10 +102,16 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         gate.run(Scope::All, check).await;
         assert_eq!(calls.load(Ordering::SeqCst), 1, "rapid clicks reuse the completed check");
-        *gate.0.lock().await = Some((Instant::now() - Duration::from_secs(3), Scope::All));
+        *gate.0.lock().await = Some((Instant::now() - Duration::from_secs(3), Scope::All, false));
         gate.run(Scope::Codex, check).await;
         assert_eq!(calls.load(Ordering::SeqCst), 2, "a new explicit check bypasses the five-minute cache");
         gate.run(Scope::All, check).await;
         assert_eq!(calls.load(Ordering::SeqCst), 3, "a scoped check cannot stand in for all providers");
+        // An explicit user Refresh bypasses an immediate unforced background check,
+        // while rapid repeated forced clicks still coalesce within 2 s.
+        gate.run_forced(Scope::Google, check).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 4, "forced refresh must not be swallowed by an unforced pass");
+        gate.run_forced(Scope::Google, check).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 4, "rapid repeated forced refreshes still coalesce");
     }
 }

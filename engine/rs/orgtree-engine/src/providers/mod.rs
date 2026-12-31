@@ -552,11 +552,19 @@ async fn probe_codex_capabilities(
 /// Same checks as periodic discovery, shared with explicit refresh and login verification.
 #[logged]
 pub async fn refresh_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
-    engine.providers.status_read.run(scope, || discover_status(engine, scope)).await;
+    engine.providers.status_read.run(scope, || discover_status(engine, scope, false)).await;
+}
+
+/// Explicit user Refresh from App settings → Providers: permits one rate-limited
+/// `agy login --status` recheck of a non-prompted `untrusted` hold on the
+/// default Google login.
+#[logged]
+pub async fn refresh_status_forced(engine: &Arc<Engine>, scope: status_refresh::Scope) {
+    engine.providers.status_read.run_forced(scope, || discover_status(engine, scope, true)).await;
 }
 
 #[logged]
-async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
+async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope, user_forced: bool) {
     use status_refresh::Scope;
     engine.providers.skills_registry();
     let mut st = State::clone(&engine.providers.state.load());
@@ -593,31 +601,60 @@ async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
         }
     }
     if scope.includes(Scope::Google) {
+        let was_connected = engine.providers.state.load().agy.connected;
         st.agy = CliStatus::default();
         st.agy_signed_out = None;
         if let Some((p, src)) = locate_agy() {
             // the email comes from the usage probe's own CLI log (set_agy_email)
+            // or from `agy login --status` during an explicit user Refresh.
             let prev = engine.providers.state.load().agy.clone();
             // The version never depends on sign-in (Settings → Harnesses showed
             // "unknown" for every signed-out or latched install).
             let version = agy_auth::version_cached(engine, &p).await
                 .or_else(|| prev.version.clone().filter(|_| prev.path.as_deref() == Some(p.as_path())));
-            let auth = agy_auth::preflight(engine, &p).await;
-            st.agy_signed_out = match &auth {
-                Ok(_) => Some(false),
-                Err(agy_auth::Failure::SignedOut) => Some(true),
-                _ => None,
+            let (connected, signed_out, waits_windows, checked_email) = if user_forced {
+                match agy_auth::user_preflight(engine, &p).await {
+                    Ok((_, who)) => (true, Some(false), false, who),
+                    Err(e @ agy_auth::Failure::SignedOut) => (false, Some(true), e.waits_for_sign_in(), None),
+                    Err(e) => (false, None, e.waits_for_sign_in(), None),
+                }
+            } else {
+                match agy_auth::preflight(engine, &p).await {
+                    Ok(_) => (true, Some(false), false, None),
+                    Err(e @ agy_auth::Failure::SignedOut) => (false, Some(true), e.waits_for_sign_in(), None),
+                    Err(e) => (false, None, e.waits_for_sign_in(), None),
+                }
             };
-            let connected = auth.is_ok();
+            st.agy_signed_out = signed_out;
+            let now_connected = connected && agy_auth::blocked(engine).is_none();
+            if !now_connected && !waits_windows {
+                agy_auth::note_unhealthy(engine, &agy_auth::Login::Primary);
+            }
             st.agy = CliStatus {
                 installed: true,
                 version,
                 path: Some(p),
                 source: src,
-                connected: connected && agy_auth::blocked(engine).is_none(),
-                email: if connected { prev.email } else { None },
-                kind: if connected { prev.kind } else { None },
+                connected: now_connected,
+                email: if now_connected { checked_email.or(prev.email) } else { None },
+                kind: if now_connected { prev.kind } else { None },
             };
+            if now_connected {
+                if user_forced && !was_connected {
+                    let eng = engine.clone();
+                    tokio::spawn(async move {
+                        let v = crate::usage::antigravity(&eng, true).await;
+                        crate::usage::publish(&eng, "google", &v);
+                    });
+                }
+                let recovered = agy_auth::take_recovery_wake(engine, &agy_auth::Login::Primary, user_forced);
+                if user_forced || recovered {
+                    crate::runtime::recovery::clear_google_parked_login(engine, &agy_auth::Login::Primary).await;
+                }
+                if recovered {
+                    crate::accounts::wake_waiting(engine, crate::accounts::Waiting::Native("google".into())).await;
+                }
+            }
         }
     }
     if scope.includes(Scope::Muse) {
@@ -639,6 +676,9 @@ async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
     let first = !engine.providers.state.load().probed;
     engine.providers.state.rcu(|current| status_refresh::merge_status(current, &st, scope));
     publish(engine);
+    if scope.includes(Scope::Google) {
+        agy_auth::wake_if_newly_held(engine, &agy_auth::Login::Primary).await;
+    }
     claude_logins_prune(engine);
     if first && scope == Scope::All {
         refresh_agy_models(engine).await;
@@ -2112,7 +2152,7 @@ fn agy_models_reusable(last: Option<(std::time::Instant, Option<agy_auth::Princi
 /// attempt under 30 s old is reused only for the same principal. A changed
 /// list is published, so hire tokens and selectors follow it live.
 #[logged]
-pub async fn refresh_agy_models(engine: &Engine) {
+pub async fn refresh_agy_models(engine: &Arc<Engine>) {
     refresh_agy_primary(engine).await;
     if let Some(exe) = engine.providers.agy_path() {
         agy_profiles::refresh(engine, &exe, None).await;
@@ -2120,7 +2160,7 @@ pub async fn refresh_agy_models(engine: &Engine) {
 }
 
 #[nolog]
-async fn refresh_agy_primary(engine: &Engine) {
+async fn refresh_agy_primary(engine: &Arc<Engine>) {
     let mut last = engine.providers.agy_models_read.lock().await;
     if agy_models_reusable(*last, agy_auth::catalog_identity(engine).map(|i| i.principal)) {
         return;
@@ -2132,6 +2172,8 @@ async fn refresh_agy_primary(engine: &Engine) {
     }
     apply_agy_model_read(engine, result);
     *last = Some((std::time::Instant::now(), agy_auth::catalog_identity(engine).map(|i| i.principal)));
+    drop(last);
+    agy_auth::wake_if_newly_held(engine, &agy_auth::Login::Primary).await;
 }
 
 /// Whether the checked default sign-in has no registry list of its own and
@@ -2171,7 +2213,7 @@ mod claude_offer_tests;
 /// check its own registry directly. An omitted login can land on any
 /// eligible account, so refresh all of them using the short reuse window.
 #[logged]
-pub async fn refresh_agy_placement(engine: &Engine, tier: &str, account: Option<&str>) {
+pub async fn refresh_agy_placement(engine: &Arc<Engine>, tier: &str, account: Option<&str>) {
     let account = account.map(str::trim);
     match crate::accounts::choice(account) {
         crate::accounts::Choice::Unset => refresh_agy_models(engine).await,
@@ -3082,7 +3124,7 @@ mod codex_probe_fallback_tests {
         engine.accounts.replace_for_tests(registered.clone());
 
         // Case 1: Primary ~/.codex signed out -> falls back to first enabled, signed-in registered account.
-        discover_status(&engine, status_refresh::Scope::Codex).await;
+        discover_status(&engine, status_refresh::Scope::Codex, false).await;
         let st = engine.providers.state.load();
         assert!(st.codex.installed, "fake Codex binary is installed");
         assert!(!st.codex.connected, "primary ~/.codex remains signed out");
@@ -3129,7 +3171,7 @@ mod codex_probe_fallback_tests {
         let mut with_ambient = vec![acct("openai-ambient", "imported", "authenticated", true, true, -1, Some(&primary_codex))];
         with_ambient.extend(registered.clone());
         engine.accounts.replace_for_tests(with_ambient);
-        discover_status(&engine, status_refresh::Scope::Codex).await;
+        discover_status(&engine, status_refresh::Scope::Codex, false).await;
         let st = engine.providers.state.load();
         assert!(st.codex.connected, "primary ~/.codex has auth.json");
         assert_eq!(
@@ -3147,7 +3189,7 @@ mod codex_probe_fallback_tests {
         // Case 3 (Control): Primary ~/.codex signed in and primary probe succeeds -> fallback is NOT invoked.
         std::fs::write(primary_codex.join("probe-ok.flag"), "ok").unwrap();
         let _ = std::fs::remove_file(&log_path);
-        discover_status(&engine, status_refresh::Scope::Codex).await;
+        discover_status(&engine, status_refresh::Scope::Codex, false).await;
         let st = engine.providers.state.load();
         assert!(st.codex.connected);
         assert_eq!(
@@ -3169,7 +3211,7 @@ mod codex_probe_fallback_tests {
             acct("openai-disabled", "managed", "authenticated", false, false, 0, Some(&dir_disabled)),
             acct("openai-signed-out", "managed", "signed_out", true, false, 1, Some(&dir_signed_out)),
         ]);
-        discover_status(&engine, status_refresh::Scope::Codex).await;
+        discover_status(&engine, status_refresh::Scope::Codex, false).await;
         let st = engine.providers.state.load();
         assert!(!st.codex.connected);
         assert!(st.codex_efforts.is_empty());
@@ -3185,7 +3227,7 @@ mod codex_probe_fallback_tests {
             acct("openai-outside", "managed", "authenticated", true, false, 0, Some(&dir_first)),
             acct("openai-inside", "managed", "authenticated", true, false, 1, Some(&dir_inside)),
         ]);
-        discover_status(&engine, status_refresh::Scope::Codex).await;
+        discover_status(&engine, status_refresh::Scope::Codex, false).await;
         let st = engine.providers.state.load();
         assert_eq!(st.codex_efforts_error, None);
         assert_eq!(

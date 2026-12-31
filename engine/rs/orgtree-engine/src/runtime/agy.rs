@@ -211,11 +211,20 @@ pub fn looks_like_agy_connection_failure(blob: &str) -> bool {
     let b = blob.to_lowercase();
     [
         "dial tcp",
+        "proxyconnect tcp",
         "no such host",
         "wsasend",
         "wsarecv",
+        "connectex:",
         "forcibly closed by the remote host",
+        "connection was aborted",
         "the stream was interrupted",
+        "tls: failed to verify certificate",
+        "x509:",
+        "certificate has expired or is not yet valid",
+        "certificate signed by unknown authority",
+        "i/o timeout",
+        "context deadline exceeded",
     ]
     .iter()
     .any(|p| b.contains(p))
@@ -269,16 +278,71 @@ pub fn agy_api_error_in_text(text: &str) -> Option<String> {
     Some(rest.to_string())
 }
 
-/// How an Antigravity ACP turn that the CLI answered ends: its stop reason,
-/// and an API error left as the last assistant text of an `end_turn`, are
-/// turn errors; `end_turn` (and `cancelled` when Orgtree interrupted it) is a
-/// clean finish otherwise.
+/// Whether `body` carries the Antigravity Go CLI's own HTTP/network error shape
+/// (`Post "https://...": ...` or `dial tcp ...` / `read tcp ...` / `wsarecv:`)
+/// alongside a recognized connection, timeout or certificate error. Bare words
+/// like `x509` or `certificate` in prose do not match.
 #[nolog]
-pub fn acp_stop_error(stop_reason: &str, interrupted: bool, last_text: Option<&str>) -> Option<String> {
+fn is_agy_cli_connection_error_form(body: &str) -> bool {
+    if !(looks_like_agy_connection_failure(body) || crate::runtime::recovery::looks_like_connection_failure(body)) {
+        return false;
+    }
+    let has_go_http = ["Post \"https://", "Get \"https://", "Put \"https://", "Head \"https://", "Delete \"https://", "Patch \"https://"]
+        .iter()
+        .any(|prefix| body.find(prefix).is_some_and(|i| body[i + prefix.len()..].contains("\": ")));
+    if has_go_http {
+        return true;
+    }
+    let low = body.to_ascii_lowercase();
+    ["dial tcp ", "dial tcp:", "proxyconnect tcp:", "read tcp ", "write tcp ", "wsarecv:", "wsasend:"]
+        .iter()
+        .any(|p| low.contains(p))
+}
+
+/// A turn-ending error step that Antigravity ACP (`sendStepUpdatesForGen`)
+/// emitted as a standalone `\n⚠ <msg>\n` chunk directly before `end_turn`.
+/// Returns `Some` only for the exact generic termination notice (ordinary turn
+/// error, no automatic retry) or the CLI's own Go HTTP/network error shape
+/// (which enters P34 `connection_freeze`). Multi-line chunks, prose, and quoted
+/// errors inside an agent's answer return `None`.
+#[nolog]
+pub fn agy_acp_error_chunk(chunk: &str) -> Option<String> {
+    let inner = chunk.strip_prefix("\r\n").or_else(|| chunk.strip_prefix('\n'))?;
+    let inner = inner.strip_suffix("\r\n").or_else(|| inner.strip_suffix('\n'))?;
+    if inner.contains('\n') || inner.contains('\r') {
+        return None;
+    }
+    let rest = inner.strip_prefix('\u{26a0}')?.trim_start_matches('\u{fe0f}');
+    let body = rest.strip_prefix(' ')?.trim();
+    if body.is_empty() {
+        return None;
+    }
+    if body == "Agent execution terminated due to error." {
+        return Some(format!("Antigravity ACP error ended the turn: {body}"));
+    }
+    if is_agy_cli_connection_error_form(body) {
+        return Some(format!("Antigravity ACP connection error ended the turn: {body}"));
+    }
+    None
+}
+
+/// How an Antigravity ACP turn that the CLI answered ends: its stop reason,
+/// an API error left as the last assistant text of an `end_turn`, and a
+/// standalone CLI `\n⚠ ...\n` error chunk directly before `end_turn` are turn
+/// errors; `end_turn` (and `cancelled` when Orgtree interrupted it) is a clean
+/// finish otherwise.
+#[nolog]
+pub fn acp_stop_error(
+    stop_reason: &str,
+    interrupted: bool,
+    last_text: Option<&str>,
+    last_chunk: Option<&str>,
+) -> Option<String> {
     match stop_reason {
         "end_turn" => last_text
             .and_then(agy_api_error_in_text)
-            .map(|e| format!("Antigravity API error ended the turn: {e}")),
+            .map(|e| format!("Antigravity API error ended the turn: {e}"))
+            .or_else(|| last_chunk.and_then(agy_acp_error_chunk)),
         "cancelled" if interrupted => None,
         other => Some(format!("Antigravity ACP turn stopped: {other}")),
     }
@@ -661,12 +725,13 @@ impl RuntimeAuth {
         if self.rejected.is_cancelled() { return false; }
         if !crate::providers::agy_auth::auth_prompt(bytes) { return true; }
         self.rejected.cancel();
-        crate::providers::agy_auth::refuse_for(&self.engine, &self.login, self.stamp, crate::providers::agy_auth::Refusal::Untrusted);
+        let _ = crate::providers::agy_auth::handle_runtime_auth_output(&self.engine, &self.login, self.stamp, bytes);
         let _ = self.actor.post(AgentMsg::Agy(self.process, json!({"event":"result","result":{
             "status":"ERROR","error":"Antigravity sign-in required; background authentication stopped"}})));
         // Queue the specific refusal before killing: otherwise the other pipe
         // can report EOF first and classify this as a transient network death.
         if let Some(job) = &self.job { job.terminate(); }
+        crate::providers::agy_auth::spawn_wake_if_newly_held(&self.engine, &self.login);
         false
     }
 }
@@ -1867,15 +1932,15 @@ mod tool_ceiling_tests {
 
     #[test]
     fn an_acp_end_turn_whose_last_text_is_an_api_error_ends_as_an_error() {
-        let got = acp_stop_error("end_turn", false, Some(NOT_FOUND_TEXT)).expect("a turn error, not a clean finish");
+        let got = acp_stop_error("end_turn", false, Some(NOT_FOUND_TEXT), None).expect("a turn error, not a clean finish");
         assert!(got.contains("NOT_FOUND (code 404)"), "{got}");
         assert!(is_agy_resumable_api_error(&got), "gets the one automatic resume: {got}");
         assert!(!got.contains('\u{26a0}'));
-        assert_eq!(acp_stop_error("end_turn", false, Some("All done.")), None);
-        assert_eq!(acp_stop_error("end_turn", false, None), None);
-        assert_eq!(acp_stop_error("cancelled", true, Some(NOT_FOUND_TEXT)), None, "Orgtree's own interrupt");
-        assert_eq!(acp_stop_error("max_tokens", false, None).as_deref(), Some("Antigravity ACP turn stopped: max_tokens"));
-        assert_eq!(acp_stop_error("cancelled", false, None).as_deref(), Some("Antigravity ACP turn stopped: cancelled"));
+        assert_eq!(acp_stop_error("end_turn", false, Some("All done."), Some("All done.")), None);
+        assert_eq!(acp_stop_error("end_turn", false, None, None), None);
+        assert_eq!(acp_stop_error("cancelled", true, Some(NOT_FOUND_TEXT), None), None, "Orgtree's own interrupt");
+        assert_eq!(acp_stop_error("max_tokens", false, None, None).as_deref(), Some("Antigravity ACP turn stopped: max_tokens"));
+        assert_eq!(acp_stop_error("cancelled", false, None, None).as_deref(), Some("Antigravity ACP turn stopped: cancelled"));
     }
 
     #[test]
@@ -1910,6 +1975,84 @@ mod tool_ceiling_tests {
         let after_400 = agy_resume_text("INVALID_ARGUMENT (code 400): Request contains an invalid argument.");
         assert!(after_400.starts_with("Your previous turn aborted mid-stream with INVALID_ARGUMENT (code 400)"), "unchanged: {after_400}");
         assert!(after_400.contains("flat orgtree_work"));
+    }
+
+    #[test]
+    fn agy_connection_failure_matches_go_tls_cert_timeout_and_abort_errors() {
+        for err in [
+            r#"Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent": tls: failed to verify certificate: x509: certificate has expired or is not yet valid: current time 2026-12-30T22:19:39Z is after 2020-01-02T00:00:00Z"#,
+            r#"Post "https://oauth2.googleapis.com/token": tls: failed to verify certificate: x509: certificate signed by unknown authority"#,
+            r#"Post "https://oauth2.googleapis.com/token": proxyconnect tcp: dial tcp 127.0.0.1:8080: connectex: No connection could be made."#,
+            r#"Post "https://daily-cloudcode-pa.googleapis.com": read tcp 10.0.0.2:1234->142.250.72.10:443: i/o timeout"#,
+            r#"Post "https://daily-cloudcode-pa.googleapis.com": context deadline exceeded"#,
+            r#"Post "https://daily-cloudcode-pa.googleapis.com": read tcp: An established connection was aborted by the software in your host machine."#,
+        ] {
+            assert!(looks_like_agy_connection_failure(err), "must match AGY connection failure: {err}");
+        }
+        for non_net in [
+            "Agent execution terminated due to error.",
+            "INVALID_ARGUMENT (code 400): bad request",
+            "permission denied",
+        ] {
+            assert!(!looks_like_agy_connection_failure(non_net), "must not match non-network error: {non_net}");
+        }
+    }
+
+    #[test]
+    fn acp_end_turn_standalone_cli_error_chunk_routes_correctly_and_ignores_agent_quotes() {
+        // 1. Standalone CLI connection / certificate error chunk -> enters connection_freeze.
+        for chunk in [
+            "\n\u{26a0} Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent\": tls: failed to verify certificate: x509: certificate has expired or is not yet valid: current time 2026-12-30T22:19:39Z is after 2020-01-02T00:00:00Z\n",
+            "\n\u{26a0} Post \"https://oauth2.googleapis.com/token\": dial tcp: lookup oauth2.googleapis.com: no such host\n",
+            "\n\u{26a0} dial tcp 142.250.72.10:443: connectex: No connection could be made.\n",
+            "\n\u{26a0} Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent\": context deadline exceeded\n",
+        ] {
+            let err = acp_stop_error("end_turn", false, Some(chunk), Some(chunk))
+                .expect("standalone CLI connection chunk must fail the turn");
+            assert!(looks_like_agy_connection_failure(&err), "must classify into connection_freeze: {err}");
+        }
+
+        // 2. Standalone generic CLI termination chunk -> ordinary turn error, NO automatic retry.
+        let generic_chunk = "\n\u{26a0} Agent execution terminated due to error.\n";
+        let generic = acp_stop_error("end_turn", false, Some(generic_chunk), Some(generic_chunk))
+            .expect("generic termination chunk must be a turn error");
+        assert!(!looks_like_agy_connection_failure(&generic), "generic error must not enter connection_freeze: {generic}");
+        assert!(!crate::runtime::recovery::looks_like_connection_failure(&generic), "generic error must not enter shared connection_freeze: {generic}");
+        assert!(!is_agy_resumable_api_error(&generic), "generic error must not auto-resume: {generic}");
+
+        // 3. Agent quoting errors or mentioning bare x509 in its own answer -> clean end_turn (None).
+        for (full_text, last_chunk) in [
+            (
+                "The log showed:\n\u{26a0} Post \"https://oauth2.googleapis.com/token\": tls: failed to verify certificate: x509: certificate has expired or is not yet valid\n",
+                "The log showed:\n\u{26a0} Post \"https://oauth2.googleapis.com/token\": tls: failed to verify certificate: x509: certificate has expired or is not yet valid\n",
+            ),
+            (
+                "Here is the exact line:\n\u{26a0} Post \"https://oauth2.googleapis.com/token\": dial tcp: no such host\nThat explains the stall.",
+                "That explains the stall.",
+            ),
+            (
+                "\n\u{26a0} x509 certificate error\n",
+                "\n\u{26a0} x509 certificate error\n",
+            ),
+            (
+                "\n\u{26a0} tls: failed to verify certificate\n",
+                "\n\u{26a0} tls: failed to verify certificate\n",
+            ),
+            (
+                "\u{26a0} Post \"https://oauth2.googleapis.com/token\": dial tcp: no such host",
+                "\u{26a0} Post \"https://oauth2.googleapis.com/token\": dial tcp: no such host",
+            ),
+            (
+                "\n\u{26a0} Post \"https://example.invalid/api\": 403 Forbidden\n",
+                "\n\u{26a0} Post \"https://example.invalid/api\": 403 Forbidden\n",
+            ),
+        ] {
+            assert_eq!(
+                acp_stop_error("end_turn", false, Some(full_text), Some(last_chunk)),
+                None,
+                "agent-quoted or non-CLI chunk must end cleanly: full={full_text:?} last={last_chunk:?}"
+            );
+        }
     }
 }
 
@@ -1977,6 +2120,65 @@ mod guarded_lines_tests {
         assert!(auth.rejected.is_cancelled(), "split auth prompt without newline must cancel auth");
         assert!(seen.is_empty(), "prompt bytes must not reach line callback");
         assert!(rx.try_recv().is_ok(), "refusal error must be posted to actor");
+    }
+
+    #[tokio::test]
+    async fn runtime_auth_stops_plain_auth_error_without_writing_prompted_latch() {
+        let stamp = crate::providers::agy_auth::Stamp((1 << 63) | 955);
+
+        // Plain non-prompt errors stop the process immediately without writing a latch.
+        for (tag, line) in [
+            ("plain-req", &b"Authentication required"[..]),
+            ("plain-session", &b"Authentication required (auth_required)"[..]),
+            ("plain-models", &b"Error: Please sign in to view available models. Launch the CLI without arguments to sign in."[..]),
+        ] {
+            let root = TempRoot::new(tag);
+            let engine = Engine::for_tests(root.0.clone());
+            crate::providers::agy_auth::catalog_test_metadata(&engine, Ok(Some(stamp)));
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let auth = RuntimeAuth {
+                engine: engine.clone(),
+                stamp,
+                login: crate::providers::agy_auth::Login::Primary,
+                job: None,
+                actor: tx,
+                process: uuid::Uuid::new_v4(),
+                rejected: CancellationToken::new(),
+            };
+            assert!(!auth.inspect(line), "{tag}: must stop process immediately");
+            assert!(auth.rejected.is_cancelled());
+            assert!(rx.try_recv().is_ok());
+            assert!(
+                !root.0.join("diagnostics").join("agy-auth-latch.json").exists(),
+                "{tag}: plain auth error on login-status login must not write latch"
+            );
+        }
+
+        // Real fakecli/1.6.7 OAuth prompt lines arriving line-by-line each hold with prompted:true.
+        for (tag, line) in [
+            ("fakecli-url", &b"Authentication required. Please visit the URL to log in:"[..]),
+            ("fakecli-paste", &b"Or, paste the authorization code here and press Enter:"[..]),
+            ("oauth-start", &b"Starting OAuth process"[..]),
+        ] {
+            let root = TempRoot::new(tag);
+            let engine = Engine::for_tests(root.0.clone());
+            crate::providers::agy_auth::catalog_test_metadata(&engine, Ok(Some(stamp)));
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let auth = RuntimeAuth {
+                engine: engine.clone(),
+                stamp,
+                login: crate::providers::agy_auth::Login::Primary,
+                job: None,
+                actor: tx,
+                process: uuid::Uuid::new_v4(),
+                rejected: CancellationToken::new(),
+            };
+            assert!(!auth.inspect(line), "{tag}: must stop process immediately");
+            assert!(auth.rejected.is_cancelled());
+            assert!(rx.try_recv().is_ok());
+            let latch_bytes = std::fs::read_to_string(root.0.join("diagnostics").join("agy-auth-latch.json")).unwrap();
+            assert!(latch_bytes.contains(r#""prompted":true"#), "{tag}: real OAuth prompt must persist prompted:true: {latch_bytes}");
+        }
     }
 
     #[test]

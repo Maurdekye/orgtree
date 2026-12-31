@@ -32,7 +32,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::bridge::AgyRightsPolicy;
 use crate::engine::Engine;
-use crate::providers::agy_auth::{self, Refusal, Stamp};
+use crate::providers::agy_auth::{self, Stamp};
 use crate::providers::catalog;
 use crate::runtime::acp;
 use crate::runtime::agy::{self, AgySpec};
@@ -784,7 +784,8 @@ impl AgyAcpProc {
                 if agy_auth::auth_prompt(bytes) {
                     if !rej.is_cancelled() {
                         rej.cancel();
-                        agy_auth::refuse_for(&engine, &login, auth_stamp, Refusal::Untrusted);
+                        let _ = agy_auth::handle_runtime_auth_output(&engine, &login, auth_stamp, bytes);
+                        agy_auth::spawn_wake_if_newly_held(&engine, &login);
                     }
                     return Some(AUTH_REFUSED_MSG.to_string());
                 }
@@ -806,7 +807,8 @@ impl AgyAcpProc {
                 if agy_auth::auth_prompt(bytes) {
                     if !rej.is_cancelled() {
                         rej.cancel();
-                        agy_auth::refuse_for(&engine, &login, auth_stamp, Refusal::Untrusted);
+                        let _ = agy_auth::handle_runtime_auth_output(&engine, &login, auth_stamp, bytes);
+                        agy_auth::spawn_wake_if_newly_held(&engine, &login);
                     }
                     return Some(AUTH_REFUSED_MSG.to_string());
                 }
@@ -1203,7 +1205,7 @@ impl Drop for AgyAcpProc {
 
 #[nolog]
 fn classify_startup_err(
-    engine: &Engine,
+    engine: &Arc<Engine>,
     login: &agy_auth::Login,
     stamp: Stamp,
     auth_rejected: &CancellationToken,
@@ -1214,7 +1216,8 @@ fn classify_startup_err(
     if auth_rejected.is_cancelled() || is_auth_error(&msg) {
         if !auth_rejected.is_cancelled() {
             auth_rejected.cancel();
-            agy_auth::refuse_for(engine, login, stamp, Refusal::Untrusted);
+            let _ = agy_auth::handle_runtime_auth_output(engine, login, stamp, msg.as_bytes());
+            agy_auth::spawn_wake_if_newly_held(engine, login);
         }
         return SpawnError::Fatal(anyhow!(AUTH_REFUSED_MSG));
     }
@@ -1994,5 +1997,33 @@ mod tests {
                 PathBuf::from("/tmp/p2").join(".gemini").to_string_lossy().to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn classify_startup_err_distinguishes_plain_auth_error_from_real_oauth_prompt() {
+        let dir = std::env::temp_dir().join(format!("orgtree-acp-auth-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Engine::for_tests(dir.clone());
+        let stamp = Stamp((1 << 63) | 960);
+        agy_auth::catalog_test_metadata(&engine, Ok(Some(stamp)));
+
+        let tok = CancellationToken::new();
+        let plain = classify_startup_err(
+            &engine, &agy_auth::Login::Primary, stamp, &tok, "initialize", anyhow!("Authentication required"),
+        );
+        assert!(matches!(plain, SpawnError::Fatal(_)));
+        assert!(!dir.join("diagnostics").join("agy-auth-latch.json").exists(),
+            "plain 'Authentication required' on login-status login must not write prompted:true latch");
+
+        let tok2 = CancellationToken::new();
+        let oauth = classify_startup_err(
+            &engine, &agy_auth::Login::Primary, stamp, &tok2, "initialize",
+            anyhow!("Starting OAuth process: https://accounts.google.com/o/oauth/auth"),
+        );
+        assert!(matches!(oauth, SpawnError::Fatal(_)));
+        let latch = std::fs::read_to_string(dir.join("diagnostics").join("agy-auth-latch.json")).unwrap();
+        assert!(latch.contains(r#""prompted":true"#), "real OAuth prompt must persist prompted:true: {latch}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

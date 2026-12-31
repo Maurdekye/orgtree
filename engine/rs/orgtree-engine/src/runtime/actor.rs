@@ -543,6 +543,9 @@ struct Turn {
     /// `(raw_message_id, row_key, body, char_count)`. Committed once per block
     /// boundary rather than on every streamed `agent_message_chunk`.
     acp_open_text: Option<(Option<String>, String, String, usize)>,
+    /// Antigravity ACP: the exact text of the most recent `agent_message_chunk`
+    /// if no thought chunk, tool call, plan, or new input followed it.
+    acp_last_text_chunk: Option<String>,
     acp_text_seq: u64,
     /// Finished blocks whose transcript row is not saved yet, oldest first.
     acp_unsaved: Vec<AcpBlock>,
@@ -779,6 +782,8 @@ impl Turn {
         let text = update["content"]["text"].as_str().filter(|s| !s.is_empty())?;
         self.activity = true;
         self.agy_response_seen = true;
+        self.acp_last_text_chunk = Some(text.to_string());
+        let is_cli_error_chunk = agyrt::agy_acp_error_chunk(text).is_some();
         let raw_id = update["messageId"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -811,7 +816,7 @@ impl Turn {
                     *chars += room;
                 }
             }
-            if !body.trim().is_empty() {
+            if !body.trim().is_empty() && !is_cli_error_chunk {
                 self.agy_final_text_after_tools = true;
             }
         }
@@ -905,6 +910,7 @@ impl Turn {
             stream_message: String::new(),
             acp_text: None,
             acp_open_text: None,
+            acp_last_text_chunk: None,
             acp_text_seq: 0,
             acp_unsaved: Vec::new(),
             acp_thought: None,
@@ -985,6 +991,7 @@ impl Turn {
         self.agy_open_responses.clear();
         self.agy_text.clear();
         self.acp_open_text = None;
+        self.acp_last_text_chunk = None;
         self.draft.clear();
         self.draft_order = None;
         self.draft_key = None;
@@ -6429,6 +6436,24 @@ impl Actor {
         t
     }
 
+    /// Whether at least one waking pending message is currently waiting for
+    /// this agent (same predicate as `on_wake` and `start_turn`).
+    async fn has_waking_mail(&self) -> Result<bool> {
+        let client = self.engine.db.get().await?;
+        let waking: bool = client
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM ot.mail
+                  WHERE ((ot.mail.sender NOT LIKE '@org:%' AND ot.mail.sender NOT LIKE '@net:%' AND COALESCE(ot.mail.ev->>'variant','') <> 'runtime.external_unroutable' AND ot.mail.extra->>'transfer_failure' IS NULL)
+                         OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=ot.mail.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb))
+                    AND recipient_agent_id = $1 AND state = 'pending'
+                    AND (NOT notice OR extra->>'input_budget_deferred'='true' OR extra->>'dnd_released'='true'))",
+                &[&self.id],
+            )
+            .await?
+            .get(0);
+        Ok(waking)
+    }
+
     /// Claim waiting mail, make sure the CLI runs, send the opening message.
     async fn start_turn(&mut self) -> Result<bool> {
         // real work comes first (3.x `_cancel_working_cache`)
@@ -6457,9 +6482,21 @@ impl Actor {
                     self.sign_in_wait = Some(e.to_string());
                 } else {
                     self.last_error = Some(e.to_string());
+                    crate::providers::agy_auth::note_unhealthy(&self.engine, &login);
+                    if e.is_auth_hold()
+                        && !self.stopping
+                        && !self.engine.is_stopping()
+                        && boxed(|| self.has_waking_mail()).await.unwrap_or(false)
+                    {
+                        recovery::parked(&self.engine, self.org_id, self.id, "google_auth", &e.to_string()).await;
+                    }
+                    crate::providers::agy_auth::wake_if_newly_held_except(&self.engine, &login, Some(self.id)).await;
                 }
                 boxed(|| self.close_proc()).await;
                 return Ok(false);
+            }
+            if let Err(e) = recovery::clear_google_parked_agent(&self.engine, self.id).await {
+                tracing::warn!(agent = self.id, error = %format!("{e:#}"), "could not clear Google parked run");
             }
         }
         // OpenCode did not answer in time: the mail waits unclaimed, and the
@@ -13265,5 +13302,558 @@ mod account_gate_pg_tests {
         // 4. Control: inactive account is STILL refused by account_gate.
         let (a_off, ctx_off) = build("agy-off", "hydrogen", "google", Some("google-off")).await;
         assert!(a_off.account_gate(&ctx_off, None).is_err(), "inactive account must stay refused");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires an isolated orginbox_queue_fixture database"]
+    async fn google_held_account_reports_parked_once_per_episode_and_respects_idle_and_unreachable() {
+        use crate::domain::mail::{self, From, Outgoing};
+        use crate::providers::agy_auth::{self, Login, Refusal, Stamp};
+        use crate::runtime::event_text;
+
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+
+        let root = PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"))
+            .join(format!("google-parked-{}", crate::util::random_hex(5)));
+        std::fs::create_dir_all(&root).unwrap();
+
+        // Stateful fake `agy` script for login --status (uses goto labels to avoid cmd.exe `)` quoting traps).
+        let state_file = root.join("fake-agy-state.txt");
+        #[cfg(windows)]
+        let fake_agy = {
+            let p = root.join("fake-agy.cmd");
+            let body = format!(
+                "@echo off\r\nsetlocal\r\nset /p STATE=<\"{}\"\r\n\
+                 if \"%STATE%\"==\"unavail\" goto :unavail\r\n\
+                 if \"%STATE%\"==\"signed_out\" goto :signed_out\r\n\
+                 if \"%STATE%\"==\"ok_g1\" goto :ok_g1\r\n\
+                 exit /b 1\r\n\
+                 :unavail\r\necho Error: could not verify saved credentials: Post \"https://oauth2.googleapis.com/token\": tls: failed to verify certificate: x509: certificate has expired or is not yet valid 1>&2\r\nexit /b 1\r\n\
+                 :signed_out\r\necho Error: not signed in 1>&2\r\nexit /b 1\r\n\
+                 :ok_g1\r\necho Signed in as acct2@example.invalid (Google OAuth).\r\nexit /b 0\r\n",
+                state_file.display()
+            );
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        #[cfg(not(windows))]
+        let fake_agy = {
+            use std::os::unix::fs::PermissionsExt;
+            let p = root.join("fake-agy.sh");
+            let body = format!(
+                "#!/bin/sh\nSTATE=$(cat \"{}\")\n\
+                 case \"$STATE\" in\n\
+                 unavail) echo 'Error: could not verify saved credentials: Post \"https://oauth2.googleapis.com/token\": tls: failed to verify certificate: x509: certificate has expired or is not yet valid' >&2; exit 1;;\n\
+                 signed_out) echo 'Error: not signed in' >&2; exit 1;;\n\
+                 ok_g1) echo 'Signed in as acct2@example.invalid (Google OAuth).'; exit 0;;\n\
+                 esac\nexit 1\n",
+                state_file.display()
+            );
+            std::fs::write(&p, body).unwrap();
+            let mut perms = std::fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&p, perms).unwrap();
+            p
+        };
+
+        let g1_home = root.join("google-1-home");
+        let g1_tok_dir = g1_home.join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&g1_tok_dir).unwrap();
+        std::fs::write(g1_tok_dir.join("antigravity-oauth-token"), b"synthetic-g1-token").unwrap();
+        let g1_stamp = {
+            let m = std::fs::metadata(g1_tok_dir.join("antigravity-oauth-token")).unwrap();
+            let t = m.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in t.to_le_bytes().into_iter().chain(m.len().to_le_bytes()) { h ^= b as u64; h = h.wrapping_mul(0x0100_0000_01b3); }
+            Stamp(h | 1)
+        };
+        let g1_login = Login::Profile { id: "google-1".into(), home: g1_home.clone() };
+        let primary_stamp = Stamp((1 << 63) | 940);
+
+        let org_id: i64 = c.query_one(
+            "INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'parked-fixture','Parked Fixture','{}') RETURNING id",
+            &[],
+        ).await.unwrap().get(0);
+
+        let boss_id: i64 = c.query_one(
+            "INSERT INTO ot.agents(org_id,name,tier,provider,state,born) VALUES($1,'boss','sol','openai','live','2026-12-31') RETURNING id",
+            &[&org_id],
+        ).await.unwrap().get(0);
+        let worker_id: i64 = c.query_one(
+            "INSERT INTO ot.agents(org_id,name,parent_id,tier,provider,account,state,born) VALUES($1,'worker',$2,'neon','google','google-1','live','2026-12-31') RETURNING id",
+            &[&org_id, &boss_id],
+        ).await.unwrap().get(0);
+        let idle_id: i64 = c.query_one(
+            "INSERT INTO ot.agents(org_id,name,parent_id,tier,provider,account,state,born) VALUES($1,'idle-worker',$2,'neon','google','google-1','live','2026-12-31') RETURNING id",
+            &[&org_id, &boss_id],
+        ).await.unwrap().get(0);
+        let top_id: i64 = c.query_one(
+            "INSERT INTO ot.agents(org_id,name,parent_id,tier,provider,account,state,born) VALUES($1,'top-google',NULL,'neon','google',NULL,'live','2026-12-31') RETURNING id",
+            &[&org_id],
+        ).await.unwrap().get(0);
+
+        let make_engine = |cfg: &tokio_postgres::Config, data_root: &std::path::Path, fake_agy: &std::path::Path, g1_home: &std::path::Path, primary_meta: Option<Stamp>| {
+            let mut engine = Engine::for_tests(data_root.to_path_buf());
+            let mgr = deadpool_postgres::Manager::from_config(
+                cfg.clone(),
+                tokio_postgres::NoTls,
+                deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
+            );
+            Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
+                .max_size(8)
+                .runtime(deadpool_postgres::Runtime::Tokio1)
+                .build()
+                .unwrap();
+            engine.orgs.insert(crate::orgs::provisional(org_id, "parked-fixture".into(), "parked-fixture".into(), "Parked Fixture".into()));
+            let g1 = AccountInfo {
+                id: "google-1".into(), provider: "google".into(), kind: "managed".into(),
+                label: "google-1".into(), email: Some("acct2@example.invalid".into()), tint_ordinal: 1,
+                auth: "authenticated".into(), config_dir: Some(g1_home.to_string_lossy().into_owned()),
+                enabled: true, origin_org: None, marks: HashMap::new(), ord: 1, ambient: false,
+                credential: 0, harness: None,
+            };
+            Arc::get_mut(&mut engine).unwrap().accounts = Accounts::for_tests(vec![g1]);
+            engine.providers.state.rcu(|cur| {
+                let mut st = crate::providers::State::clone(cur);
+                st.agy.installed = true;
+                st.agy.path = Some(fake_agy.to_path_buf());
+                st
+            });
+            agy_auth::catalog_test_metadata(&engine, Ok(primary_meta));
+            agy_auth::set_test_version(&engine, fake_agy, "1.6.7");
+            for id in [boss_id, worker_id, idle_id, top_id] {
+                let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+                let handle = Arc::new(crate::runtime::AgentHandle {
+                    id, org_id, tx,
+                    view: arc_swap::ArcSwap::from_pointee(json!({})),
+                    helpers: arc_swap::ArcSwap::from_pointee(json!({})),
+                });
+                engine.agents.map.pin().insert(id, handle);
+            }
+            engine
+        };
+
+        let make_actor = |engine: &Arc<Engine>, id: i64| {
+            let engine = engine.clone();
+            async move {
+                let client = engine.db.get().await.unwrap();
+                let row = client.query_one(
+                    "SELECT name, coalesce((extra->>'cost_seen')::float8, 0), tier, extra->'cache_receipt', kind FROM ot.agents WHERE id = $1",
+                    &[&id],
+                ).await.unwrap();
+                let handle = engine.agents.map.pin().get(&id).unwrap().clone();
+                Actor::new(engine, handle, Startup { connection: client, row }).await.unwrap()
+            }
+        };
+
+        async fn parked_mails_for(c: &tokio_postgres::Client, org_id: i64, recipient_kind: &str, recipient_name: &str) -> Vec<tokio_postgres::Row> {
+            c.query(
+                "SELECT body, ev FROM ot.mail WHERE org_id = $1 AND recipient_kind = $2 AND recipient_name = $3 AND ev->>'variant' = 'runtime.report_parked' ORDER BY id",
+                &[&org_id, &recipient_kind, &recipient_name],
+            ).await.unwrap()
+        }
+
+        let data_root = root.join("engine-data");
+        let engine = make_engine(&cfg, &data_root, &fake_agy, &g1_home, None);
+        let mut worker = make_actor(&engine, worker_id).await;
+        let mut idle_worker = make_actor(&engine, idle_id).await;
+
+        // 1. Unreachable ("can't be reached right now") with waking mail waiting -> 0 parked reports, mail stays pending.
+        std::fs::write(&state_file, "unavail").unwrap();
+        mail::send(&engine, org_id, Outgoing::new(From::Agent { id: boss_id, name: "boss".into(), generation: 1 }, "worker", "please work on task 1")).await.unwrap();
+        assert_eq!(worker.start_turn().await.unwrap(), false);
+        assert!(parked_mails_for(&c, org_id, "agent", "boss").await.is_empty(), "unreachable Google check must never emit REPORT PARKED");
+        let pending_count: i64 = c.query_one(
+            "SELECT count(*) FROM ot.mail WHERE recipient_agent_id = $1 AND state = 'pending' AND NOT notice", &[&worker_id]
+        ).await.unwrap().get(0);
+        assert_eq!(pending_count, 1, "waiting mail must remain pending during outage");
+
+        // 2. Held and idle (no waking mail, and passive notice only) -> 0 parked reports.
+        agy_auth::refuse_for(&engine, &g1_login, g1_stamp, Refusal::Refused);
+        assert_eq!(idle_worker.start_turn().await.unwrap(), false);
+        let mut passive = Outgoing::new(From::System, "idle-worker", "passive fyi");
+        passive.kind = "notice".into();
+        passive.notice = true;
+        mail::send(&engine, org_id, passive).await.unwrap();
+        assert_eq!(idle_worker.start_turn().await.unwrap(), false);
+        assert!(parked_mails_for(&c, org_id, "agent", "boss").await.is_empty(), "held idle agent must send nothing");
+
+        // 3. Held (signed out) with waking mail waiting -> exactly 1 REPORT PARKED to live superior.
+        assert_eq!(worker.start_turn().await.unwrap(), false);
+        let reports = parked_mails_for(&c, org_id, "agent", "boss").await;
+        assert_eq!(reports.len(), 1, "held agent with waiting mail must emit 1 REPORT PARKED");
+        let body: String = reports[0].get(0);
+        let ev: Value = reports[0].get(1);
+        let rendered = event_text::render_agent(&ev).expect("runtime.report_parked must render for superior");
+        for text in [&body, &rendered] {
+            assert!(text.contains("google-1"), "report must name account google-1: {text}");
+            assert!(text.contains("Refresh") && text.contains("App settings > Providers"), "report must explain Refresh remedy: {text}");
+            assert!(text.to_lowercase().contains("sign in again"), "report must mention sign in again: {text}");
+        }
+        let pending_after_hold: i64 = c.query_one(
+            "SELECT count(*) FROM ot.mail WHERE recipient_agent_id = $1 AND state = 'pending' AND NOT notice", &[&worker_id]
+        ).await.unwrap().get(0);
+        assert_eq!(pending_after_hold, 1, "waiting mail must remain pending while held");
+
+        // 4. Five-minute recheck still signed out, new waking mail, and Orgtree restart -> still 1 report.
+        std::fs::write(&state_file, "signed_out").unwrap();
+        agy_auth::refuse_for(&engine, &g1_login, g1_stamp, Refusal::Refused);
+        assert_eq!(worker.start_turn().await.unwrap(), false);
+        mail::send(&engine, org_id, Outgoing::new(From::Agent { id: boss_id, name: "boss".into(), generation: 1 }, "worker", "follow-up mail while still held")).await.unwrap();
+        assert_eq!(worker.start_turn().await.unwrap(), false);
+        let engine_restarted = make_engine(&cfg, &data_root, &fake_agy, &g1_home, None);
+        let mut worker_restarted = make_actor(&engine_restarted, worker_id).await;
+        assert_eq!(worker_restarted.start_turn().await.unwrap(), false);
+        assert_eq!(
+            parked_mails_for(&c, org_id, "agent", "boss").await.len(),
+            1,
+            "recheck, new mail, and restart must not send a second REPORT PARKED"
+        );
+
+        // 5. Account comes back and is held again -> sends a 2nd REPORT PARKED.
+        std::fs::write(&state_file, "ok_g1").unwrap();
+        agy_auth::clear_profile_state(&engine_restarted, "google-1");
+        let who = agy_auth::user_identity_for(&engine_restarted, &fake_agy, &g1_login).await.unwrap();
+        assert_eq!(who.as_deref(), Some("acct2@example.invalid"));
+        recovery::clear_google_parked_login(&engine_restarted, &g1_login).await;
+        agy_auth::refuse_prompted_for(&engine_restarted, &g1_login, g1_stamp);
+        assert_eq!(worker_restarted.start_turn().await.unwrap(), false);
+        assert_eq!(
+            parked_mails_for(&c, org_id, "agent", "boss").await.len(),
+            2,
+            "a new hold after the account came back must send a second REPORT PARKED"
+        );
+
+        // 6. Top-level agent (no superior) on default google/primary -> goes to `@user`.
+        let engine_primary = make_engine(&cfg, &data_root, &fake_agy, &g1_home, Some(primary_stamp));
+        let mut top_actor = make_actor(&engine_primary, top_id).await;
+        agy_auth::refuse_prompted_for(&engine_primary, &Login::Primary, primary_stamp);
+        mail::send(&engine_primary, org_id, Outgoing::new(From::User, "top-google", "start top-level work")).await.unwrap();
+        assert_eq!(top_actor.start_turn().await.unwrap(), false);
+        let user_reports = parked_mails_for(&c, org_id, "user", "@user").await;
+        assert_eq!(user_reports.len(), 1, "top-level held agent must report to user");
+        let user_body: String = user_reports[0].get(0);
+        let user_ev: Value = user_reports[0].get(1);
+        assert_eq!(user_ev["audience"], "user");
+        assert!(user_body.contains("google/primary"), "top-level report must name google/primary: {user_body}");
+        assert!(user_body.contains("Refresh") && user_body.contains("App settings > Providers"), "top-level report must explain Refresh: {user_body}");
+        assert!(user_body.to_lowercase().contains("sign in again"), "top-level report must mention sign in again: {user_body}");
+
+        // 7. Control: other providers' `recovery::parked(..., "auth", ...)` stays unchanged
+        //    and `clear_google_parked_login` never touches non-Google agents.
+        recovery::parked(&engine_primary, org_id, boss_id, "auth", "401 Unauthorized").await;
+        recovery::clear_google_parked_login(&engine_primary, &Login::Primary).await;
+        let boss_extra: Value = c.query_one("SELECT extra FROM ot.agents WHERE id = $1", &[&boss_id]).await.unwrap().get(0);
+        assert_eq!(boss_extra["parked_run"], 1, "Google recovery clear must never touch non-Google parked_run");
+        let all_user_reports = parked_mails_for(&c, org_id, "user", "@user").await;
+        assert_eq!(all_user_reports.len(), 2);
+        let auth_body: String = all_user_reports[1].get(0);
+        let auth_ev: Value = all_user_reports[1].get(1);
+        assert!(auth_body.contains("had its credential REJECTED"));
+        assert_eq!(auth_ev["lane"], "primary");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires an isolated orginbox_queue_fixture database"]
+    async fn google_hold_after_network_fault_wakes_waiting_agents_once_without_new_mail_or_restart() {
+        use crate::domain::mail::{self, From, Outgoing};
+        use crate::providers::agy_auth::{self, Login, Stamp};
+        use std::time::Duration;
+
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+
+        let root = PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"))
+            .join(format!("google-hold-wake-{}", crate::util::random_hex(5)));
+        std::fs::create_dir_all(&root).unwrap();
+
+        let state_file = root.join("fake-agy-state.txt");
+        #[cfg(windows)]
+        let fake_agy = {
+            let p = root.join("fake-agy.cmd");
+            let body = format!(
+                "@echo off\r\nsetlocal\r\n\
+                 if \"%~1\"==\"--version\" (\r\n  echo 1.6.7\r\n  exit /b 0\r\n)\r\n\
+                 set /p STATE=<\"{}\"\r\n\
+                 if \"%STATE%\"==\"unavail\" goto :unavail\r\n\
+                 if \"%STATE%\"==\"signed_out\" goto :signed_out\r\n\
+                 if \"%STATE%\"==\"prompt\" goto :prompt\r\n\
+                 if \"%STATE%\"==\"unknown\" goto :unknown\r\n\
+                 if \"%STATE%\"==\"ok_g1\" goto :ok_g1\r\n\
+                 exit /b 1\r\n\
+                 :unavail\r\necho Error: could not verify saved credentials: Post \"https://oauth2.googleapis.com/token\": tls: failed to verify certificate: x509: certificate has expired or is not yet valid 1>&2\r\nexit /b 1\r\n\
+                 :signed_out\r\necho Error: not signed in 1>&2\r\nexit /b 1\r\n\
+                 :prompt\r\necho Authentication required. Please visit the URL to log in:\r\necho https://accounts.google.com/o/oauth2/auth?client_id=test\r\nexit /b 1\r\n\
+                 :unknown\r\necho unexpected auth status reply 1>&2\r\nexit /b 1\r\n\
+                 :ok_g1\r\necho Signed in as acct2@example.invalid (Google OAuth).\r\nexit /b 0\r\n",
+                state_file.display()
+            );
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        #[cfg(not(windows))]
+        let fake_agy = {
+            use std::os::unix::fs::PermissionsExt;
+            let p = root.join("fake-agy.sh");
+            let body = format!(
+                "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 1.6.7; exit 0; fi\n\
+                 STATE=$(cat \"{}\")\n\
+                 case \"$STATE\" in\n\
+                 unavail) echo 'Error: could not verify saved credentials: Post \"https://oauth2.googleapis.com/token\": tls: failed to verify certificate: x509: certificate has expired or is not yet valid' >&2; exit 1;;\n\
+                 signed_out) echo 'Error: not signed in' >&2; exit 1;;\n\
+                 prompt) echo 'Authentication required. Please visit the URL to log in:'; echo 'https://accounts.google.com/o/oauth2/auth?client_id=test'; exit 1;;\n\
+                 unknown) echo 'unexpected auth status reply' >&2; exit 1;;\n\
+                 ok_g1) echo 'Signed in as acct2@example.invalid (Google OAuth).'; exit 0;;\n\
+                 esac\nexit 1\n",
+                state_file.display()
+            );
+            std::fs::write(&p, body).unwrap();
+            let mut perms = std::fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&p, perms).unwrap();
+            p
+        };
+
+        let data_root = root.join("engine-data");
+        let g1_home = data_root.join("profiles").join("google-1");
+        let g1_tok_dir = g1_home.join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&g1_tok_dir).unwrap();
+        std::fs::write(g1_tok_dir.join("antigravity-oauth-token"), b"synthetic-g1-token").unwrap();
+        let g1_login = Login::Profile { id: "google-1".into(), home: g1_home.clone() };
+        let primary_stamp = Stamp((1 << 63) | 941);
+
+        let org_id: i64 = c.query_one(
+            "INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'hold-wake-fixture','Hold Wake Fixture','{}') RETURNING id",
+            &[],
+        ).await.unwrap().get(0);
+        let boss_id: i64 = c.query_one(
+            "INSERT INTO ot.agents(org_id,name,tier,provider,state,born) VALUES($1,'boss','sol','openai','live','2026-12-31') RETURNING id",
+            &[&org_id],
+        ).await.unwrap().get(0);
+        let worker_id: i64 = c.query_one(
+            "INSERT INTO ot.agents(org_id,name,parent_id,tier,provider,account,state,born) VALUES($1,'worker',$2,'neon','google','google-1','live','2026-12-31') RETURNING id",
+            &[&org_id, &boss_id],
+        ).await.unwrap().get(0);
+        let idle_g1_id: i64 = c.query_one(
+            "INSERT INTO ot.agents(org_id,name,parent_id,tier,provider,account,state,born) VALUES($1,'idle-g1',$2,'neon','google','google-1','live','2026-12-31') RETURNING id",
+            &[&org_id, &boss_id],
+        ).await.unwrap().get(0);
+        let passive_g1_id: i64 = c.query_one(
+            "INSERT INTO ot.agents(org_id,name,parent_id,tier,provider,account,state,born) VALUES($1,'passive-g1',$2,'neon','google','google-1','live','2026-12-31') RETURNING id",
+            &[&org_id, &boss_id],
+        ).await.unwrap().get(0);
+        let spy_g1_id: i64 = c.query_one(
+            "INSERT INTO ot.agents(org_id,name,parent_id,tier,provider,account,state,born) VALUES($1,'spy-g1',$2,'neon','google','google-1','live','2026-12-31') RETURNING id",
+            &[&org_id, &boss_id],
+        ).await.unwrap().get(0);
+        let top_id: i64 = c.query_one(
+            "INSERT INTO ot.agents(org_id,name,parent_id,tier,provider,account,state,born) VALUES($1,'top-google',NULL,'neon','google',NULL,'live','2026-12-31') RETURNING id",
+            &[&org_id],
+        ).await.unwrap().get(0);
+        let idle_top_id: i64 = c.query_one(
+            "INSERT INTO ot.agents(org_id,name,parent_id,tier,provider,account,state,born) VALUES($1,'idle-top',NULL,'neon','google',NULL,'live','2026-12-31') RETURNING id",
+            &[&org_id],
+        ).await.unwrap().get(0);
+        let spy_top_id: i64 = c.query_one(
+            "INSERT INTO ot.agents(org_id,name,parent_id,tier,provider,account,state,born) VALUES($1,'spy-top',NULL,'neon','google',NULL,'live','2026-12-31') RETURNING id",
+            &[&org_id],
+        ).await.unwrap().get(0);
+
+        let g1_acct = AccountInfo {
+            id: "google-1".into(), provider: "google".into(), kind: "managed".into(),
+            label: "google-1".into(), email: Some("acct2@example.invalid".into()), tint_ordinal: 1,
+            auth: "authenticated".into(), config_dir: Some(g1_home.to_string_lossy().into_owned()),
+            enabled: true, origin_org: None, marks: HashMap::new(), ord: 1, ambient: false,
+            credential: 0, harness: None,
+        };
+
+        let mut engine = Engine::for_tests(data_root.clone());
+        let mgr = deadpool_postgres::Manager::from_config(
+            cfg.clone(),
+            tokio_postgres::NoTls,
+            deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
+        );
+        Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
+            .max_size(8)
+            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .build()
+            .unwrap();
+        let (sched, sched_inbox) = crate::runtime::sched::Scheduler::new(4);
+        Arc::get_mut(&mut engine).unwrap().sched = sched;
+        Arc::get_mut(&mut engine).unwrap().accounts = Accounts::for_tests(vec![g1_acct.clone()]);
+        engine.orgs.insert(crate::orgs::provisional(org_id, "hold-wake-fixture".into(), "hold-wake-fixture".into(), "Hold Wake Fixture".into()));
+        engine.providers.state.rcu(|cur| {
+            let mut st = crate::providers::State::clone(cur);
+            st.agy.installed = true;
+            st.agy.path = Some(fake_agy.clone());
+            st
+        });
+        agy_auth::catalog_test_metadata(&engine, Ok(Some(primary_stamp)));
+        agy_auth::set_test_version(&engine, &fake_agy, "1.6.7");
+        crate::runtime::sched::start(&engine, sched_inbox);
+
+        // Keep boss and spy receivers alive so boss never spawns Codex and we can count exact wakes.
+        let (boss_tx, _boss_rx) = tokio::sync::mpsc::unbounded_channel();
+        engine.agents.map.pin().insert(boss_id, Arc::new(crate::runtime::AgentHandle {
+            id: boss_id, org_id, tx: boss_tx,
+            view: arc_swap::ArcSwap::from_pointee(json!({})),
+            helpers: arc_swap::ArcSwap::from_pointee(json!({})),
+        }));
+        let (spy_g1_tx, mut spy_g1_rx) = tokio::sync::mpsc::unbounded_channel();
+        engine.agents.map.pin().insert(spy_g1_id, Arc::new(crate::runtime::AgentHandle {
+            id: spy_g1_id, org_id, tx: spy_g1_tx,
+            view: arc_swap::ArcSwap::from_pointee(json!({})),
+            helpers: arc_swap::ArcSwap::from_pointee(json!({})),
+        }));
+        let (spy_top_tx, mut spy_top_rx) = tokio::sync::mpsc::unbounded_channel();
+        engine.agents.map.pin().insert(spy_top_id, Arc::new(crate::runtime::AgentHandle {
+            id: spy_top_id, org_id, tx: spy_top_tx,
+            view: arc_swap::ArcSwap::from_pointee(json!({})),
+            helpers: arc_swap::ArcSwap::from_pointee(json!({})),
+        }));
+
+        async fn count_parked(c: &tokio_postgres::Client, org_id: i64, kind: &str, name: &str) -> Vec<(String, Value)> {
+            c.query(
+                "SELECT body, ev FROM ot.mail WHERE org_id = $1 AND recipient_kind = $2 AND recipient_name = $3 AND ev->>'variant' = 'runtime.report_parked' ORDER BY id",
+                &[&org_id, &kind, &name],
+            ).await.unwrap().into_iter().map(|r| (r.get(0), r.get(1))).collect()
+        }
+        fn drain_wakes(rx: &mut tokio::sync::mpsc::UnboundedReceiver<crate::runtime::Envelope>) -> usize {
+            let mut n = 0;
+            while let Ok(env) = rx.try_recv() {
+                if matches!(env.msg, crate::runtime::AgentMsg::Wake) { n += 1; }
+            }
+            n
+        }
+
+        // Start real actors for idle agents so they would report if woken improperly.
+        let _ = crate::runtime::actor(&engine, org_id, idle_g1_id);
+        let _ = crate::runtime::actor(&engine, org_id, passive_g1_id);
+        let _ = crate::runtime::actor(&engine, org_id, idle_top_id);
+
+        // 1. Registered google-1: mail waits during a network fault (no report), then background check answers "not signed in".
+        std::fs::write(&state_file, "unavail").unwrap();
+        let mut passive = Outgoing::new(From::System, "passive-g1", "passive notice");
+        passive.kind = "notice".into();
+        passive.notice = true;
+        mail::send(&engine, org_id, passive).await.unwrap();
+        mail::send(&engine, org_id, Outgoing::new(From::Agent { id: boss_id, name: "boss".into(), generation: 1 }, "worker", "work during outage")).await.unwrap();
+        mail::send(&engine, org_id, Outgoing::new(From::Agent { id: boss_id, name: "boss".into(), generation: 1 }, "spy-g1", "spy work")).await.unwrap();
+        let _ = drain_wakes(&mut spy_g1_rx);
+
+        // Wait for worker's initial start_turn to hit Failure::Unavailable and settle.
+        for _ in 0..80 {
+            if agy_auth::is_unhealthy(&engine, &g1_login) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(agy_auth::is_unhealthy(&engine, &g1_login), "initial fault should mark google-1 unhealthy");
+        assert!(count_parked(&c, org_id, "agent", "boss").await.is_empty(), "network fault must not send REPORT PARKED");
+
+        // Now background check answers "not signed in" (no new mail, no restart, no manual start_turn).
+        std::fs::write(&state_file, "signed_out").unwrap();
+        let _ = crate::usage::registered(&engine, &g1_acct, false).await;
+
+        let mut g1_reports = Vec::new();
+        for _ in 0..60 {
+            g1_reports = count_parked(&c, org_id, "agent", "boss").await;
+            if !g1_reports.is_empty() { break; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(g1_reports.len(), 1, "transition from fault to signed-out hold must wake waiting agent and emit 1 REPORT PARKED without new mail or restart");
+        assert!(g1_reports[0].0.contains("worker") && g1_reports[0].0.contains("google-1"), "unexpected report body: {}", g1_reports[0].0);
+        assert_eq!(drain_wakes(&mut spy_g1_rx), 1, "waiting agent on google-1 must be woken exactly once on not-held -> held");
+        let worker_pending: i64 = c.query_one("SELECT count(*) FROM ot.mail WHERE recipient_agent_id = $1 AND state = 'pending' AND NOT notice", &[&worker_id]).await.unwrap().get(0);
+        assert_eq!(worker_pending, 1, "worker's waiting mail must stay pending");
+
+        // A later 5-minute recheck that only renews the existing hold must NOT wake waiting agents again.
+        let latch_file = data_root.join("diagnostics").join("agy-auth-latch-google-1.json");
+        assert!(latch_file.is_file(), "signed-out hold must persist google-1 latch");
+        let old_time = std::time::SystemTime::now() - Duration::from_secs(600);
+        std::fs::OpenOptions::new().write(true).open(&latch_file).unwrap().set_modified(old_time).unwrap();
+        let _ = crate::usage::registered(&engine, &g1_acct, true).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(drain_wakes(&mut spy_g1_rx), 0, "5-minute recheck renewing an existing hold must not wake waiting agents again");
+        assert_eq!(count_parked(&c, org_id, "agent", "boss").await.len(), 1, "idle/passive agents and rechecks must emit no extra report");
+
+        // 2. Default google/primary: mail waits during a network fault, then background check hits a sign-in prompt.
+        std::fs::write(&state_file, "unavail").unwrap();
+        mail::send(&engine, org_id, Outgoing::new(From::User, "top-google", "top-level work during outage")).await.unwrap();
+        mail::send(&engine, org_id, Outgoing::new(From::User, "spy-top", "spy top work")).await.unwrap();
+        let _ = drain_wakes(&mut spy_top_rx);
+
+        for _ in 0..80 {
+            if agy_auth::is_unhealthy(&engine, &Login::Primary) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(agy_auth::is_unhealthy(&engine, &Login::Primary), "initial fault should mark google/primary unhealthy");
+        assert!(count_parked(&c, org_id, "user", "@user").await.is_empty(), "network fault on default account must not send REPORT PARKED");
+
+        // Background check hits an interactive OAuth sign-in prompt (no new mail, no restart).
+        std::fs::write(&state_file, "prompt").unwrap();
+        let _ = crate::usage::antigravity(&engine, false).await;
+
+        let mut primary_reports = Vec::new();
+        for _ in 0..60 {
+            primary_reports = count_parked(&c, org_id, "user", "@user").await;
+            if !primary_reports.is_empty() { break; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(primary_reports.len(), 1, "transition from fault to sign-in prompt hold on default Google must wake waiting agent and emit 1 REPORT PARKED");
+        assert!(primary_reports[0].0.contains("top-google") && primary_reports[0].0.contains("google/primary"), "unexpected primary report: {}", primary_reports[0].0);
+        assert_eq!(drain_wakes(&mut spy_top_rx), 1, "waiting agent on google/primary must be woken exactly once on not-held -> held");
+        let top_pending: i64 = c.query_one("SELECT count(*) FROM ot.mail WHERE recipient_agent_id = $1 AND state = 'pending' AND NOT notice", &[&top_id]).await.unwrap().get(0);
+        assert_eq!(top_pending, 1, "top-google's waiting mail must stay pending");
+
+        // Repeat check while already prompted sends 0 wakes and 0 extra reports.
+        let _ = crate::usage::antigravity(&engine, true).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(drain_wakes(&mut spy_top_rx), 0, "repeat check on prompted hold must not wake again");
+        assert_eq!(count_parked(&c, org_id, "user", "@user").await.len(), 1, "idle-top must send nothing");
+
+        // 3. Recovery then a fresh unknown/untrusted hold wakes once again and emits a 2nd report.
+        agy_auth::catalog_test_metadata(&engine, Ok(None)); // unblock primary isolation check for google-1
+        std::fs::write(&state_file, "ok_g1").unwrap();
+        agy_auth::clear_profile_state(&engine, "google-1");
+        let who = agy_auth::user_identity_for(&engine, &fake_agy, &g1_login).await.unwrap();
+        assert_eq!(who.as_deref(), Some("acct2@example.invalid"));
+        recovery::clear_google_parked_login(&engine, &g1_login).await;
+        // Drop cached pass so the next background check runs live.
+        agy_auth::user_recheck(&engine);
+        std::fs::write(&state_file, "unknown").unwrap();
+        let _ = crate::usage::registered(&engine, &g1_acct, true).await;
+
+        let mut g1_after = Vec::new();
+        for _ in 0..60 {
+            g1_after = count_parked(&c, org_id, "agent", "boss").await;
+            if g1_after.len() >= 2 { break; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(g1_after.len(), 2, "a new hold after recovery must wake waiting agent once and emit a 2nd REPORT PARKED");
+        assert_eq!(drain_wakes(&mut spy_g1_rx), 1, "new hold after recovery must wake waiting agent once");
+
+        engine.request_shutdown();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

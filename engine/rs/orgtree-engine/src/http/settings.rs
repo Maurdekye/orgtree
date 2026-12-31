@@ -1058,7 +1058,7 @@ pub async fn get_providers(State(e): State<Arc<Engine>>, Query(q): Query<Provide
     if q.force {
         let scope = crate::providers::status_refresh::Scope::from_provider(q.force_provider.as_deref())
             .ok_or_else(|| ApiError::bad_request("unknown force_provider"))?;
-        crate::providers::refresh_status(&e, scope).await;
+        crate::providers::refresh_status_forced(&e, scope).await;
     }
     Ok(Json(crate::providers::payload(&e)))
 }

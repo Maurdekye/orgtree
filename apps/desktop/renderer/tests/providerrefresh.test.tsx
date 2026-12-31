@@ -59,3 +59,35 @@ test('default Codex row uses native sign-in and Providers refresh forces discove
   await inAct(async () => { view.el.querySelector<HTMLButtonElement>('[aria-label="Refresh provider status"]')!.click(); await flush(5) })
   assert.equal(calls.filter(url => url === '/api/providers?force=true').length, 1)
 })
+
+test('default Google row renders Refresh in account-management and runs a scoped Google force refresh', async t => {
+  clearProviderDiscovery()
+  const oldFetch = globalThis.fetch
+  const calls: string[] = []
+  let refreshed = false
+  const googlePayload = (connected: boolean) => ({
+    providers: [{
+      id: 'google', label: 'Antigravity', cli: 'Antigravity', tiers: [],
+      status: { installed: true, connected, version: '1.6.7' }, hire_enabled: connected,
+    }],
+    subscription_inference: { google: true },
+  })
+  globalThis.fetch = async url => {
+    const u = String(url)
+    calls.push(u)
+    if (u === '/api/providers?force=true&force_provider=google') refreshed = true
+    return response(u.startsWith('/api/providers') ? googlePayload(refreshed)
+      : u.includes('/accounts') ? { accounts: [] } : {})
+  }
+  const view = await mountView(<AccountsPanel toast={() => {}} close={() => {}} />, el => el)
+  t.after(async () => { await view.unmount(); globalThis.fetch = oldFetch; clearProviderDiscovery() })
+  await inAct(async () => { await flush(10) })
+  const row = view.el.querySelector('.native-login')!
+  assert.match(row.textContent || '', /Sign-in required/)
+  const btn = row.querySelector<HTMLButtonElement>('.account-management button')
+  assert.equal(btn?.textContent?.trim(), 'Refresh', 'default Google row must expose Refresh in .account-management')
+  await inAct(async () => { btn!.click(); await flush(8) })
+  assert.equal(calls.filter(url => url === '/api/providers?force=true&force_provider=google').length, 1,
+    'clicking Google native Refresh must run a scoped forced provider refresh for google')
+  assert.match(view.el.querySelector('.native-login')?.textContent || '', /Signed in/)
+})

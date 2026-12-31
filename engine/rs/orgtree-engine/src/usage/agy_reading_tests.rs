@@ -225,3 +225,17 @@ async fn argon_own_weekly_bucket_limits_argon_only() {
     assert!(at_limit(&engine, None, "neon").is_none(), "nor speculative Neon's bucket");
     assert!(at_limit(&engine, None, "agy-opus").is_none(), "nor the third-party pool");
 }
+
+#[test]
+fn fresh_agy_healthy_rejects_retained_error_bars_and_quota_window_recovered_detects_reset() {
+    let ok = json!({"available":true,"limits":[{"group":"gemini-5h","percent":12}]});
+    let retained_err = json!({"available":true,"error":"Antigravity authentication could not be checked","limits":[{"group":"gemini-5h","percent":12}]});
+    let signed_out = json!({"available":false,"reauth_required":true,"error":"signed out"});
+    assert!(fresh_agy_healthy(&ok));
+    assert!(!fresh_agy_healthy(&retained_err), "retained last-good bars with an active refresh error must not trigger recovery wake");
+    assert!(!fresh_agy_healthy(&signed_out));
+
+    let full = json!({"available":true,"limits":[{"group":"gemini-5h","percent":100}]});
+    assert!(quota_window_recovered(&full, &ok));
+    assert!(!quota_window_recovered(&ok, &ok));
+}

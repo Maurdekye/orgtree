@@ -1912,11 +1912,42 @@ fn codex_limits(raw: &Value) -> Value {
 #[nolog]
 pub async fn antigravity(engine: &Arc<Engine>, force: bool) -> Value {
     let Some(_guard) = engine.usage.reserve("agy") else { return engine.usage.busy_reading("agy") };
-    antigravity_read(engine, force).await
+    antigravity_read(engine, force, force).await
+}
+
+/// Periodic usage-loop read for the default Antigravity login: a credential
+/// change bypasses the freshness TTL, but background ticks never count as an
+/// explicit user Refresh for an `untrusted` hold.
+#[nolog]
+async fn antigravity_background(engine: &Arc<Engine>, bypass_ttl: bool) -> Value {
+    let Some(_guard) = engine.usage.reserve("agy") else { return engine.usage.busy_reading("agy") };
+    antigravity_read(engine, bypass_ttl, false).await
+}
+
+/// Whether a fresh Antigravity usage reading proves the account is currently
+/// reachable and signed in (retained bars with a refresh error do not qualify).
+#[nolog]
+fn fresh_agy_healthy(v: &Value) -> bool {
+    v["available"] == true
+        && v["error"].is_null()
+        && v["reauth_required"] != true
+        && v["reauth_evidence"] != "not_connected"
+}
+
+/// Whether any usage window that was previously at 100% dropped below 100% in
+/// the new reading.
+#[nolog]
+fn quota_window_recovered(before: &Value, after: &Value) -> bool {
+    before["limits"].as_array().is_some_and(|old| old.iter().any(|b| {
+        b["percent"].as_f64().is_some_and(|p| p >= 100.0)
+            && after["limits"].as_array().is_some_and(|new| new.iter().any(|n| {
+                n["group"] == b["group"] && n["percent"].as_f64().is_some_and(|p| p < 100.0)
+            }))
+    }))
 }
 
 #[nolog]
-async fn antigravity_read(engine: &Arc<Engine>, force: bool) -> Value {
+async fn antigravity_read(engine: &Arc<Engine>, force: bool, user_forced: bool) -> Value {
     if let Some(v) = crate::rig::usage("google", None).filter(|_|
         !engine.cfg.data_root.join("agy-auth-metadata.json").is_file()) {
         // Isolated fixtures may exercise the same structured-result/log parser
@@ -1933,11 +1964,15 @@ async fn antigravity_read(engine: &Arc<Engine>, force: bool) -> Value {
         }
         return retained;
     }
-    if force { crate::providers::agy_auth::user_recheck(engine); }
-    if let Some(failure) = crate::providers::agy_auth::blocked(engine) {
-        let out = failure.reading();
-        record_agy_auth_failure(engine, out.clone());
-        return out;
+    if user_forced { crate::providers::agy_auth::user_recheck(engine); }
+    let recheck_untrusted = user_forced && crate::providers::agy_auth::can_user_recheck_untrusted(engine, &crate::providers::agy_auth::Login::Primary);
+    if !recheck_untrusted {
+        if let Some(failure) = crate::providers::agy_auth::blocked(engine) {
+            let out = failure.reading();
+            record_agy_auth_failure(engine, out.clone());
+            crate::providers::agy_auth::wake_if_newly_held(engine, &crate::providers::agy_auth::Login::Primary).await;
+            return out;
+        }
     }
     if !force {
         if let Some(v) = engine.usage.fresh("agy", TTL) {
@@ -1951,7 +1986,7 @@ async fn antigravity_read(engine: &Arc<Engine>, force: bool) -> Value {
     let observed = Utc::now();
     let mut out = match exe {
         None => json!({ "available": false, "error": "the Antigravity CLI is not installed", "reauth_evidence": "not_connected" }),
-        Some(exe) => match agy_usage(engine, &exe, &crate::providers::agy_auth::Login::Primary).await {
+        Some(exe) => match agy_usage(engine, &exe, &crate::providers::agy_auth::Login::Primary, user_forced).await {
             Ok(v) => v,
             Err(e) => json!({ "available": false, "error": NOT_YET, "detail": gist(&e, 300) }),
         },
@@ -1967,9 +2002,13 @@ async fn antigravity_read(engine: &Arc<Engine>, force: bool) -> Value {
     }
     out["observed_at"] = json!(iso(Utc::now()));
     let raw_fresh = out.clone();
+    if !fresh_agy_healthy(&raw_fresh) && !raw_fresh["error"].as_str().is_some_and(|s| s.starts_with("Waiting for you to sign in to Windows")) {
+        crate::providers::agy_auth::note_unhealthy(engine, &crate::providers::agy_auth::Login::Primary);
+    }
     // Update the usage cache before clearing marks / thawing frozen seats.
     let retained = engine.usage.retain_last_good("agy", out);
     crate::account_marks::profile_usage(engine, "google", None, observed, &raw_fresh).await;
+    crate::providers::agy_auth::wake_if_newly_held(engine, &crate::providers::agy_auth::Login::Primary).await;
     retained
 }
 
@@ -1993,19 +2032,33 @@ pub async fn antigravity_account(engine: &Arc<Engine>, a: &crate::accounts::Acco
     }
     let key = format!("agy:{}", a.id);
     let Some(_guard) = engine.usage.reserve(&key) else { return engine.usage.busy_reading(&key) };
-    antigravity_account_read(engine, a, force).await
+    antigravity_account_read(engine, a, force, force).await
+}
+
+/// Periodic usage-loop read for a secondary Antigravity profile: a token-file
+/// change bypasses the freshness TTL, without counting as an explicit user Refresh.
+#[nolog]
+async fn antigravity_account_background(engine: &Arc<Engine>, a: &crate::accounts::AccountInfo, bypass_ttl: bool) -> Value {
+    let login = crate::providers::agy_auth::login_of(&engine.accounts.view(), Some(&a.id));
+    if login == crate::providers::agy_auth::Login::Primary {
+        return antigravity_background(engine, bypass_ttl).await;
+    }
+    let key = format!("agy:{}", a.id);
+    let Some(_guard) = engine.usage.reserve(&key) else { return engine.usage.busy_reading(&key) };
+    antigravity_account_read(engine, a, bypass_ttl, false).await
 }
 
 #[nolog]
-async fn antigravity_account_read(engine: &Arc<Engine>, a: &crate::accounts::AccountInfo, force: bool) -> Value {
+async fn antigravity_account_read(engine: &Arc<Engine>, a: &crate::accounts::AccountInfo, force: bool, user_forced: bool) -> Value {
     let login = crate::providers::agy_auth::login_of(&engine.accounts.view(), Some(&a.id));
     if login == crate::providers::agy_auth::Login::Primary {
-        return antigravity_read(engine, force).await;
+        return antigravity_read(engine, force, user_forced).await;
     }
     let key = format!("agy:{}", a.id);
-    if force { crate::providers::agy_auth::user_recheck(engine); }
+    if user_forced { crate::providers::agy_auth::user_recheck(engine); }
     let observed = Utc::now();
-    let mut out = if let Some(failure) = crate::providers::agy_auth::blocked_for(engine, &login) {
+    let recheck_untrusted = user_forced && crate::providers::agy_auth::can_user_recheck_untrusted(engine, &login);
+    let mut out = if let Some(failure) = (!recheck_untrusted).then(|| crate::providers::agy_auth::blocked_for(engine, &login)).flatten() {
         failure.reading()
     } else if let Some(v) = (!force).then(|| engine.usage.fresh(&key, TTL)).flatten() {
         return v;
@@ -2016,7 +2069,7 @@ async fn antigravity_account_read(engine: &Arc<Engine>, a: &crate::accounts::Acc
         };
         match exe {
             None => json!({ "available": false, "error": "the Antigravity CLI is not installed", "reauth_evidence": "not_connected" }),
-            Some(exe) => match agy_usage(engine, &exe, &login).await {
+            Some(exe) => match agy_usage(engine, &exe, &login, user_forced).await {
                 Ok(v) => v,
                 Err(e) => json!({ "available": false, "error": NOT_YET, "detail": gist(&e, 300) }),
             },
@@ -2027,19 +2080,31 @@ async fn antigravity_account_read(engine: &Arc<Engine>, a: &crate::accounts::Acc
     out["label"] = json!(out["email"].as_str().map(str::to_string).unwrap_or_else(|| a.display()));
     out["observed_at"] = json!(iso(Utc::now()));
     let raw_fresh = out.clone();
+    if !fresh_agy_healthy(&raw_fresh) && !raw_fresh["error"].as_str().is_some_and(|s| s.starts_with("Waiting for you to sign in to Windows")) {
+        crate::providers::agy_auth::note_unhealthy(engine, &login);
+    }
     // Update the usage cache before clearing marks / thawing frozen seats.
     let retained = engine.usage.retain_last_good(&key, out);
     if raw_fresh["available"] == true {
         crate::account_marks::profile_usage(engine, "google", a.config_dir.as_deref(), observed, &raw_fresh).await;
     }
+    crate::providers::agy_auth::wake_if_newly_held(engine, &login).await;
     retained
 }
 
 #[nolog]
-async fn agy_usage(engine: &Engine, exe: &Path, login: &crate::providers::agy_auth::Login) -> Result<Value, String> {
+async fn agy_usage(engine: &Engine, exe: &Path, login: &crate::providers::agy_auth::Login, user_forced: bool) -> Result<Value, String> {
     // Run guarded silent auth check first (reuses recent passing check within TTL;
     // on a fresh/revalidated stamp, ensures check precedes version and /usage).
-    if let Err(e) = crate::providers::agy_auth::preflight_for(engine, exe, login).await {
+    // On an explicit user Refresh, permits one rate-limited read-only
+    // `agy login --status` recheck of a non-prompted `untrusted` latch before
+    // any `/usage` command is ever launched.
+    let preflight = if user_forced {
+        crate::providers::agy_auth::user_preflight_for(engine, exe, login).await
+    } else {
+        crate::providers::agy_auth::preflight_for(engine, exe, login).await
+    };
+    if let Err(e) = preflight {
         return Ok(e.reading());
     }
     // only builds verified to answer /usage without a model turn (cached per binary path + mtime)
@@ -2586,8 +2651,8 @@ pub async fn refresh_permitted(engine: &Arc<Engine>, provider: &str, account: &s
                 let secondary = engine.accounts.view().get(account).cloned()
                     .filter(|a| crate::providers::agy_auth::login_of(&engine.accounts.view(), Some(&a.id)) != crate::providers::agy_auth::Login::Primary);
                 match secondary {
-                    Some(a) => antigravity_account_read(engine, &a, false).await,
-                    None => antigravity_read(engine, false).await,
+                    Some(a) => antigravity_account_read(engine, &a, false, false).await,
+                    None => antigravity_read(engine, false, false).await,
                 }
             }
             // a key row's id
@@ -2610,6 +2675,11 @@ pub async fn refresh_permitted(engine: &Arc<Engine>, provider: &str, account: &s
 /// One registry account's readout and standing (`registered_usage[id]`).
 #[nolog]
 pub async fn registered(engine: &Arc<Engine>, a: &crate::accounts::AccountInfo, force: bool) -> Value {
+    registered_with(engine, a, force, force).await
+}
+
+#[nolog]
+async fn registered_with(engine: &Arc<Engine>, a: &crate::accounts::AccountInfo, force: bool, user_forced: bool) -> Value {
     // a scratch copy's accounts can name another data folder's sign-ins (the
     // live install's): a safe-start engine never reads or refreshes those
     let foreign = a.config_dir.as_deref().map(|d| {
@@ -2630,7 +2700,11 @@ pub async fn registered(engine: &Arc<Engine>, a: &crate::accounts::AccountInfo, 
         match a.provider.as_str() {
             "claude" => claude(engine, a.config_dir.as_deref(), force).await,
             "openai" => codex(engine, &a.id, a.config_dir.as_deref(), force).await,
-            "google" => antigravity_account(engine, a, force).await,
+            "google" => if user_forced {
+                antigravity_account(engine, a, force).await
+            } else {
+                antigravity_account_background(engine, a, force).await
+            },
             "muse" => muse(engine, &a.id, a.config_dir.as_deref(), force).await,
             _ => json!({ "available": false }),
         }
@@ -2797,19 +2871,26 @@ async fn publish_due(engine: &std::sync::Arc<Engine>, last: &mut std::collection
         last.insert("openai", Instant::now());
     }
     let agy_changed = st.agy.installed && crate::providers::agy_auth::changed(engine);
-    if (rig || st.agy.installed) && (agy_changed || lane_due(engine, last, misses, "google", "agy", 300)) {
+    let agy_recover_due = st.agy.installed
+        && crate::providers::agy_auth::is_unhealthy(engine, &crate::providers::agy_auth::Login::Primary)
+        && due(last, "google", 60);
+    if (rig || st.agy.installed) && (agy_changed || agy_recover_due || lane_due(engine, last, misses, "google", "agy", 300)) {
         let before = engine.usage.peek("agy", "google");
         let signed_out_before = engine.usage.cached_reauth_required("agy") == Some(true);
-        let v = antigravity(engine, agy_changed).await;
+        if signed_out_before || before["available"] != true || !before["error"].is_null() {
+            crate::providers::agy_auth::note_unhealthy(engine, &crate::providers::agy_auth::Login::Primary);
+        }
+        let v = antigravity_background(engine, agy_changed || agy_recover_due).await;
         publish(engine, "google", &v);
-        // A known full group becoming usable releases mail held at the turn gate.
-        let recovered = before["limits"].as_array().is_some_and(|old| old.iter().any(|b| {
-            b["percent"].as_f64().is_some_and(|p| p >= 100.0)
-                && v["limits"].as_array().is_some_and(|new| new.iter().any(|n| {
-                    n["group"] == b["group"] && n["percent"].as_f64().is_some_and(|p| p < 100.0)
-                }))
-        }));
-        if recovered || ((signed_out_before || before["available"] != true) && v["available"] == true) {
+        // A known full group becoming usable, or a healthy read after an outage/sign-out,
+        // releases mail held at the turn gate once per recovery.
+        let quota_recovered = quota_window_recovered(&before, &v);
+        let net_or_auth_recovered = fresh_agy_healthy(&v)
+            && crate::providers::agy_auth::take_recovery_wake(engine, &crate::providers::agy_auth::Login::Primary, false);
+        if net_or_auth_recovered {
+            crate::runtime::recovery::clear_google_parked_login(engine, &crate::providers::agy_auth::Login::Primary).await;
+        }
+        if quota_recovered || net_or_auth_recovered {
             crate::accounts::wake_waiting(engine, crate::accounts::Waiting::Native("google".into())).await;
         }
         last.insert("google", Instant::now());
@@ -2849,22 +2930,68 @@ async fn publish_due(engine: &std::sync::Arc<Engine>, last: &mut std::collection
     let now = Instant::now();
     let retry_pending = engine.usage.cooldown.pin().iter()
         .any(|(key, until)| key.starts_with("claude:") && *until <= now);
-    if !registered_due && !retry_pending { return; }
     let view = engine.accounts.view();
     let accounts: Vec<crate::accounts::AccountInfo> =
         view.all().into_iter().filter(|a| a.provider != "openrouter" && !crate::accounts::is_ambient(a)).cloned().collect();
+    let agy_profile_recover_tick = st.agy.installed && due(last, "registered_agy", 60);
+    let mut agy_profile_changed: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut agy_profile_recover: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if st.agy.installed {
+        for a in &accounts {
+            if a.provider != "google" || a.is_apikey() {
+                continue;
+            }
+            let login = crate::providers::agy_auth::login_of(&view, Some(&a.id));
+            if login == crate::providers::agy_auth::Login::Primary {
+                continue;
+            }
+            if crate::providers::agy_auth::changed_for(engine, &login) {
+                agy_profile_changed.insert(a.id.clone());
+            } else if agy_profile_recover_tick && crate::providers::agy_auth::is_unhealthy(engine, &login) {
+                agy_profile_recover.insert(a.id.clone());
+            }
+        }
+    }
     drop(view);
+    if !registered_due && !retry_pending && agy_profile_changed.is_empty() && agy_profile_recover.is_empty() { return; }
     let retry_due = |a: &crate::accounts::AccountInfo| a.provider == "claude" && !a.is_apikey()
         && engine.usage.claude_retry_due(&claude_key(a.config_dir.as_deref()), Instant::now());
-    if registered_due || accounts.iter().any(retry_due) {
+    if registered_due || accounts.iter().any(retry_due) || !agy_profile_changed.is_empty() || !agy_profile_recover.is_empty() {
         if registered_due { map.clear(); }
         for a in &accounts {
-            if registered_due || retry_due(a) {
-                map.insert(a.id.clone(), registered(engine, a, false).await);
+            let agy_changed_one = agy_profile_changed.contains(&a.id);
+            let agy_recover_one = agy_profile_recover.contains(&a.id);
+            if registered_due || retry_due(a) || agy_changed_one || agy_recover_one {
+                if a.provider == "google" && !a.is_apikey() {
+                    let login = crate::providers::agy_auth::login_of(&engine.accounts.view(), Some(&a.id));
+                    let before = engine.usage.peek(&format!("agy:{}", a.id), "google");
+                    let signed_out_before = engine.usage.cached_reauth_required(&format!("agy:{}", a.id)) == Some(true);
+                    if login != crate::providers::agy_auth::Login::Primary
+                        && (signed_out_before || before["available"] != true || !before["error"].is_null())
+                    {
+                        crate::providers::agy_auth::note_unhealthy(engine, &login);
+                    }
+                    let u = registered_with(engine, a, agy_changed_one || agy_recover_one, false).await;
+                    if login != crate::providers::agy_auth::Login::Primary {
+                        let quota_recovered = quota_window_recovered(&before, &u);
+                        let net_or_auth_recovered = fresh_agy_healthy(&u)
+                            && crate::providers::agy_auth::take_recovery_wake(engine, &login, false);
+                        if net_or_auth_recovered {
+                            crate::runtime::recovery::clear_google_parked_login(engine, &login).await;
+                        }
+                        if quota_recovered || net_or_auth_recovered {
+                            crate::accounts::wake_waiting(engine, crate::accounts::Waiting::Account(a.id.clone())).await;
+                        }
+                    }
+                    map.insert(a.id.clone(), u);
+                } else {
+                    map.insert(a.id.clone(), registered(engine, a, false).await);
+                }
             }
         }
         engine.app.set_value("registered_usage", Value::Object(map.clone()));
         if registered_due { last.insert("registered", Instant::now()); }
+        if !agy_profile_recover.is_empty() { last.insert("registered_agy", Instant::now()); }
     }
 }
 
