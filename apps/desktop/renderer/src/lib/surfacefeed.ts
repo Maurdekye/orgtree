@@ -39,11 +39,14 @@ function hostOf(doc: Document): string {
   return 'w' + id
 }
 
+/** What a row changes about itself that can change its height: its nodes, its text, and these. */
+const ROW_CHANGES: MutationObserverInit = { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style', 'class', 'open', 'hidden'] }
+
 /** `useFollowBottom` for a surface that can move between windows: the same feed and the same calls. */
 export function useSurfaceFeed(o: FeedOptions): Feed {
   const host = hostOf(useSurfaceDocument())
   const feed = useFollowBottom({ ...o, identity: o.identity + '\u0000' + host })
-  const { scroller: bind, snapshot, restore, rev } = feed
+  const { scroller: bind, content: bindContent, snapshot, restore, rev, changed, state } = feed
   // the place taken before a move, kept until the next move: popout.tsx may ask for it back more than once.
   // `settled`: ends the watch on the layout that is still settling after the move
   const move = useRef<{ saved: FollowSnapshot | null; wanted: boolean; bound: string; el: HTMLElement | null; settled: (() => void) | null }>({ saved: null, wanted: false, bound: host, el: null, settled: null })
@@ -96,5 +99,24 @@ export function useSurfaceFeed(o: FeedOptions): Feed {
     m.el = el
     bind(el)
   }, [bind])
-  return useMemo(() => ({ ...feed, scroller }), [feed, scroller])
+  // A ROW THAT CHANGES ITS OWN HEIGHT TELLS THE FEED AT ONCE. An event card is drawn at its full height and folds to
+  // five lines a moment later, in a commit of its own that the surface knows nothing of. The browser takes the view
+  // up with it. The feed knows that for the browser's doing when it looks before anything else changes; when a new
+  // row came first (the agent's turn starting), the view was above the end for no reason to be seen, which reads as
+  // the reader's move up, and the desk stopped following (USER 2026-12-31 m49b29d4da395). An observer's callback runs
+  // right after the commit, before the next one. A reader's row needs none of this: `changed` and the size observers
+  // put it back.
+  const watched = useRef<MutationObserver | null>(null)
+  const content = useCallback((el: HTMLElement | null) => {
+    watched.current?.disconnect()
+    watched.current = null
+    bindContent(el)
+    // the main window's own observer, also for rows in another window: the feed outlives a window that closes, and
+    // an observer made in that window may not
+    const Observer = (window as Window & { MutationObserver?: typeof MutationObserver }).MutationObserver
+    if (!el || !Observer) return
+    watched.current = new Observer(() => { if (state()?.mode === 'following') changed() })
+    watched.current.observe(el, ROW_CHANGES)
+  }, [bindContent, changed, state])
+  return useMemo(() => ({ ...feed, scroller, content }), [feed, scroller, content])
 }
