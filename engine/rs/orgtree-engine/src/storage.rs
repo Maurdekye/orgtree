@@ -159,6 +159,9 @@ pub fn refresh(data: &Path, folders: &[PathBuf], again: bool) {
 
 #[nolog]
 pub fn save(data: &Path) {
+    // a request and the measuring may both save now
+    static WRITING: Mutex<()> = Mutex::new(());
+    let _one = WRITING.lock().unwrap();
     let all: HashMap<PathBuf, Known> = state(data).known.iter().filter(|(_, k)| k.age() < FORGET).map(|(p, k)| (p.clone(), *k)).collect();
     let (new, file) = (data.join(format!("{FILE}.new")), data.join(FILE));
     if let Err(e) = serde_json::to_vec(&all).map_err(std::io::Error::from).and_then(|b| std::fs::write(&new, b)).and_then(|()| std::fs::rename(&new, &file)) {

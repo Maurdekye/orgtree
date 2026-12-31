@@ -2255,7 +2255,7 @@ test('a move leaves the temp folders behind and says how much that is', async ()
   const trustCheck = async () => ({ ok: true, detail: 'trusted' })
   const { dir, userData, defaultData, forbidden } = makeSandbox()
   const put = (rel, bytes) => { const f = path.join(defaultData, ...rel.split('/')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, Buffer.alloc(bytes, 1)) }
-  const left = ['scratch/acme/ann/temp/cache/big', 'scratch/acme/_shared/temp/log', 'scratch/acme/_teams/7/temp/x', 'temp-trash/y/z']
+  const left = ['scratch/acme/ann/temp/cache/big', 'scratch/acme/_shared/temp/log', 'scratch/acme/_teams/7/temp/x', 'temp-trash/y/z', 'scratch/acme/ann/.orgtree-temp-trash/y/z']
   const moved = ['scratch/acme/ann/notes.md', 'scratch/acme/ann/project/temp/x', 'scratch/acme/_teams/7/AGENTS.md', 'workspaces/acme/temp/x', 'scratch/acme/bob/temp']
   for (const f of left) put(f, 1000)
   for (const f of moved) put(f, 10)
@@ -2264,8 +2264,8 @@ test('a move leaves the temp folders behind and says how much that is', async ()
   const measured = await datalocation.measureDirectoryBytes(defaultData)
   const pre = await datalocation.preflightDataLocation({ ...common, pickedPath: target })
   assert.equal(pre.ok, true, pre.error)
-  assert.equal(pre.tempBytes, 4000)
-  assert.equal(pre.sourceBytes, measured.totalBytes - 4000)
+  assert.equal(pre.tempBytes, 5000)
+  assert.equal(pre.sourceBytes, measured.totalBytes - 5000)
   const res = await datalocation.executeDataLocationMove({ ...common, options: { targetPath: target, deletePrevious: false },
     stopOldEngine: async () => true, startAndVerifyNewEngine: async () => {}, restartOldEngineOnRollback: async () => { throw new Error('must not roll back') } })
   assert.equal(res.ok, true, res.error)

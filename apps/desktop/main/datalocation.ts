@@ -88,6 +88,7 @@ export function isTempFolderPath(relPosix: string, windows = process.platform ==
   if (parts[0] === 'temp-trash') return true
   if (parts[0] !== 'scratch') return false
   const name = parts[2] === '_teams' ? parts[4] : parts[3]
+  if (name === '.orgtree-temp-trash') return true
   return name !== undefined && (windows ? name.toLowerCase() : name) === 'temp'
 }
 
