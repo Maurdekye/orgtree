@@ -6484,6 +6484,13 @@
    "components": [
     "apps/desktop/renderer/src/App.tsx#SettingsPanel"
    ],
+   "ui_dynamic_labels": [
+    {
+     "file": "apps/desktop/renderer/src/canvas/storageblock.tsx",
+     "component": "StorageBlock",
+     "label": "r === 'all' && kind === 'agent' && now.all.agents < 2 ? 'With its shared folder' : w[r]"
+    }
+   ],
    "ui_labels": [
     {
      "file": "apps/desktop/renderer/src/App.tsx",
