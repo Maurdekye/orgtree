@@ -183,11 +183,27 @@ pub fn login_of(view: &crate::accounts::AccountsView, account: Option<&str>) -> 
 #[serde(rename_all = "snake_case")]
 pub enum Refusal { Refused, Untrusted, NotIsolated }
 
+#[nolog]
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// Latch file. Builds up to 4.3.0-alpha.3 wrote the bare stamp; such a latch
 /// counts as `Refused`, so it is revalidated instead of holding forever.
+/// An actual sign-in/OAuth prompt keeps `kind: "untrusted"` (so 4.20.0 readers
+/// still respect the hold) and records `prompted: true` so even manual Refresh
+/// will not recheck it until credential metadata changes.
 #[derive(Serialize, Deserialize)]
 #[serde(untagged)]
-enum LatchFile { Kind { stamp: Stamp, kind: Refusal }, Legacy(Stamp) }
+enum LatchFile {
+    Kind {
+        stamp: Stamp,
+        kind: Refusal,
+        #[serde(default, skip_serializing_if = "is_false")]
+        prompted: bool,
+    },
+    Legacy(Stamp),
+}
 
 /// A forced read revalidates a `Refused` latch at most this often.
 const FORCED_RECHECK: Duration = Duration::from_secs(30);
@@ -220,12 +236,15 @@ pub struct AuthGate {
     // Per engine, never a global lock. No database transaction spans a check.
     check: tokio::sync::Mutex<()>,
     observed: Mutex<Option<Option<Stamp>>>,
-    refused: Mutex<Option<(Stamp, Refusal, SystemTime)>>,
+    refused: Mutex<Option<(Stamp, Refusal, bool, SystemTime)>>,
     // Last user-forced read; it may revalidate a `Refused` latch written before it.
     forced: Mutex<Option<SystemTime>>,
     // A profile login's in-memory latch, by account id (its file wins, as for
     // the default sign-in's).
-    profiles: Mutex<HashMap<String, (Stamp, Refusal, SystemTime)>>,
+    profiles: Mutex<HashMap<String, (Stamp, Refusal, bool, SystemTime)>>,
+    // Last explicit user-Refresh attempt on a non-prompted `Untrusted` latch,
+    // per login key, to rate-limit manual rechecks to `FORCED_RECHECK`.
+    untrusted_rechecked: Mutex<HashMap<String, std::time::Instant>>,
     // The default sign-in's last stable silent-check identity. Never logged or persisted.
     principal: Mutex<Option<CatalogIdentity>>,
     // The last account a passing check NAMED for the default sign-in, kept
@@ -577,20 +596,21 @@ fn latch_path_for(engine: &Engine, login: &Login) -> std::path::PathBuf {
     }
 }
 
-/// The latch for this exact credential: its kind and when it was written.
+/// The latch for this exact credential: its kind, whether it came from an
+/// actual sign-in/OAuth prompt, and when it was written.
 /// The persisted file (and its modification time) wins over memory.
 #[nolog]
-fn latch_of(engine: &Engine, login: &Login, stamp: Stamp) -> Option<(Refusal, SystemTime)> {
+fn latch_of(engine: &Engine, login: &Login, stamp: Stamp) -> Option<(Refusal, bool, SystemTime)> {
     let path = latch_path_for(engine, login);
     let persisted = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice::<LatchFile>(&b).ok())
         .and_then(|f| match f {
-            LatchFile::Kind { stamp: s, kind } if s == stamp => Some(kind),
-            LatchFile::Legacy(s) if s == stamp => Some(Refusal::Refused),
+            LatchFile::Kind { stamp: s, kind, prompted } if s == stamp => Some((kind, prompted)),
+            LatchFile::Legacy(s) if s == stamp => Some((Refusal::Refused, false)),
             _ => None,
         });
-    if let Some(kind) = persisted {
+    if let Some((kind, prompted)) = persisted {
         let at = std::fs::metadata(&path).and_then(|m| m.modified()).unwrap_or_else(|_| SystemTime::now());
-        return Some((kind, at));
+        return Some((kind, prompted, at));
     }
     let gate = &engine.providers.agy_auth;
     let memory = match login {
@@ -598,7 +618,7 @@ fn latch_of(engine: &Engine, login: &Login, stamp: Stamp) -> Option<(Refusal, Sy
         Login::Profile { id, .. } => gate.profiles.lock().unwrap_or_else(|p| p.into_inner()).get(id).copied(),
     };
     match memory {
-        Some((s, kind, at)) if s == stamp => Some((kind, at)),
+        Some((s, kind, prompted, at)) if s == stamp => Some((kind, prompted, at)),
         _ => None,
     }
 }
@@ -606,7 +626,7 @@ fn latch_of(engine: &Engine, login: &Login, stamp: Stamp) -> Option<(Refusal, Sy
 /// The kind of a latch that still holds this credential, if one does.
 #[nolog]
 fn holding(engine: &Engine, login: &Login, stamp: Stamp) -> Option<Refusal> {
-    let (kind, at) = latch_of(engine, login, stamp)?;
+    let (kind, _prompted, at) = latch_of(engine, login, stamp)?;
     let age = at.elapsed().unwrap_or_default();
     if !cfg!(windows) && !crate::rig::active() && !uses_file_token(login) {
         // No verified metadata detector on this platform. Revalidate silently
@@ -617,6 +637,28 @@ fn holding(engine: &Engine, login: &Login, stamp: Stamp) -> Option<Refusal> {
     let forced: Option<SystemTime> = *engine.providers.agy_auth.forced.lock().unwrap_or_else(|p| p.into_inner());
     let forced = forced.is_some_and(|t| t > at);
     (!(age >= CADENCE_RECHECK || (forced && age >= FORCED_RECHECK))).then_some(kind)
+}
+
+#[nolog]
+fn uses_login_status(login: &Login, stamp: Stamp, use_file_token: bool) -> bool {
+    !use_file_token && (*login != Login::Primary || unified_primary(stamp))
+}
+
+/// Whether an explicit user Refresh may run one read-only `agy login --status`
+/// check against an existing non-prompted `Untrusted` latch on this login.
+#[nolog]
+pub(crate) fn can_user_recheck_untrusted(engine: &Engine, login: &Login) -> bool {
+    let Ok(Some(stamp)) = metadata_for(engine, login) else { return false };
+    if !uses_login_status(login, stamp, uses_file_token(login)) {
+        return false;
+    }
+    let Some((Refusal::Untrusted, false, _)) = latch_of(engine, login, stamp) else {
+        return false;
+    };
+    let key = login_cache_key(login);
+    engine.providers.agy_auth.untrusted_rechecked.lock().unwrap_or_else(|p| p.into_inner())
+        .get(key)
+        .is_none_or(|t| t.elapsed() >= FORCED_RECHECK)
 }
 
 #[nolog]
@@ -691,30 +733,45 @@ pub fn refuse(engine: &Engine, stamp: Stamp, kind: Refusal) {
 
 #[nolog]
 pub fn refuse_for(engine: &Engine, login: &Login, stamp: Stamp, kind: Refusal) {
+    refuse_with_prompt(engine, login, stamp, kind, false);
+}
+
+/// Record an `untrusted` latch triggered by an actual sign-in/OAuth prompt.
+/// Writes `kind: "untrusted"` plus `prompted: true` so older versions still
+/// honor the hold and manual Refresh will not recheck until credential metadata
+/// changes.
+#[nolog]
+pub fn refuse_prompted_for(engine: &Engine, login: &Login, stamp: Stamp) {
+    refuse_with_prompt(engine, login, stamp, Refusal::Untrusted, true);
+}
+
+#[nolog]
+fn refuse_with_prompt(engine: &Engine, login: &Login, stamp: Stamp, kind: Refusal, prompted: bool) {
     // An old process must not latch a different login that just replaced it.
     if metadata_for(engine, login).ok().flatten() != Some(stamp) { return; }
     let gate = &engine.providers.agy_auth;
     gate.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).remove(login_cache_key(login));
     match login {
         Login::Primary => {
-            *gate.refused.lock().unwrap_or_else(|p| p.into_inner()) = Some((stamp, kind, SystemTime::now()));
+            *gate.refused.lock().unwrap_or_else(|p| p.into_inner()) = Some((stamp, kind, prompted, SystemTime::now()));
             *gate.file_pass.lock().unwrap_or_else(|p| p.into_inner()) = None;
         }
         Login::Profile { id, .. } => {
             super::agy_profiles::forget(engine, id);
-            gate.profiles.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), (stamp, kind, SystemTime::now()));
+            gate.profiles.lock().unwrap_or_else(|p| p.into_inner()).insert(id.clone(), (stamp, kind, prompted, SystemTime::now()));
         }
     }
-    // The file contains only last-write metadata and the refusal kind, never
-    // a token, prompt or account name.
+    // The file contains only last-write metadata and the refusal kind (plus
+    // prompted:true on an actual OAuth prompt), never a token, prompt or account name.
     let path = latch_path_for(engine, login);
     if let Some(parent) = path.parent() { let _ = std::fs::create_dir_all(parent); }
-    if let Ok(bytes) = serde_json::to_vec(&LatchFile::Kind { stamp, kind }) {
+    if let Ok(bytes) = serde_json::to_vec(&LatchFile::Kind { stamp, kind, prompted }) {
         if std::fs::write(path, bytes).is_err() { tracing::error!("could not persist AGY auth latch"); }
     }
     tracing::warn!(
         login = if *login == Login::Primary { "primary" } else { "profile" },
         kind = ?kind,
+        prompted,
         "Antigravity auth latch written"
     );
     if *login == Login::Primary {
@@ -733,6 +790,7 @@ pub(crate) fn clear_profile_state(engine: &Engine, id: &str) {
     let gate = &engine.providers.agy_auth;
     gate.profiles.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
     gate.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
+    gate.untrusted_rechecked.lock().unwrap_or_else(|p| p.into_inner()).remove(id);
     let _ = std::fs::remove_file(latch_path_for(engine, &login));
 }
 
@@ -744,6 +802,7 @@ fn release(engine: &Engine, login: &Login) {
         Login::Primary => *gate.refused.lock().unwrap_or_else(|p| p.into_inner()) = None,
         Login::Profile { id, .. } => { gate.profiles.lock().unwrap_or_else(|p| p.into_inner()).remove(id); }
     }
+    gate.untrusted_rechecked.lock().unwrap_or_else(|p| p.into_inner()).remove(login_cache_key(login));
     let _ = std::fs::remove_file(latch_path_for(engine, login));
 }
 
@@ -951,7 +1010,31 @@ pub fn preflight_for<'a>(engine: &'a Engine, exe: &'a Path, login: &'a Login) ->
 
 #[nolog]
 fn identified_preflight<'a>(engine: &'a Engine, exe: &'a Path, login: &'a Login) -> BoxFuture<'a, Result<(Stamp, Option<String>), Failure>> {
-    Box::pin(preflight_inner(engine, exe, login))
+    Box::pin(preflight_inner(engine, exe, login, false))
+}
+
+/// Explicit user Refresh on the default Antigravity sign-in: invalidates the
+/// passing cache and permits one rate-limited read-only `agy login --status`
+/// check against a non-prompted `Untrusted` latch (never on legacy no-arg CDE
+/// or Linux file-token `agy models`, and never on a `prompted: true` latch).
+#[nolog]
+pub fn user_preflight<'a>(engine: &'a Engine, exe: &'a Path) -> BoxFuture<'a, Result<(Stamp, Option<String>), Failure>> {
+    user_recheck(engine);
+    Box::pin(preflight_inner(engine, exe, &PRIMARY, true))
+}
+
+/// Explicit user Refresh for a named Antigravity login (used by Usage Refresh).
+#[nolog]
+pub fn user_preflight_for<'a>(engine: &'a Engine, exe: &'a Path, login: &'a Login) -> BoxFuture<'a, Result<Stamp, Failure>> {
+    user_recheck(engine);
+    Box::pin(async move { preflight_inner(engine, exe, login, true).await.map(|(stamp, _)| stamp) })
+}
+
+/// Explicit user Refresh for a secondary Antigravity profile's identity check.
+#[nolog]
+pub fn user_identity_for<'a>(engine: &'a Engine, exe: &'a Path, login: &'a Login) -> BoxFuture<'a, Result<Option<String>, Failure>> {
+    user_recheck(engine);
+    Box::pin(async move { preflight_inner(engine, exe, login, true).await.map(|(_, who)| who) })
 }
 
 /// Agent admission/launch only: retry one inconclusive check, not a known
@@ -1055,6 +1138,7 @@ enum LoginStatus {
     SignedOut,
     Unavailable,
     Untrusted,
+    Prompted,
 }
 
 /// Measured transient network, DNS, TLS and upstream verification errors
@@ -1116,7 +1200,7 @@ fn login_status_verdict(output: &Output) -> LoginStatus {
     let stderr = String::from_utf8_lossy(&output.stderr);
     let combined: Vec<&str> = stdout.lines().chain(stderr.lines()).map(str::trim).filter(|l| !l.is_empty()).collect();
     if combined.iter().any(|l| login_status_prompt(l.as_bytes())) {
-        return LoginStatus::Untrusted;
+        return LoginStatus::Prompted;
     }
     let signed_out_line = |l: &str| {
         let low = l.to_ascii_lowercase();
@@ -1265,9 +1349,10 @@ async fn file_preflight(engine: &Engine, exe: &Path, login: &Login, stamp: Stamp
             Ok(Verdict::Pass) => {}
             // The measured signed-out reply: safe to ask again silently later.
             Ok(Verdict::SignedOut) => { refuse_for(engine, login, stamp, Refusal::Refused); return Err(Failure::SignedOut) }
-            // An auth prompt (the capture stopped it) or a reply this guard
-            // does not know: nothing runs until the token file changes.
-            Ok(Verdict::Untrusted) | Err(Failure::SignedOut) => { refuse_for(engine, login, stamp, Refusal::Untrusted); return Err(Failure::SignedOut) }
+            // An auth prompt (the capture stopped it) records prompted:true;
+            // an unknown non-prompt reply records untrusted without prompted.
+            Ok(Verdict::Untrusted) => { refuse_for(engine, login, stamp, Refusal::Untrusted); return Err(Failure::SignedOut) }
+            Err(Failure::SignedOut) => { refuse_prompted_for(engine, login, stamp); return Err(Failure::SignedOut) }
             Err(e) => return Err(*e),
         }
         if metadata_for(engine, login).map_err(|e| check_failure("metadata_after_check", e))? != Some(stamp) {
@@ -1282,12 +1367,19 @@ async fn file_preflight(engine: &Engine, exe: &Path, login: &Login, stamp: Stamp
 }
 
 #[nolog]
-async fn preflight_inner(engine: &Engine, exe: &Path, login: &Login) -> Result<(Stamp, Option<String>), Failure> {
-    preflight_inner_with(engine, exe, login, uses_file_token(login), |cmd, prompt| capture_with(cmd, Duration::from_secs(8), prompt)).await
+async fn preflight_inner(engine: &Engine, exe: &Path, login: &Login, allow_untrusted_recheck: bool) -> Result<(Stamp, Option<String>), Failure> {
+    preflight_core_with(engine, exe, login, uses_file_token(login), allow_untrusted_recheck, |cmd, prompt| capture_with(cmd, Duration::from_secs(8), prompt)).await
+}
+
+#[cfg(test)]
+#[nolog]
+async fn preflight_inner_with<R>(engine: &Engine, exe: &Path, login: &Login, use_file_token: bool, run_check: R) -> Result<(Stamp, Option<String>), Failure>
+where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, Failure>> {
+    preflight_core_with(engine, exe, login, use_file_token, false, run_check).await
 }
 
 #[nolog]
-async fn preflight_inner_with<R>(engine: &Engine, exe: &Path, login: &Login, use_file_token: bool, mut run_check: R) -> Result<(Stamp, Option<String>), Failure>
+async fn preflight_core_with<R>(engine: &Engine, exe: &Path, login: &Login, use_file_token: bool, allow_untrusted_recheck: bool, mut run_check: R) -> Result<(Stamp, Option<String>), Failure>
 where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, Failure>> {
     let _check = engine.providers.agy_auth.check.lock().await;
     if let Some(e) = held(engine) { return Err(e); }
@@ -1309,8 +1401,30 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
         Err(e) if e.waits_for_sign_in() => return Err(e),
         Err(e) => return Err(check_failure("metadata_before_check", e)),
     };
+    let mut rechecking_untrusted: Option<SystemTime> = None;
     if let Some(kind) = holding(engine, login, stamp) {
-        return Err(if kind == Refusal::NotIsolated { Failure::NotIsolated } else { Failure::SignedOut });
+        if kind == Refusal::Untrusted && allow_untrusted_recheck && uses_login_status(login, stamp, use_file_token) {
+            if let Some((Refusal::Untrusted, false, latch_at)) = latch_of(engine, login, stamp) {
+                let key = login_cache_key(login);
+                let cooled = {
+                    let mut map = engine.providers.agy_auth.untrusted_rechecked.lock().unwrap_or_else(|p| p.into_inner());
+                    let ready = map.get(key).is_none_or(|t| t.elapsed() >= FORCED_RECHECK);
+                    if ready {
+                        map.insert(key.to_string(), std::time::Instant::now());
+                    }
+                    ready
+                };
+                if cooled {
+                    rechecking_untrusted = Some(latch_at);
+                } else {
+                    return Err(Failure::SignedOut);
+                }
+            } else {
+                return Err(Failure::SignedOut);
+            }
+        } else {
+            return Err(if kind == Refusal::NotIsolated { Failure::NotIsolated } else { Failure::SignedOut });
+        }
     }
     if use_file_token { return file_preflight(engine, exe, login, stamp).await; }
     let primary_stamp = if *login == Login::Primary {
@@ -1344,8 +1458,18 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
                     if metadata_for(engine, login).map_err(|e| check_failure("metadata_after_check", e))? != Some(stamp) {
                         return Err(check_failure("metadata_changed_during_check", Failure::Unavailable));
                     }
-                    if cfg!(windows) && latched(engine, login, stamp) {
-                        return Err(Failure::SignedOut);
+                    if cfg!(windows) {
+                        match rechecking_untrusted {
+                            None if latched(engine, login, stamp) => return Err(Failure::SignedOut),
+                            Some(orig_at) => {
+                                if let Some((k, prompted, cur_at)) = latch_of(engine, login, stamp) {
+                                    if k != Refusal::Untrusted || prompted || cur_at > orig_at {
+                                        return Err(if k == Refusal::NotIsolated { Failure::NotIsolated } else { Failure::SignedOut });
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
                     }
                     if *login != Login::Primary && default_identity(engine, exe)
                         .await
@@ -1380,9 +1504,13 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
                     refuse_for(engine, login, stamp, Refusal::Untrusted);
                     Err(Failure::SignedOut)
                 }
+                LoginStatus::Prompted => {
+                    refuse_prompted_for(engine, login, stamp);
+                    Err(Failure::SignedOut)
+                }
             },
             Err(Failure::SignedOut) => {
-                refuse_for(engine, login, stamp, Refusal::Untrusted);
+                refuse_prompted_for(engine, login, stamp);
                 Err(Failure::SignedOut)
             }
             Err(e) => Err(e),
@@ -1410,7 +1538,8 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
         Ok(output) if !output.status.success() && output.stdout.is_empty() && output.stderr.is_empty() => {
             refuse_for(engine, login, stamp, Refusal::Refused); Err(Failure::SignedOut)
         }
-        Ok(_) | Err(Failure::SignedOut) => { refuse_for(engine, login, stamp, Refusal::Untrusted); Err(Failure::SignedOut) }
+        Ok(_) => { refuse_for(engine, login, stamp, Refusal::Untrusted); Err(Failure::SignedOut) }
+        Err(Failure::SignedOut) => { refuse_prompted_for(engine, login, stamp); Err(Failure::SignedOut) }
         Err(e) => Err(e),
     }
 }
@@ -1444,7 +1573,7 @@ async fn default_identity(engine: &Engine, exe: &Path) -> Result<Option<String>,
         Ok(output) => match login_status_verdict(&output) {
             LoginStatus::Authenticated(who) => Ok(Some(who)),
             LoginStatus::SignedOut => Ok(None),
-            LoginStatus::Unavailable | LoginStatus::Untrusted => Err(Failure::Unavailable),
+            LoginStatus::Unavailable | LoginStatus::Untrusted | LoginStatus::Prompted => Err(Failure::Unavailable),
         },
         Err(_) => Err(Failure::Unavailable),
     }
@@ -1485,7 +1614,7 @@ async fn checked_output_inner(engine: &Engine, exe: &Path, mut cmd: Command, tim
     if metadata_for(engine, login)? != Some(stamp) { return Err(Failure::Unavailable); }
     if latched(engine, login, stamp) { return Err(Failure::SignedOut); }
     let result = capture(cmd, timeout).await;
-    if matches!(result, Err(Failure::SignedOut)) { refuse_for(engine, login, stamp, Refusal::Untrusted); }
+    if matches!(result, Err(Failure::SignedOut)) { refuse_prompted_for(engine, login, stamp); }
     result.map(|out| (out, identity))
 }
 
@@ -1536,10 +1665,43 @@ mod tests {
         let legacy: LatchFile = serde_json::from_slice(b"134364694863512016").unwrap();
         assert!(matches!(legacy, LatchFile::Legacy(Stamp(134364694863512016))));
         let kind: LatchFile = serde_json::from_slice(&serde_json::to_vec(
-            &LatchFile::Kind { stamp: Stamp(11), kind: Refusal::Untrusted }).unwrap()).unwrap();
-        assert!(matches!(kind, LatchFile::Kind { stamp: Stamp(11), kind: Refusal::Untrusted }));
-        assert_eq!(serde_json::to_string(&LatchFile::Kind { stamp: Stamp(11), kind: Refusal::Refused }).unwrap(),
+            &LatchFile::Kind { stamp: Stamp(11), kind: Refusal::Untrusted, prompted: false }).unwrap()).unwrap();
+        assert!(matches!(kind, LatchFile::Kind { stamp: Stamp(11), kind: Refusal::Untrusted, prompted: false }));
+        assert_eq!(serde_json::to_string(&LatchFile::Kind { stamp: Stamp(11), kind: Refusal::Refused, prompted: false }).unwrap(),
             r#"{"stamp":11,"kind":"refused"}"#);
+    }
+
+    #[test]
+    fn agy_auth_latch_prompted_keeps_untrusted_kind_for_4_20_0_readers() {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum LatchFile420 {
+            Kind { stamp: Stamp, kind: Refusal },
+            Legacy(Stamp),
+        }
+        let plain_json = serde_json::to_string(&LatchFile::Kind {
+            stamp: Stamp(11),
+            kind: Refusal::Untrusted,
+            prompted: false,
+        }).unwrap();
+        assert_eq!(plain_json, r#"{"stamp":11,"kind":"untrusted"}"#);
+
+        let prompted_json = serde_json::to_string(&LatchFile::Kind {
+            stamp: Stamp(11),
+            kind: Refusal::Untrusted,
+            prompted: true,
+        }).unwrap();
+        assert_eq!(prompted_json, r#"{"stamp":11,"kind":"untrusted","prompted":true}"#);
+
+        // Older 4.20.0 readers ignore the extra `prompted` field and keep the untrusted hold.
+        let older: LatchFile420 = serde_json::from_str(&prompted_json).expect("4.20.0 reader must parse prompted latch");
+        assert!(matches!(older, LatchFile420::Kind { stamp: Stamp(11), kind: Refusal::Untrusted }));
+
+        // Current reader preserves `prompted: true` and defaults missing field to `false`.
+        let cur_prompted: LatchFile = serde_json::from_str(&prompted_json).unwrap();
+        assert!(matches!(cur_prompted, LatchFile::Kind { stamp: Stamp(11), kind: Refusal::Untrusted, prompted: true }));
+        let cur_plain: LatchFile = serde_json::from_str(&plain_json).unwrap();
+        assert!(matches!(cur_plain, LatchFile::Kind { stamp: Stamp(11), kind: Refusal::Untrusted, prompted: false }));
     }
     #[test]
     fn agy_auth_version_line_accepts_measured_output_only() {
@@ -1764,10 +1926,10 @@ mod tests {
 
     #[test]
     fn agy_profile_not_isolated_latch_round_trips_and_reads_plainly() {
-        assert_eq!(serde_json::to_string(&LatchFile::Kind { stamp: Stamp(7), kind: Refusal::NotIsolated }).unwrap(),
+        assert_eq!(serde_json::to_string(&LatchFile::Kind { stamp: Stamp(7), kind: Refusal::NotIsolated, prompted: false }).unwrap(),
             r#"{"stamp":7,"kind":"not_isolated"}"#);
         let back: LatchFile = serde_json::from_slice(br#"{"stamp":7,"kind":"not_isolated"}"#).unwrap();
-        assert!(matches!(back, LatchFile::Kind { stamp: Stamp(7), kind: Refusal::NotIsolated }));
+        assert!(matches!(back, LatchFile::Kind { stamp: Stamp(7), kind: Refusal::NotIsolated, prompted: false }));
         let v = Failure::NotIsolated.reading();
         assert_eq!(v["not_isolated"], true);
         assert!(v.get("reauth_required").is_none(), "not isolated is not a sign-out");
@@ -2032,7 +2194,7 @@ mod tests {
         );
         assert_eq!(
             login_status_verdict(&output(0, b"Enter the authorization code:\n", b"")),
-            LoginStatus::Untrusted
+            LoginStatus::Prompted
         );
         assert!(!login_status_prompt(b"Not authenticated"));
         assert!(!login_status_prompt(b"Not signed in"));
@@ -2110,7 +2272,137 @@ mod tests {
             assert!(matches!(res, Err(Failure::SignedOut)), "{label}: expected SignedOut, got {res:?}");
             assert!(latch_path(&engine).is_file(), "{label}: must write latch file");
             assert_eq!(holding(&engine, &Login::Primary, stamp), Some(*expected_kind), "{label}: latch kind mismatch");
+            let expected_prompted = label.contains("prompt");
+            assert_eq!(latch_of(&engine, &Login::Primary, stamp).map(|(_, p, _)| p), Some(expected_prompted), "{label}: prompted flag mismatch");
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agy_untrusted_latch_recovers_only_on_explicit_refresh_via_login_status_and_prompted_stays_held() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-untrusted-rec-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fake-agy.exe");
+        std::fs::write(&exe, b"agy").unwrap();
+
+        // 1. Existing 4.20.0 `{"stamp":...,"kind":"untrusted"}` on unified primary:
+        //    blocked in background, rechecked once per explicit user Refresh via `agy login --status`.
+        let sub1 = dir.join("unified-primary");
+        std::fs::create_dir_all(&sub1).unwrap();
+        let engine = Engine::for_tests(sub1.clone());
+        let unified_stamp = Stamp((1 << 63) | 901);
+        catalog_test_metadata(&engine, Ok(Some(unified_stamp)));
+        let lp = latch_path(&engine);
+        std::fs::create_dir_all(lp.parent().unwrap()).unwrap();
+        std::fs::write(&lp, format!(r#"{{"stamp":{},"kind":"untrusted"}}"#, unified_stamp.0)).unwrap();
+
+        let calls = AtomicUsize::new(0);
+        // Background check MUST NOT spawn CLI.
+        let bg = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(0, b"Signed in as user@example.invalid (Google OAuth).\n", b"")) })
+        }).await;
+        assert!(matches!(bg, Err(Failure::SignedOut)));
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "background check must never recheck an untrusted latch");
+
+        // Explicit Refresh while still unreachable: runs once, returns Unavailable, keeps latch, rate-limits immediate repeat.
+        let unavail = preflight_core_with(&engine, &exe, &Login::Primary, false, true, |cmd, _| {
+            assert!(cmd.as_std().get_args().eq(["login", "--status"]));
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(1, b"", b"Error: could not verify saved credentials: Post \"https://oauth2.googleapis.com/token\": dial tcp: lookup oauth2.googleapis.com: no such host\n")) })
+        }).await;
+        assert!(matches!(unavail, Err(Failure::Unavailable)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert!(lp.is_file(), "transient failure during Refresh must keep the untrusted latch");
+
+        let rapid = preflight_core_with(&engine, &exe, &Login::Primary, false, true, |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(0, b"Signed in as user@example.invalid (Google OAuth).\n", b"")) })
+        }).await;
+        assert!(matches!(rapid, Err(Failure::SignedOut)), "immediate repeat Refresh within FORCED_RECHECK is rate-limited");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // Background check after Refresh STILL runs zero CLIs.
+        let bg2 = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(0, b"Signed in as user@example.invalid (Google OAuth).\n", b"")) })
+        }).await;
+        assert!(matches!(bg2, Err(Failure::SignedOut)));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // After cooldown elapses, explicit Refresh succeeds and clears the latch file.
+        engine.providers.agy_auth.untrusted_rechecked.lock().unwrap()
+            .insert(login_cache_key(&Login::Primary).to_string(), std::time::Instant::now() - FORCED_RECHECK - Duration::from_secs(1));
+        let recovered = preflight_core_with(&engine, &exe, &Login::Primary, false, true, |cmd, _| {
+            assert!(cmd.as_std().get_args().eq(["login", "--status"]));
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(0, b"Signed in as user@example.invalid (Google OAuth).\n", b"")) })
+        }).await.unwrap();
+        assert_eq!(recovered.1.as_deref(), Some("user@example.invalid"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert!(!lp.exists(), "passing Refresh must remove the untrusted latch file");
+        assert_eq!(engine.providers.state.load().agy_signed_out, Some(false));
+
+        // 1b. Existing 4.20.0 `agy-auth-latch-google-1.json` on a secondary profile recovers on explicit Refresh too.
+        let prof_home = sub1.join("google-1-home");
+        let prof_tok = file_token_path(&prof_home);
+        std::fs::create_dir_all(prof_tok.parent().unwrap()).unwrap();
+        std::fs::write(&prof_tok, b"synthetic-profile-token").unwrap();
+        let prof_stamp = profile_stamp(&prof_home).unwrap().unwrap();
+        let prof_login = Login::Profile { id: "google-1".into(), home: prof_home };
+        let prof_engine = Engine::for_tests(sub1.join("prof-data"));
+        catalog_test_metadata(&prof_engine, Ok(None));
+        if let Some(vk) = version_key(&exe) {
+            prof_engine.providers.agy_auth.version_cache.lock().unwrap().insert(vk, "1.6.7".into());
+        }
+        let prof_lp = latch_path_for(&prof_engine, &prof_login);
+        std::fs::create_dir_all(prof_lp.parent().unwrap()).unwrap();
+        std::fs::write(&prof_lp, format!(r#"{{"stamp":{},"kind":"untrusted"}}"#, prof_stamp.0)).unwrap();
+        let prof_bg = preflight_inner_with(&prof_engine, &exe, &prof_login, false, |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(0, b"Signed in as acct2@example.invalid (Google OAuth).\n", b"")) })
+        }).await;
+        assert!(matches!(prof_bg, Err(Failure::SignedOut)));
+        assert_eq!(calls.load(Ordering::SeqCst), 2, "background check must never recheck secondary untrusted latch");
+        let prof_ok = preflight_core_with(&prof_engine, &exe, &prof_login, false, true, |cmd, _| {
+            assert!(cmd.as_std().get_args().eq(["login", "--status"]));
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(0, b"Signed in as acct2@example.invalid (Google OAuth).\n", b"")) })
+        }).await.unwrap();
+        assert_eq!(prof_ok.1.as_deref(), Some("acct2@example.invalid"));
+        assert_eq!(calls.load(Ordering::SeqCst), 3);
+        assert!(!prof_lp.exists(), "passing Refresh on secondary profile must remove its untrusted latch file");
+
+        // 2. Prompted latch (`prompted: true`) stays permanently held even on explicit Refresh.
+        refuse_prompted_for(&engine, &Login::Primary, unified_stamp);
+        let prompted_refresh = preflight_core_with(&engine, &exe, &Login::Primary, false, true, |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(0, b"Signed in as user@example.invalid (Google OAuth).\n", b"")) })
+        }).await;
+        assert!(matches!(prompted_refresh, Err(Failure::SignedOut)));
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "prompted latch must never recheck even on user Refresh");
+
+        // 3. Legacy non-unified CDE primary (no UNIFIED_TARGET bit) and Linux file-token (`agy models`)
+        //    never recheck `untrusted` even on explicit user Refresh.
+        let sub2 = dir.join("legacy-cde");
+        std::fs::create_dir_all(&sub2).unwrap();
+        let legacy_engine = Engine::for_tests(sub2.clone());
+        let legacy_stamp = Stamp(42);
+        catalog_test_metadata(&legacy_engine, Ok(Some(legacy_stamp)));
+        refuse_for(&legacy_engine, &Login::Primary, legacy_stamp, Refusal::Untrusted);
+        let legacy_res = preflight_core_with(&legacy_engine, &exe, &Login::Primary, false, true, |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(0, b"Already authenticated as user@example.invalid\n", b"")) })
+        }).await;
+        assert!(matches!(legacy_res, Err(Failure::SignedOut)));
+        let file_res = preflight_core_with(&legacy_engine, &exe, &Login::Primary, true, true, |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(0, b"gemini-4-neon\tGemini 4 Neon\n", b"")) })
+        }).await;
+        assert!(matches!(file_res, Err(Failure::SignedOut)));
+        assert_eq!(calls.load(Ordering::SeqCst), 3, "legacy CDE and file-token checks must never recheck untrusted");
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

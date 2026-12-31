@@ -1912,11 +1912,20 @@ fn codex_limits(raw: &Value) -> Value {
 #[nolog]
 pub async fn antigravity(engine: &Arc<Engine>, force: bool) -> Value {
     let Some(_guard) = engine.usage.reserve("agy") else { return engine.usage.busy_reading("agy") };
-    antigravity_read(engine, force).await
+    antigravity_read(engine, force, force).await
+}
+
+/// Periodic usage-loop read for the default Antigravity login: a credential
+/// change bypasses the freshness TTL, but background ticks never count as an
+/// explicit user Refresh for an `untrusted` hold.
+#[nolog]
+async fn antigravity_background(engine: &Arc<Engine>, bypass_ttl: bool) -> Value {
+    let Some(_guard) = engine.usage.reserve("agy") else { return engine.usage.busy_reading("agy") };
+    antigravity_read(engine, bypass_ttl, false).await
 }
 
 #[nolog]
-async fn antigravity_read(engine: &Arc<Engine>, force: bool) -> Value {
+async fn antigravity_read(engine: &Arc<Engine>, force: bool, user_forced: bool) -> Value {
     if let Some(v) = crate::rig::usage("google", None).filter(|_|
         !engine.cfg.data_root.join("agy-auth-metadata.json").is_file()) {
         // Isolated fixtures may exercise the same structured-result/log parser
@@ -1933,11 +1942,14 @@ async fn antigravity_read(engine: &Arc<Engine>, force: bool) -> Value {
         }
         return retained;
     }
-    if force { crate::providers::agy_auth::user_recheck(engine); }
-    if let Some(failure) = crate::providers::agy_auth::blocked(engine) {
-        let out = failure.reading();
-        record_agy_auth_failure(engine, out.clone());
-        return out;
+    if user_forced { crate::providers::agy_auth::user_recheck(engine); }
+    let recheck_untrusted = user_forced && crate::providers::agy_auth::can_user_recheck_untrusted(engine, &crate::providers::agy_auth::Login::Primary);
+    if !recheck_untrusted {
+        if let Some(failure) = crate::providers::agy_auth::blocked(engine) {
+            let out = failure.reading();
+            record_agy_auth_failure(engine, out.clone());
+            return out;
+        }
     }
     if !force {
         if let Some(v) = engine.usage.fresh("agy", TTL) {
@@ -1951,7 +1963,7 @@ async fn antigravity_read(engine: &Arc<Engine>, force: bool) -> Value {
     let observed = Utc::now();
     let mut out = match exe {
         None => json!({ "available": false, "error": "the Antigravity CLI is not installed", "reauth_evidence": "not_connected" }),
-        Some(exe) => match agy_usage(engine, &exe, &crate::providers::agy_auth::Login::Primary).await {
+        Some(exe) => match agy_usage(engine, &exe, &crate::providers::agy_auth::Login::Primary, user_forced).await {
             Ok(v) => v,
             Err(e) => json!({ "available": false, "error": NOT_YET, "detail": gist(&e, 300) }),
         },
@@ -2000,12 +2012,13 @@ pub async fn antigravity_account(engine: &Arc<Engine>, a: &crate::accounts::Acco
 async fn antigravity_account_read(engine: &Arc<Engine>, a: &crate::accounts::AccountInfo, force: bool) -> Value {
     let login = crate::providers::agy_auth::login_of(&engine.accounts.view(), Some(&a.id));
     if login == crate::providers::agy_auth::Login::Primary {
-        return antigravity_read(engine, force).await;
+        return antigravity_read(engine, force, force).await;
     }
     let key = format!("agy:{}", a.id);
     if force { crate::providers::agy_auth::user_recheck(engine); }
     let observed = Utc::now();
-    let mut out = if let Some(failure) = crate::providers::agy_auth::blocked_for(engine, &login) {
+    let recheck_untrusted = force && crate::providers::agy_auth::can_user_recheck_untrusted(engine, &login);
+    let mut out = if let Some(failure) = (!recheck_untrusted).then(|| crate::providers::agy_auth::blocked_for(engine, &login)).flatten() {
         failure.reading()
     } else if let Some(v) = (!force).then(|| engine.usage.fresh(&key, TTL)).flatten() {
         return v;
@@ -2016,7 +2029,7 @@ async fn antigravity_account_read(engine: &Arc<Engine>, a: &crate::accounts::Acc
         };
         match exe {
             None => json!({ "available": false, "error": "the Antigravity CLI is not installed", "reauth_evidence": "not_connected" }),
-            Some(exe) => match agy_usage(engine, &exe, &login).await {
+            Some(exe) => match agy_usage(engine, &exe, &login, force).await {
                 Ok(v) => v,
                 Err(e) => json!({ "available": false, "error": NOT_YET, "detail": gist(&e, 300) }),
             },
@@ -2036,10 +2049,18 @@ async fn antigravity_account_read(engine: &Arc<Engine>, a: &crate::accounts::Acc
 }
 
 #[nolog]
-async fn agy_usage(engine: &Engine, exe: &Path, login: &crate::providers::agy_auth::Login) -> Result<Value, String> {
+async fn agy_usage(engine: &Engine, exe: &Path, login: &crate::providers::agy_auth::Login, user_forced: bool) -> Result<Value, String> {
     // Run guarded silent auth check first (reuses recent passing check within TTL;
     // on a fresh/revalidated stamp, ensures check precedes version and /usage).
-    if let Err(e) = crate::providers::agy_auth::preflight_for(engine, exe, login).await {
+    // On an explicit user Refresh, permits one rate-limited read-only
+    // `agy login --status` recheck of a non-prompted `untrusted` latch before
+    // any `/usage` command is ever launched.
+    let preflight = if user_forced {
+        crate::providers::agy_auth::user_preflight_for(engine, exe, login).await
+    } else {
+        crate::providers::agy_auth::preflight_for(engine, exe, login).await
+    };
+    if let Err(e) = preflight {
         return Ok(e.reading());
     }
     // only builds verified to answer /usage without a model turn (cached per binary path + mtime)
@@ -2587,7 +2608,7 @@ pub async fn refresh_permitted(engine: &Arc<Engine>, provider: &str, account: &s
                     .filter(|a| crate::providers::agy_auth::login_of(&engine.accounts.view(), Some(&a.id)) != crate::providers::agy_auth::Login::Primary);
                 match secondary {
                     Some(a) => antigravity_account_read(engine, &a, false).await,
-                    None => antigravity_read(engine, false).await,
+                    None => antigravity_read(engine, false, false).await,
                 }
             }
             // a key row's id
@@ -2800,7 +2821,7 @@ async fn publish_due(engine: &std::sync::Arc<Engine>, last: &mut std::collection
     if (rig || st.agy.installed) && (agy_changed || lane_due(engine, last, misses, "google", "agy", 300)) {
         let before = engine.usage.peek("agy", "google");
         let signed_out_before = engine.usage.cached_reauth_required("agy") == Some(true);
-        let v = antigravity(engine, agy_changed).await;
+        let v = antigravity_background(engine, agy_changed).await;
         publish(engine, "google", &v);
         // A known full group becoming usable releases mail held at the turn gate.
         let recovered = before["limits"].as_array().is_some_and(|old| old.iter().any(|b| {

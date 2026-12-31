@@ -773,12 +773,20 @@ impl Actor {
                         if agy_acp::is_auth_error(&msg) {
                             let ctx_login = self.load_ctx().await.ok().map(|c| self.agy_login(&c));
                             if let (Some(login), Some(Proc::AgyAcp(p))) = (ctx_login, self.proc.as_ref()) {
-                                crate::providers::agy_auth::refuse_for(
-                                    &self.engine,
-                                    &login,
-                                    p.auth_stamp,
-                                    crate::providers::agy_auth::Refusal::Untrusted,
-                                );
+                                if crate::providers::agy_auth::auth_prompt(msg.as_bytes()) {
+                                    crate::providers::agy_auth::refuse_prompted_for(
+                                        &self.engine,
+                                        &login,
+                                        p.auth_stamp,
+                                    );
+                                } else {
+                                    crate::providers::agy_auth::refuse_for(
+                                        &self.engine,
+                                        &login,
+                                        p.auth_stamp,
+                                        crate::providers::agy_auth::Refusal::Untrusted,
+                                    );
+                                }
                             }
                             self.kill_proc().await;
                             self.end_turn(Some(agy_acp::AUTH_REFUSED_MSG.to_string()), json!({ "agy": true })).await?;

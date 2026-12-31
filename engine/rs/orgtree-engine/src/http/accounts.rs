@@ -412,9 +412,8 @@ pub async fn identity(State(e): State<Arc<Engine>>, Path(id): Path<String>) -> A
             None => tokio::task::spawn_blocking(crate::providers::locate_agy).await.ok().flatten().map(|(p, _)| p),
         };
         let Some(exe) = exe else { return Err(ApiError::unavailable("the Antigravity CLI is not installed on this machine")) };
-        crate::providers::agy_auth::user_recheck(&e);
         let (ok, who, ref_err) = classify_agy_profile_identity(
-            crate::providers::agy_auth::identity_for(&e, &exe, &agy_login).await,
+            crate::providers::agy_auth::user_identity_for(&e, &exe, &agy_login).await,
         )?;
         refused = ref_err;
         (ok, who)

@@ -552,11 +552,19 @@ async fn probe_codex_capabilities(
 /// Same checks as periodic discovery, shared with explicit refresh and login verification.
 #[logged]
 pub async fn refresh_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
-    engine.providers.status_read.run(scope, || discover_status(engine, scope)).await;
+    engine.providers.status_read.run(scope, || discover_status(engine, scope, false)).await;
+}
+
+/// Explicit user Refresh from App settings → Providers: permits one rate-limited
+/// `agy login --status` recheck of a non-prompted `untrusted` hold on the
+/// default Google login.
+#[logged]
+pub async fn refresh_status_forced(engine: &Arc<Engine>, scope: status_refresh::Scope) {
+    engine.providers.status_read.run_forced(scope, || discover_status(engine, scope, true)).await;
 }
 
 #[logged]
-async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
+async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope, user_forced: bool) {
     use status_refresh::Scope;
     engine.providers.skills_registry();
     let mut st = State::clone(&engine.providers.state.load());
@@ -593,31 +601,49 @@ async fn discover_status(engine: &Arc<Engine>, scope: status_refresh::Scope) {
         }
     }
     if scope.includes(Scope::Google) {
+        let was_connected = engine.providers.state.load().agy.connected;
         st.agy = CliStatus::default();
         st.agy_signed_out = None;
         if let Some((p, src)) = locate_agy() {
             // the email comes from the usage probe's own CLI log (set_agy_email)
+            // or from `agy login --status` during an explicit user Refresh.
             let prev = engine.providers.state.load().agy.clone();
             // The version never depends on sign-in (Settings → Harnesses showed
             // "unknown" for every signed-out or latched install).
             let version = agy_auth::version_cached(engine, &p).await
                 .or_else(|| prev.version.clone().filter(|_| prev.path.as_deref() == Some(p.as_path())));
-            let auth = agy_auth::preflight(engine, &p).await;
-            st.agy_signed_out = match &auth {
-                Ok(_) => Some(false),
-                Err(agy_auth::Failure::SignedOut) => Some(true),
-                _ => None,
+            let (connected, signed_out, checked_email) = if user_forced {
+                match agy_auth::user_preflight(engine, &p).await {
+                    Ok((_, who)) => (true, Some(false), who),
+                    Err(agy_auth::Failure::SignedOut) => (false, Some(true), None),
+                    Err(_) => (false, None, None),
+                }
+            } else {
+                match agy_auth::preflight(engine, &p).await {
+                    Ok(_) => (true, Some(false), None),
+                    Err(agy_auth::Failure::SignedOut) => (false, Some(true), None),
+                    Err(_) => (false, None, None),
+                }
             };
-            let connected = auth.is_ok();
+            st.agy_signed_out = signed_out;
+            let now_connected = connected && agy_auth::blocked(engine).is_none();
             st.agy = CliStatus {
                 installed: true,
                 version,
                 path: Some(p),
                 source: src,
-                connected: connected && agy_auth::blocked(engine).is_none(),
-                email: if connected { prev.email } else { None },
-                kind: if connected { prev.kind } else { None },
+                connected: now_connected,
+                email: if now_connected { checked_email.or(prev.email) } else { None },
+                kind: if now_connected { prev.kind } else { None },
             };
+            if user_forced && now_connected && !was_connected {
+                let eng = engine.clone();
+                tokio::spawn(async move {
+                    let v = crate::usage::antigravity(&eng, true).await;
+                    crate::usage::publish(&eng, "google", &v);
+                });
+                crate::accounts::wake_waiting(engine, crate::accounts::Waiting::Native("google".into())).await;
+            }
         }
     }
     if scope.includes(Scope::Muse) {
@@ -3082,7 +3108,7 @@ mod codex_probe_fallback_tests {
         engine.accounts.replace_for_tests(registered.clone());
 
         // Case 1: Primary ~/.codex signed out -> falls back to first enabled, signed-in registered account.
-        discover_status(&engine, status_refresh::Scope::Codex).await;
+        discover_status(&engine, status_refresh::Scope::Codex, false).await;
         let st = engine.providers.state.load();
         assert!(st.codex.installed, "fake Codex binary is installed");
         assert!(!st.codex.connected, "primary ~/.codex remains signed out");
@@ -3129,7 +3155,7 @@ mod codex_probe_fallback_tests {
         let mut with_ambient = vec![acct("openai-ambient", "imported", "authenticated", true, true, -1, Some(&primary_codex))];
         with_ambient.extend(registered.clone());
         engine.accounts.replace_for_tests(with_ambient);
-        discover_status(&engine, status_refresh::Scope::Codex).await;
+        discover_status(&engine, status_refresh::Scope::Codex, false).await;
         let st = engine.providers.state.load();
         assert!(st.codex.connected, "primary ~/.codex has auth.json");
         assert_eq!(
@@ -3147,7 +3173,7 @@ mod codex_probe_fallback_tests {
         // Case 3 (Control): Primary ~/.codex signed in and primary probe succeeds -> fallback is NOT invoked.
         std::fs::write(primary_codex.join("probe-ok.flag"), "ok").unwrap();
         let _ = std::fs::remove_file(&log_path);
-        discover_status(&engine, status_refresh::Scope::Codex).await;
+        discover_status(&engine, status_refresh::Scope::Codex, false).await;
         let st = engine.providers.state.load();
         assert!(st.codex.connected);
         assert_eq!(
@@ -3169,7 +3195,7 @@ mod codex_probe_fallback_tests {
             acct("openai-disabled", "managed", "authenticated", false, false, 0, Some(&dir_disabled)),
             acct("openai-signed-out", "managed", "signed_out", true, false, 1, Some(&dir_signed_out)),
         ]);
-        discover_status(&engine, status_refresh::Scope::Codex).await;
+        discover_status(&engine, status_refresh::Scope::Codex, false).await;
         let st = engine.providers.state.load();
         assert!(!st.codex.connected);
         assert!(st.codex_efforts.is_empty());
@@ -3185,7 +3211,7 @@ mod codex_probe_fallback_tests {
             acct("openai-outside", "managed", "authenticated", true, false, 0, Some(&dir_first)),
             acct("openai-inside", "managed", "authenticated", true, false, 1, Some(&dir_inside)),
         ]);
-        discover_status(&engine, status_refresh::Scope::Codex).await;
+        discover_status(&engine, status_refresh::Scope::Codex, false).await;
         let st = engine.providers.state.load();
         assert_eq!(st.codex_efforts_error, None);
         assert_eq!(

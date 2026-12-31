@@ -784,7 +784,7 @@ impl AgyAcpProc {
                 if agy_auth::auth_prompt(bytes) {
                     if !rej.is_cancelled() {
                         rej.cancel();
-                        agy_auth::refuse_for(&engine, &login, auth_stamp, Refusal::Untrusted);
+                        agy_auth::refuse_prompted_for(&engine, &login, auth_stamp);
                     }
                     return Some(AUTH_REFUSED_MSG.to_string());
                 }
@@ -806,7 +806,7 @@ impl AgyAcpProc {
                 if agy_auth::auth_prompt(bytes) {
                     if !rej.is_cancelled() {
                         rej.cancel();
-                        agy_auth::refuse_for(&engine, &login, auth_stamp, Refusal::Untrusted);
+                        agy_auth::refuse_prompted_for(&engine, &login, auth_stamp);
                     }
                     return Some(AUTH_REFUSED_MSG.to_string());
                 }
@@ -1214,7 +1214,11 @@ fn classify_startup_err(
     if auth_rejected.is_cancelled() || is_auth_error(&msg) {
         if !auth_rejected.is_cancelled() {
             auth_rejected.cancel();
-            agy_auth::refuse_for(engine, login, stamp, Refusal::Untrusted);
+            if agy_auth::auth_prompt(msg.as_bytes()) {
+                agy_auth::refuse_prompted_for(engine, login, stamp);
+            } else {
+                agy_auth::refuse_for(engine, login, stamp, Refusal::Untrusted);
+            }
         }
         return SpawnError::Fatal(anyhow!(AUTH_REFUSED_MSG));
     }
