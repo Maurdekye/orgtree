@@ -1,9 +1,9 @@
 // canvas/selectionpreview.tsx — the quote of a reply to a selected passage, before and after sending (USER 2026-12-31 "Build it
 // as shown"). It wears the normal reply's frame: what is quoted in plain words, then the passage. Several passages share one
 // block, one line each, as Hubchat's reply bar does. The text around a passage is still captured and sent; it is not drawn.
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useContext, useLayoutEffect, useRef, useState } from 'react'
 import { useSurfaceDocument } from '../popout'
-import { requestSelectionLocation } from './selectionlocation'
+import { TranscriptSelectionContext, requestSelectionLocation } from './selectionlocation'
 import { readReplySource } from '../api'
 import type { SelectionDraft, SourceIdentity, SelectionSnapshot } from '../replySelection'
 import { ReplyPreviewFrame, replyFoldAt } from './replypreview'
@@ -44,6 +44,7 @@ function usePassageCheck({ target, snapshot, onLocate }: PassageQuote): { open?:
   const surfaceDocument = useSurfaceDocument()
   const [note, setNote] = useState('')
   const checking = useRef(false)
+  const desk = useContext(TranscriptSelectionContext)
   const org = orgOf(target)
   if (!org) return { note }
   return { note, open: () => {
@@ -55,7 +56,7 @@ function usePassageCheck({ target, snapshot, onLocate }: PassageQuote): { open?:
       const found = at?.state === 'exact' || at?.state === 'relocated'
       setNote(found ? '' : at?.state === 'changed' ? 'This text has changed since it was quoted.' : 'The original is no longer available.')
       if (found && at.start !== undefined && at.end !== undefined) {
-        requestSelectionLocation(surfaceDocument, target, part, current.sha256, at.start, at.end)
+        requestSelectionLocation(surfaceDocument, target, part, current.sha256, at.start, at.end, desk)
         onLocate?.()
       }
     }).catch(() => setNote('Couldn’t check the original. Try again.')).finally(() => { checking.current = false })
