@@ -21,6 +21,7 @@ import assert from 'node:assert/strict'
 import { FakeServer, flush, inAct, installFetch, mountView } from './harness'
 import { ProjectDesk } from '../src/canvas/projectdesk'
 import { DeadLettersView } from '../src/canvas/deaddesk'
+import { windowOp } from '../src/orgop'
 import type { CanvasNode, OpRequest, OpResult } from '../src/canvas/shared'
 import type { TreePayload } from '../src/types'
 
@@ -133,6 +134,74 @@ test('§1 Details opens in place under the reason, as Context does on a transcri
   assert.match(lines[0]!, /^Attempt 1.*dz.*was halted.*started .+ ago$/)
   assert.match(lines[1]!, /^Attempt 2.*dz.*did not acknowledge it after 3 reminders/)
   assert.doesNotMatch(row.textContent ?? '', /timed_out|released:/)
+})
+
+test('§1 a long list reads only the jobs in view, once each, and a read refreshes nothing', async (t) => {
+  serve(t)
+  const watched = new Map<Element, () => void>()
+  const had = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
+  class Seen {
+    mine: Element[] = []
+    constructor(private tell: (e: { isIntersecting: boolean }[]) => void) {}
+    observe(el: Element) { this.mine.push(el); watched.set(el, () => this.tell([{ isIntersecting: true }])) }
+    disconnect() { for (const el of this.mine) watched.delete(el) }
+    unobserve() {}
+  }
+  ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = Seen
+  t.after(() => { (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = had })
+  const letters = Array.from({ length: 50 }, (_, i) => ({ ...letter, id: `m${i}`, preview: `Job ${i}` }))
+  const ops: [OpRequest, { read?: boolean } | undefined][] = []
+  const op = (b: OpRequest, o?: { read?: boolean }) => { ops.push([b, o])
+    return Promise.resolve((b.id ? { ...detail, id: b.id, body: `Whole ${b.id}` } : { project: 'dl', total: 180, dropped: 7, letters }) as unknown as OpResult) }
+  const show = (dead: number) => <DeadLettersView node={project(dead)} map={new Map()} toast={noop} op={op} />
+  const view = await mountView(show(50), (el) => el)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(3) })
+  assert.equal(view.el.querySelectorAll('.dead-row').length, 50)
+  assert.equal(ops.filter(([b]) => b.id).length, 0, 'nothing in view yet')
+  assert.match(view.el.textContent ?? '', /Showing the newest 50 of 180\./)
+  const see = (id: string) => inAct(async () => { watched.get(view.el.querySelector(`[data-dead="${id}"] .dead-text`)!)?.(); await flush(3) })
+  await see('m0'); await see('m1'); await see('m1')
+  assert.deepEqual(ops.filter(([b]) => b.id).map(([b]) => b.id), ['m0', 'm1'])
+  assert.match(view.el.querySelector('[data-dead="m1"]')?.textContent ?? '', /Whole m1/)
+  await view.render(show(49)); await inAct(async () => { await flush(3) })
+  assert.equal(ops.filter(([b]) => !b.id).length, 2, 'the list is read again when the count moves')
+  await see('m0')
+  assert.equal(ops.filter(([b]) => b.id).length, 2, 'a job already read is not read again')
+  assert.ok(ops.every(([, o]) => o?.read), 'reads say so, and the window refreshes no tree after them')
+  await inAct(async () => { view.el.querySelector<HTMLButtonElement>('[data-dead="m0"] [data-action="retry"]')!.click(); await flush(2) })
+  assert.deepEqual(ops.filter(([b]) => b.op === 'dead_letter_retry').map(([, o]) => o?.read), [undefined], 'a retry is no read')
+})
+
+test('a window operation refreshes the tree and the organizations; a read does not, and a quiet failure says nothing', async () => {
+  const seen: string[] = []
+  const on = { run: (b: OpRequest) => b.op === 'bad' ? Promise.reject(Error('no')) : Promise.resolve({} as OpResult), renamed: noop, warnings: noop,
+    refresh: () => { seen.push('refresh') }, failed: (m: string) => { seen.push(m) } }
+  await windowOp({ op: 'dead_letters' }, { read: true }, on)
+  assert.deepEqual(seen, [])
+  await windowOp({ op: 'dead_letter_retry' }, undefined, on)
+  assert.deepEqual(seen, ['refresh'])
+  await windowOp({ op: 'bad' }, { quiet: true }, on).catch(noop)
+  await windowOp({ op: 'bad' }, undefined, on).catch(noop)
+  assert.deepEqual(seen, ['refresh', 'no'])
+})
+
+test('§1 a job that cannot be read says so and can be tried again', async (t) => {
+  serve(t)
+  let refuse = true
+  const op = (b: OpRequest) => b.id && refuse ? Promise.reject(Error('no')) : Promise.resolve((b.id ? detail
+    : { project: 'dl', total: 1, dropped: 0, letters: [letter] }) as unknown as OpResult)
+  const view = await mountView(<DeadLettersView node={project(1)} map={new Map()} toast={noop} op={op} />, (el) => el)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(3) })
+  const fold = view.el.querySelector<HTMLDetailsElement>('details.event-context')!
+  assert.match(view.el.querySelector('.dead-unread')?.textContent ?? '', /^Couldn’t read the whole job\. Try again$/)
+  assert.doesNotMatch(fold.textContent ?? '', /reading/)
+  assert.match(view.el.textContent ?? '', /Doomed task/, 'the short text stays')
+  refuse = false
+  await inAct(async () => { view.el.querySelector<HTMLButtonElement>('[data-action="read-again"]')!.click(); await flush(3) })
+  assert.equal(view.el.querySelector('.dead-unread'), null)
+  assert.equal(fold.querySelectorAll('.dead-attempt').length, 2)
 })
 
 test('§1 without open jobs a sentence says so', async (t) => {

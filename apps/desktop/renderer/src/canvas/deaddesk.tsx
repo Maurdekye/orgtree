@@ -13,7 +13,8 @@
 // the project's open count changes; the buttons are the user's (the desktop's
 // viewer), as the project's agents' through orgtree_project.
 
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import type { ReactNode } from 'react'
 import type { ToastFn } from '../types'
 import { fmtAge } from '../timefmt'
 import { ageTitle } from './listage'
@@ -22,6 +23,7 @@ import type { CanvasNode, OpFn } from './shared'
 import { AgentLink, nodeTierOf } from './identity'
 import { ageClockNow, subscribeAgeClock } from './desk'
 import { ReceivedMailBody } from './mailpreview'
+import { useLoadWhenSeen } from './loadmore'
 import { UserMention, isUserName } from './usermention'
 import type { RefRoutes } from './reflinks'
 
@@ -42,6 +44,16 @@ const attemptsText = (n?: number) => `${n ?? 0} attempt${n === 1 ? '' : 's'}`
 const HOW: Record<string, string> = { released: 'gave it back', timed_out: 'did not acknowledge it', taken_back: 'had it taken back', failed: 'failed' }
 const ending = (why?: string | null, how?: string | null) => why ? why.replace(/\back\b/g, 'acknowledge') : how ? HOW[how] ?? how.replace(/_/g, ' ') : ''
 
+/** A job's text asks for the whole job when its row comes into view: a long list reads only what is looked at. */
+function SeenText({ wanted, onSeen, children }: { wanted: string | null; onSeen: () => void; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useLoadWhenSeen(ref, wanted, onSeen)
+  // a host that cannot tell what is in view reads it at once
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (wanted && typeof IntersectionObserver === 'undefined') onSeen() }, [wanted])
+  return <div ref={ref} className="dead-text">{children}</div>
+}
+
 export function DeadLettersView({ node, map, onJump, op, toast, refs }: {
   node: CanvasNode; map: Map<string, CanvasNode>; onJump?: (id: string) => void; op: OpFn; toast: ToastFn; refs?: RefRoutes
 }) {
@@ -57,32 +69,31 @@ export function DeadLettersView({ node, map, onJump, op, toast, refs }: {
   const opRef = useRef(op); opRef.current = op
   useEffect(() => {
     let live = true
-    opRef.current({ op: 'dead_letters', node: node.id, include_dropped: dropped })
+    opRef.current({ op: 'dead_letters', node: node.id, include_dropped: dropped }, { read: true })
       .then((r) => { if (live) setList(r as unknown as DeadList) })
       .catch(() => {})   // `op` toasts the refusal
     return () => { live = false }
   }, [node.id, count, dropped, bump])
-  // the list carries previews: each job's whole text and its attempts follow, one read at a time in list order, once per
-  // giving-up; the first refusal ends the round, so it is told once
+  // the list carries previews: a job's whole text and its attempts are read when its row comes into view, once per giving-up
   const detailKey = (l: Letter) => `${node.id}/${l.id}/${l.dead_at ?? ''}`
-  useEffect(() => {
-    let live = true
-    void (async () => {
-      for (const l of list?.letters ?? []) {
-        if (!live) return
-        if (details.has(detailKey(l))) continue
-        const read = await opRef.current({ op: 'dead_letters', node: node.id, id: l.id }).catch(() => null)
-        if (!read || !live) return
-        setDetails((known) => new Map(known).set(detailKey(l), read as unknown as Detail))
-      }
-    })()
-    return () => { live = false }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [list, node.id])
+  const reading = useRef(new Set<string>())
+  const [failed, setFailed] = useState<ReadonlySet<string>>(new Set())
+  const readDetail = useCallback((l: Letter) => {
+    const key = `${node.id}/${l.id}/${l.dead_at ?? ''}`
+    if (reading.current.has(key)) return
+    reading.current.add(key)
+    setFailed((all) => all.has(key) ? new Set([...all].filter((k) => k !== key)) : all)
+    opRef.current({ op: 'dead_letters', node: node.id, id: l.id }, { read: true, quiet: true })
+      .then((r) => setDetails((known) => new Map(known).set(key, r as unknown as Detail)))
+      .catch(() => setFailed((all) => new Set(all).add(key)))
+      .finally(() => { reading.current.delete(key) })
+  }, [node.id])
   const reread = () => setBump((n) => n + 1)
   const who = (id: string) => isUserName(id) || id === '@user' ? <UserMention refs={refs} />
     : map.has(id) ? <AgentLink id={id} tier={nodeTierOf(map.get(id))} onFocus={onJump} /> : <span>{id}</span>
   const letters = list?.letters ?? []
+  // the engine lists the newest 50; `total` counts the open ones
+  const held = (list?.total ?? 0) + (dropped ? list?.dropped ?? 0 : 0)
   const retry = (l: Letter) => {
     op({ op: 'dead_letter_retry', node: node.id, id: l.id })
       .then(() => { toast([`dead letter ${l.id} of project ${node.id} is back in the queue with its attempts reset`]); reread() })
@@ -122,9 +133,12 @@ export function DeadLettersView({ node, map, onJump, op, toast, refs }: {
                     onClick={() => { setDropping(dropping === l.id ? null : l.id); setReason('') }}>drop</button>
                 </>}
               </div>
-              <div className="dead-text">{detail
+              <SeenText wanted={detail ? null : detailKey(l)} onSeen={() => readDetail(l)}>{detail
                 ? <ReceivedMailBody html={md(detail.body ?? '')} world={refs?.world} onOpen={refs?.onOpen} />
-                : <div className="dead-preview">{l.preview ?? ''}</div>}</div>
+                : <div className="dead-preview">{l.preview ?? ''}</div>}</SeenText>
+              {!detail && failed.has(detailKey(l)) && <div className="dead-unread dim" role="status">
+                Couldn’t read the whole job. <button type="button" className="link reply-disclosure" data-action="read-again" onClick={() => readDetail(l)}>Try again</button>
+              </div>}
               <div className="dead-why dim">
                 Given up{l.dead_at && <span title={ageTitle(l.dead_at, 'given up')}> {fmtAge(l.dead_at)} ago</span>} after {attemptsText(l.attempts)}
                 {l.by ? <>: {who(l.by)} {ending(l.why, l.how)}</> : l.why && `: ${ending(l.why)}`}
@@ -141,9 +155,9 @@ export function DeadLettersView({ node, map, onJump, op, toast, refs }: {
                   onClick={() => drop(l)}>drop it</button>
                 <button type="button" data-action="cancel-drop" onClick={() => setDropping(null)}>cancel</button>
               </div>}
-              <details className="event-context">
+              <details className="event-context" onToggle={(e) => { if (e.currentTarget.open && !detail) readDetail(l) }}>
                 <summary>Details</summary>
-                {!detail ? <div className="dim">reading…</div>
+                {!detail ? <div className="dim">{failed.has(detailKey(l)) ? 'not read' : 'reading…'}</div>
                   : attempts.length === 0 ? <div className="dim">No attempt history was kept for this job.</div>
                     : attempts.map((a) => (
                       <div key={a.n} className="dead-attempt">
@@ -158,6 +172,7 @@ export function DeadLettersView({ node, map, onJump, op, toast, refs }: {
           )
         })}
       </div>
+      {list && letters.length > 0 && letters.length < held && <div className="dim dead-more">Showing the newest {letters.length} of {held}.</div>}
     </div>
   )
 }

@@ -4238,6 +4238,9 @@ button.project-slots-badge, button.project-listeners-badge, button.project-queue
 .project-dead-letters .dead-text { margin: 5px 0 4px; font-size: 13px; color: var(--ink); }
 .project-dead-letters .dead-text .turn-mail-body > :first-child { margin-top: 0; }
 .project-dead-letters .dead-text .turn-mail-toggle { background: var(--bg); }
+.project-dead-letters .dead-unread { margin: 0 0 4px; }
+.project-dead-letters .dead-unread button.reply-disclosure.reply-disclosure.reply-disclosure { margin: 0; font-size: inherit; }
+.project-dead-letters .dead-more { padding: 0 2px 4px; font-size: 11px; }
 .project-dead-letters .dead-drop { display: flex; gap: 6px; margin: 6px 0 2px; }
 .project-dead-letters .dead-drop input { flex: 1; min-width: 0; }
 .project-dead-letters .event-context { padding: 4px 0 0; }
