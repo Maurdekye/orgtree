@@ -52,7 +52,9 @@ export function listenSelectionLocation(root:HTMLElement,source:SelectionSource)
         // a feed that follows its newest item owns its scrollTop: it makes the jump itself, and holds the passage
         const Custom=doc.defaultView?.CustomEvent??CustomEvent
         if(owner.hasAttribute('data-follow')&&!owner.dispatchEvent(new Custom<FeedShow>(FEED_SHOW,{cancelable:true,detail:{root,at:range}})))break
-        const view=owner.getBoundingClientRect();owner.scrollTop+=box.top-view.top-owner.clientHeight/2+box.height/2;break
+        // (rects are in screen pixels, scrollTop in layout pixels: a desk on the canvas is scaled)
+        const view=owner.getBoundingClientRect(),tall=(owner as HTMLElement).offsetHeight,k=tall&&view.height?view.height/tall:1
+        owner.scrollTop+=(box.top-view.top+box.height/2)/k-owner.clientHeight/2;break
       }
     }).catch(()=>{/* The retained quote stays readable when the projection changed. */})
   }

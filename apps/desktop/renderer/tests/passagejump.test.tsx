@@ -69,3 +69,17 @@ test('after the jump the reader scrolls from the passage and is not taken back',
   await f.press()
   assert.equal(f.top(), f.passage - 60)
 })
+
+// A passage in a box of its own inside the row (long tool output): that box scrolls, by layout pixels.
+for (const scale of [1, 0.5]) test(`a passage in a box that scrolls by itself is brought to its middle (drawn at ${scale})`, async t => {
+  const f = await setup(t, scale)
+  const inner = document.createElement('div'), source = f.host.querySelector<HTMLElement>('[data-selection-source]')!
+  inner.style.overflowY = 'auto'; source.parentElement!.insertBefore(inner, source); inner.append(source)
+  let top = 0
+  Object.defineProperties(inner, { offsetHeight: { get: () => 80 }, clientHeight: { get: () => 80 }, scrollTop: { get: () => top, set: v => { top = v } } })
+  const at = (y: number, h: number) => ({ top: y * scale, height: h * scale }) as DOMRect
+  inner.getBoundingClientRect = () => at(10, 80)
+  window.Range.prototype.getBoundingClientRect = () => at(10 + 200 - top, LINE)
+  await f.jump()
+  assert.equal(top, 200 - (80 - LINE) / 2)
+})
