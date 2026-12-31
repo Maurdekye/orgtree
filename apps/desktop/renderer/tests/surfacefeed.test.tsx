@@ -98,6 +98,25 @@ test('a moved feed that follows is at its newest row again, with the rows that a
   assert.equal(g.bottom(), 11 * ROW - VIEW)
 })
 
+// A press refreshes the desk, and an older page can land before the button is up (2026-12-31: 1985 px under the
+// pointer; the release hit another row and the click on a quote was lost).
+test('older rows landing under a pressed button leave the pressed row where it is', async t => {
+  const view = await mountView(<Probe rows={names(8)} />, el => el)
+  t.after(() => view.unmount())
+  const host = view.el.querySelector<HTMLElement>('.probe')!
+  const g = geometry(t, host)
+  await inAct(async () => { await view.render(<Probe rows={names(9)} />); await flush(2) })
+  assert.equal(g.top(), g.bottom(), 'POSITIVE CONTROL: following at the newest row')
+  const row = host.querySelector<HTMLElement>('[data-follow-row="r8"]')!, off = g.offset('r8')
+  const mouse = (type: string) => inAct(async () => { row.dispatchEvent(new window.MouseEvent(type, { bubbles: true, button: 0 })); await flush(2) })
+  await mouse('mousedown')
+  await inAct(async () => { await view.render(<Probe rows={['o1', 'o2', 'o3', ...names(9)]} />); await flush(2) })
+  assert.equal(g.offset('r8'), off, 'the same row is under the pointer')
+  await mouse('mouseup')
+  assert.equal(g.offset('r8'), off, 'and after the release')
+  assert.equal(g.mode(), 'following'); assert.equal(g.top(), g.bottom())
+})
+
 test('a moved feed keeps its reader\'s row where it was', async t => {
   const other = document.implementation.createHTMLDocument('another window')
   const view = await mountView(<SurfaceDocumentOwner owner={document}><Probe rows={names(12)} /></SurfaceDocumentOwner>, el => el)
