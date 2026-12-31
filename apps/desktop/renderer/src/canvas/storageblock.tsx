@@ -28,9 +28,9 @@ export function StorageBlock({ slug, node, kind, active }: { slug: string; node?
   const [told, setTold] = useState('')
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
-  const load = () => getStorage(slug, node).then((s) => { if (alive.current) setNow(s) }, () => {}) // an older engine has none
+  const load = (refresh = false) => getStorage(slug, node, refresh).then((s) => { if (alive.current) setNow(s) }, () => {}) // an older engine has none
   const measuring = !!now?.measuring
-  useEffect(() => { if (active) void load() }, [active, slug, node])
+  useEffect(() => { if (active) void load(true) }, [active, slug, node])
   useEffect(() => {
     if (!active || !measuring) return
     const t = setInterval(() => { void load() }, POLL_MS)
@@ -42,7 +42,7 @@ export function StorageBlock({ slug, node, kind, active }: { slug: string; node?
   const rows = (['own', 'all'] as const).filter((r) => r === 'own' || now.all.agents + (kind === 'project' ? 1 : 0) > now.own.agents || now.all.temp_bytes > now.own.temp_bytes)
   const hint = (r: 'own' | 'all', s: StorageSum) => {
     if (!s.measured_at) return 'Measuring…'
-    const who = r === 'own' ? '' : ` · ${count(s.agents, 'agent', 'agents')}${s.retired ? ` (${s.retired.toLocaleString('en-US')} retired)` : ''} and ${count(s.shared, 'shared folder', 'shared folders')}`
+    const who = r === 'own' ? '' : ` · ${count(s.agents, 'agent', 'agents')}${s.retired ? ` (${s.retired.toLocaleString('en-US')} retired)` : ''} and ${count(s.shared, 'shared folder', 'shared folders')}${s.deleted ? `, and ${count(s.deleted, 'folder', 'folders')} of deleted agents` : ''}`
     return `${size(s.bytes)}${s.temp_bytes ? `, ${size(s.temp_bytes)} of it temporary` : ', nothing temporary'}${who}`
   }
   const label = (r: 'own' | 'all', s: StorageSum) => `Empty ${r === 'own' ? 'temp folder' : 'all temp folders'} (${s.measured_at ? size(s.temp_bytes) : 'measuring…'})`
@@ -51,7 +51,7 @@ export function StorageBlock({ slug, node, kind, active }: { slug: string; node?
     let said: string
     try {
       const r = await emptyTemp(slug, node, all)
-      said = `${r.at_least ? 'At least ' : ''}${size(r.freed)} freed.${r.left ? ` ${count(r.left, 'file is', 'files are')} in use and stayed.` : ''}`
+      said = `${r.at_least ? 'At least ' : ''}${size(r.freed)} freed.${r.left ? ` ${count(r.left, 'file is', 'files are')} in use and stayed.` : ''}${r.refused ? ` ${count(r.refused, 'folder is', 'folders are')} a link, so nothing was deleted there.` : ''}`
     } catch (e) { said = `Not emptied: ${e instanceof Error ? e.message : String(e)}` }
     await load()
     if (alive.current) { setTold(said); setBusy(false) }
@@ -63,11 +63,12 @@ export function StorageBlock({ slug, node, kind, active }: { slug: string; node?
       <button type="button" disabled={busy || !now[r].measured_at || !now[r].temp_bytes} onClick={() => setAsking(r)}>{label(r, now[r])}</button>
     </SetRow>)}
     <SetRow label="Last measured" hint={<span role="status">{told && `${told} `}{measuring ? `Measuring ${count(now.measuring, 'folder', 'folders')}…` : ''}{!oldest ? '' : measuring ? ` The numbers are from ${clock(oldest)}.` : told ? `Measured at ${clock(oldest)}.` : clock(oldest)}</span>}>
-      <button type="button" disabled={busy || measuring} onClick={() => { void measureStorage(slug, node).then(load, () => {}) }}>Measure again</button>
+      <button type="button" disabled={busy || measuring} onClick={() => { void measureStorage(slug, node).then(() => load(), () => {}) }}>Measure again</button>
     </SetRow>
     {s && <ConfirmModal title={asking === 'own' ? 'Empty the temp folder?' : 'Empty all temp folders?'} confirmLabel={`Empty (${size(s.temp_bytes)})`} close={() => setAsking(null)}
       onConfirm={() => { void empty(asking === 'all') }}
       body={<><p>{size(s.temp_bytes)} in {asking === 'own' ? w.ownTemp : `${s.temp_folders.toLocaleString('en-US')} ${w.allTemp}`}{node ? ` ${node}` : ''} is deleted and cannot be brought back. Build caches have to be made again.{s.measured_at && ` Measured at ${clock(s.measured_at)}.`}</p>
+        {s.also_used_by.length > 0 && <p className="ask-warn" role="alert">{s.also_used_by.join(', ')} {s.also_used_by.length === 1 ? 'uses' : 'use'} one of these folders too.</p>}
         {s.working.length > 0 && <p className="ask-warn" role="alert">Working right now: {s.working.slice(0, 8).join(', ')}{s.working.length > 8 && ` and ${s.working.length - 8} more`}. What they run may fail when its files go.</p>}</>} />}
   </SetGroup>
 }

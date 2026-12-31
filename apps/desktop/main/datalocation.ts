@@ -2070,8 +2070,12 @@ function isTrackedRelPath(sourceRoot: string, relPosix: string, skipSet: Readonl
     const name = parts[i]!
     if (name === '' || name === '.' || name === '..') return false
     const rel = parts.slice(0, i + 1).join('/')
-    if (isEphemeralEntry(rel, name) || isTempFolderPath(rel)) return false
+    if (isEphemeralEntry(rel, name)) return false
     full = path.join(full, name)
+    if (isTempFolderPath(rel)) {
+      // a file of that name is an ordinary one
+      try { if (!fs.lstatSync(full).isFile()) return false } catch { return false }
+    }
     if (matchesCanonicalKeySet(full, skipSet)) return false
     if (i < parts.length - 1) {
       try {

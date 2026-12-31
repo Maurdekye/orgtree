@@ -18,7 +18,7 @@ Shows how much room the working folders take, and empties temp folders. You get 
 
 ## `sizes`
 
-Needs the inspection tools. The answer has a total and three lists, each largest first: `agents`, `retired_agents` and `shared_folders`. Every line has the size without the temp folder, the size of the temp folder, both together, the number of files, and how many seconds ago it was measured. The 50 largest of a list are named; `others` adds up the rest.
+Needs the inspection tools. The answer has a total and lists, each largest first: `agents`, `retired_agents`, `shared_folders`, and for the whole org `deleted_agents` (folders that nobody owns any more). Every line has the size without the temp folder, the size of the temp folder, both together, the number of files, and how many seconds ago it was measured. The 50 largest of a list are named; `others` adds up the rest.
 
 - **Large folders take time.** They are measured in the background. A call waits up to 20 seconds; `still_measuring` says how many folders are missing or still have an older number. Call again a minute later instead of measuring yourself.
 - A number is used for ten minutes and then measured again. The last ones are kept over a restart.
@@ -31,6 +31,7 @@ Deletes what is in the `temp` folders; the folders stay. Your own needs no permi
 
 - **It can't be undone.** Before you empty someone else's, remember that a build cache may take long to make again.
 - Agents that are working at the moment are left out and named in `left_out_working_now`. Include them only when you know that nothing of theirs uses the files.
+- A folder that an agent outside your choice uses too (after a rename, two agents can share one) is left out and named in `left_out_used_by_others`.
 - An agent whose temp folder you emptied gets a passive notice with your name and the time.
 - Files that a program holds open stay; the answer says so. Try again when the program has ended.
 - `freed` can say "at least" when there was too much to count in time.

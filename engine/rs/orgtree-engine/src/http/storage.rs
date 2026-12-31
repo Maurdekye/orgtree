@@ -17,7 +17,7 @@ use crate::engine::Engine;
 use crate::orgs::OrgHandle;
 use crate::storage::{self, Known};
 use crate::temp_folders;
-use crate::tools::storage::{part, Node};
+use crate::tools::storage::{others, part, sharers, Node, Sharers};
 
 /// how long an answer may wait while freed files are counted
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -26,6 +26,10 @@ const PATIENCE: Duration = Duration::from_secs(10);
 pub struct Which {
     /// an agent or project; without it, the organization
     node: Option<String>,
+    /// measure what is old again. The block asks so once when it opens and then only looks: folders that take longer
+    /// than a number is good for would otherwise be measured without end
+    #[serde(default)]
+    refresh: bool,
 }
 
 #[derive(Deserialize, Debug)]
@@ -41,18 +45,31 @@ struct Group {
     agents: usize,
     retired: usize,
     shared: usize,
+    /// of deleted agents and projects
+    deleted: usize,
     working: Vec<String>,
+    /// live agents of elsewhere that work in one of these folders too
+    also: Vec<String>,
+    /// who works now, by its own folder: told when that is emptied
+    tell: Vec<(PathBuf, i64)>,
 }
 
 #[nolog]
 impl Group {
-    fn node(&mut self, n: &Node, shared: bool) {
+    fn node(&mut self, n: &Node, shared: bool, sharers: &Sharers) {
         if !n.project {
+            for (id, name, working) in sharers.get(&crate::domain::scope::norm_path(&n.own.to_string_lossy())).into_iter().flatten() {
+                self.also.push(name.clone());
+                if *working {
+                    self.tell.push((n.own.clone(), *id));
+                }
+            }
             self.folders.push(n.own.clone());
             self.agents += 1;
             self.retired += usize::from(!n.live);
             if n.working {
                 self.working.push(n.name.clone());
+                self.tell.push((n.own.clone(), n.id));
             }
         }
         if shared && n.shared.is_dir() {
@@ -64,6 +81,8 @@ impl Group {
     fn once(mut self) -> Group {
         let mut seen = HashSet::new();
         self.folders.retain(|f| seen.insert(crate::domain::scope::norm_path(&f.to_string_lossy())));
+        self.also.sort();
+        self.also.dedup();
         self
     }
 
@@ -74,7 +93,7 @@ impl Group {
         json!({
             "bytes": temp + all.iter().map(|k| k.size.bytes).sum::<u64>(), "temp_bytes": temp,
             "folders": self.folders.len(), "temp_folders": all.iter().filter(|k| k.size.apart_files > 0).count(),
-            "agents": self.agents, "retired": self.retired, "shared": self.shared, "working": self.working,
+            "agents": self.agents, "retired": self.retired, "shared": self.shared, "deleted": self.deleted, "working": self.working, "also_used_by": self.also,
             "measured_at": oldest.and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64)).map(crate::util::iso),
         })
     }
@@ -89,17 +108,22 @@ async fn groups(e: &Arc<Engine>, o: &OrgHandle, node: Option<&str>) -> ApiResult
         None => None,
     };
     let nodes = part(e, &client, o.id, &o.slug, top).await?;
+    let also = sharers(e, &client, o.id, &o.slug, &nodes).await?;
     drop(client);
     let shared = e.cfg.org_notes_dir(&o.slug);
+    let (engine, slug) = (e.clone(), o.slug.clone());
     let made = tokio::task::spawn_blocking(move || {
         let (mut own, mut all) = (Group::default(), Group::default());
         for n in &nodes {
-            all.node(n, true);
+            all.node(n, true, &also);
             if top == Some(n.id) {
-                own.node(n, n.project);
+                own.node(n, n.project, &also);
             }
         }
         if top.is_none() {
+            let gone = others(&engine, &slug, &nodes);
+            all.deleted = gone.len();
+            all.folders.extend(gone);
             for g in [&mut own, &mut all] {
                 g.folders.push(shared.clone());
                 g.shared += 1;
@@ -116,11 +140,13 @@ fn answer(e: &Engine, own: &Group, all: &Group) -> Json<Value> {
     Json(json!({ "own": own.sum(&known), "all": all.sum(&known), "measuring": measuring }))
 }
 
-/// The last known numbers at once; older ones are measured again in the background.
+/// The last known numbers at once; with `refresh`, older ones are measured again in the background.
 #[logged]
 pub async fn get(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Query(q): Query<Which>) -> ApiResult<Json<Value>> {
     let (own, all) = groups(&e, &*org(&e, &slug)?, q.node.as_deref()).await?;
-    storage::refresh(&e.cfg.data_root, &all.folders, false);
+    if q.refresh {
+        storage::refresh(&e.cfg.data_root, &all.folders, false);
+    }
     Ok(answer(&e, &own, &all))
 }
 
@@ -133,18 +159,30 @@ pub async fn measure(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Que
 
 #[logged]
 pub async fn empty(State(e): State<Arc<Engine>>, Path(slug): Path<String>, Query(q): Query<Which>, Json(b): Json<Empty>) -> ApiResult<Json<Value>> {
-    let (own, all) = groups(&e, &*org(&e, &slug)?, q.node.as_deref()).await?;
-    let folders = if b.all { all.folders } else { own.folders };
+    let o = org(&e, &slug)?;
+    let org_id = o.id;
+    let (own, all) = groups(&e, &o, q.node.as_deref()).await?;
+    let g = if b.all { all } else { own };
+    let folders = g.folders;
     let temps = folders.iter().map(|f| f.join(temp_folders::NAME)).collect();
     let done = temp_folders::empty(&e, temps, Instant::now() + PATIENCE).await?;
-    let (mut freed, mut left, mut partial) = (0, 0, false);
+    let (mut freed, mut left, mut refused, mut partial) = (0, 0, 0u64, false);
     for f in &folders {
         let d = done[&f.join(temp_folders::NAME)];
         freed += d.freed.bytes;
-        left += d.left + u64::from(d.refused);
+        left += d.left;
+        refused += u64::from(d.refused);
         partial |= d.freed.partial;
         storage::emptied(&e.cfg.data_root, f, d.left == 0 && !d.refused);
     }
+    storage::save(&e.cfg.data_root);
+    // only who works now would look for a fault in what it runs (coordinator 2026-12-31 m29954da60ef1)
+    for (f, id) in &g.tell {
+        let d = done.get(&f.join(temp_folders::NAME)).copied().unwrap_or_default();
+        if d.freed.files > 0 {
+            temp_folders::tell(&e, org_id, *id, "The user", "your working folder", &crate::tools::storage::bytes(d.freed.bytes)).await;
+        }
+    }
     tracing::info!(org = %slug, node = q.node.as_deref().unwrap_or(""), all = b.all, freed, left, "the user emptied temp folders");
-    Ok(Json(json!({ "freed": freed, "at_least": partial, "left": left })))
+    Ok(Json(json!({ "freed": freed, "at_least": partial, "left": left, "refused": refused })))
 }

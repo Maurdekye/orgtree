@@ -22,7 +22,8 @@ It is made with the shared `AGENTS.md`, when an agent is hired, and at each load
 
 1. Every folder from the data folder down to `temp` must be a plain folder. If one is a link, nothing is touched.
 2. `temp` is renamed into `<data>/temp-trash/<random>`. That takes a moment for any size.
-3. A background task deletes the trash, one folder at a time. `remove_dir_all` removes links and does not follow them.
+3. A background task deletes that folder. `remove_dir_all` removes links and does not follow them. Nobody deletes the
+   folder of another call; what a crash left goes at the engine's start, and after an hour in between.
 
 Windows refuses to rename a folder with a file open below it. Then the folders below are tried one by one, and only what
 is really held stays. A folder on another disk than the data uses `.orgtree-temp-trash` beside itself.
@@ -36,6 +37,10 @@ renamed or deleted agent can be taken again) is left alone.
 Shared folders are never deleted by a retirement (USER 14:41:45Z m19da2725db91 "Only when I empty them"). A deleted
 organization takes all of its own with it (USER 14:45:54Z m62bba289446a), after its folders are in `deleted/`.
 
+A renamed agent keeps its folder, and its earlier name can be taken again, so two agents can share one. An agent's tool
+leaves out a folder that somebody outside the chosen part uses. In the settings, the question names that agent. When the
+user empties folders, only agents that work at that moment and lost files from their own folder get a notice.
+
 ## Who leaves them out
 
 Backups (names read from the disk for each organization, plus `temp-trash`), the sizes shown for a backup, exports and
@@ -48,4 +53,8 @@ One walk at a time in the whole engine. Every folder has its own number, and sum
 one does not cause all of them to be measured again. A number older than ten minutes is measured again when somebody
 asks; until then the old one is shown with its time. The numbers are written to `<data>/storage-sizes.json`, so they are
 there at once after a restart (USER 2026-12-31 m4b450d54e89f). Emptying sets the temp part of the folders it emptied to
-zero at once. The tool waits up to 20 seconds, the settings do not wait and ask again every two seconds.
+zero at once. The tool waits up to 20 seconds. The settings ask for new numbers once when they
+open and then only look every two seconds: folders that take longer than ten minutes would otherwise be measured without
+end. A number's time is the end of its walk.
+
+The whole organization includes the folders of deleted agents and projects, which stay on the disk.

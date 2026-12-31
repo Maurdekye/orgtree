@@ -37,7 +37,8 @@ pub fn is_name(name: &str) -> bool {
     if cfg!(windows) { name.eq_ignore_ascii_case(NAME) } else { name == NAME }
 }
 
-/// The temp folders of one organization, by the scratch root it has now, as they are on the disk.
+/// The temp folders of one organization, by the scratch root it has now, as they are on the disk; and what lies beside
+/// one to be deleted.
 #[nolog]
 pub fn of_org(scratch_root: &Path) -> Vec<PathBuf> {
     let inside = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect::<Vec<_>>();
@@ -47,7 +48,7 @@ pub fn of_org(scratch_root: &Path) -> Vec<PathBuf> {
         for f in folders {
             // with its own spelling, and also when it is a link
             out.extend(std::fs::read_dir(f).into_iter().flatten().flatten()
-                .filter(|e| is_name(&e.file_name().to_string_lossy()) && e.file_type().is_ok_and(|t| !t.is_file())).map(|e| e.path()));
+                .filter(|e| { let n = e.file_name(); is_name(&n.to_string_lossy()) || n == TRASH_BESIDE }).filter(|e| e.file_type().is_ok_and(|t| !t.is_file())).map(|e| e.path()));
         }
     }
     out
@@ -119,19 +120,26 @@ fn inside_aside(dir: &Path, to: &Path, depth: usize) -> io::Result<u64> {
 /// A folder of its own in the trash. `None`: not even that can be made, or a link stands there.
 #[nolog]
 fn bin(trash: &Path) -> Option<PathBuf> {
-    match std::fs::symlink_metadata(trash) {
-        Ok(m) if is_link(&m) || !m.is_dir() => return None,
-        Ok(_) => {}
-        Err(_) => std::fs::create_dir(trash).ok()?,
+    // `wipe` takes an empty trash folder away, also between two steps of this
+    for _ in 0..20 {
+        match std::fs::symlink_metadata(trash) {
+            Ok(m) if is_link(&m) || !m.is_dir() => return None,
+            Ok(_) => {}
+            Err(_) => { let _ = std::fs::create_dir(trash); }
+        }
+        let dir = trash.join(uuid::Uuid::new_v4().simple().to_string());
+        if std::fs::create_dir(&dir).is_ok() {
+            return Some(dir);
+        }
+        std::thread::sleep(Duration::from_millis(5));
     }
-    let dir = trash.join(uuid::Uuid::new_v4().simple().to_string());
-    std::fs::create_dir(&dir).ok().map(|()| dir)
+    None
 }
 
 /// What a deletion did.
 #[derive(Clone, Debug, Default)]
 pub struct Gone {
-    /// where the files are now, until `wipe`
+    /// where the files are now, until `wipe_soon` gets it
     pub trash: Option<PathBuf>,
     /// files that stayed: a program holds them open
     pub left: u64,
@@ -142,7 +150,8 @@ pub struct Gone {
 /// Takes `temp` away (`keep`: only what is in it). Blocking, and quick: it only moves.
 #[nolog]
 pub fn take(data: &Path, temp: &Path, keep: bool) -> Gone {
-    if std::fs::symlink_metadata(temp).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+    // nothing there, or a file of that name, which is an ordinary one
+    if std::fs::symlink_metadata(temp).map_or_else(|e| e.kind() == io::ErrorKind::NotFound, |m| m.is_file() && !is_link(&m)) {
         return Gone::default();
     }
     if !temp.file_name().is_some_and(|n| is_name(&n.to_string_lossy())) || !plain(data, temp) {
@@ -162,34 +171,59 @@ pub fn take(data: &Path, temp: &Path, keep: bool) -> Gone {
     Gone { left: 1, ..Gone::default() }
 }
 
-/// Empties a trash folder. Blocking, and slow for a large one. `remove_dir_all` removes links and does not follow them.
+/// Deletes one folder of a trash. Blocking, and slow for a large one. `remove_dir_all` removes links and does not follow
+/// them.
 #[nolog]
-fn wipe(trash: &Path) -> bool {
-    match std::fs::symlink_metadata(trash) {
-        Err(e) => return e.kind() == io::ErrorKind::NotFound,
-        Ok(m) if is_link(&m) || !m.is_dir() => return false,
-        Ok(_) => {}
-    }
-    for e in std::fs::read_dir(trash).into_iter().flatten().flatten() {
-        let _ = std::fs::remove_dir_all(e.path());
-    }
-    std::fs::remove_dir(trash).is_ok()
+fn wipe(bin: &Path) {
+    let trash = bin.parent().filter(|t| std::fs::symlink_metadata(t).is_ok_and(|m| m.is_dir() && !is_link(&m)));
+    let Some(trash) = trash else { return };
+    let _ = std::fs::remove_dir_all(bin);
+    // only when nothing else is in it
+    let _ = std::fs::remove_dir(trash);
 }
 
-/// Deletes what lies in the trash, one after the other, and beside the folders on other disks.
+/// one large deletion at a time
+static WIPING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// Deletes what `take` moved away, one after the other.
 #[logged]
-pub fn wipe_soon(engine: &Arc<Engine>, beside: Vec<PathBuf>) {
-    static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let data = engine.cfg.data_root.clone();
+pub fn wipe_soon(bins: Vec<PathBuf>) {
+    if bins.is_empty() {
+        return;
+    }
     tokio::spawn(async move {
-        let _one = ONE.lock().await;
-        let _ = tokio::task::spawn_blocking(move || {
-            wipe(&data.join(TRASH));
-            for t in beside.iter().filter_map(|t| t.parent()) {
-                wipe(&t.join(TRASH_BESIDE));
-            }
-        }).await;
+        let _one = WIPING.lock().await;
+        let _ = tokio::task::spawn_blocking(move || bins.iter().for_each(|b| wipe(b))).await;
     });
+}
+
+/// What a crash or a program that held a file open left in the trash folders, when it lies there for `age`: another
+/// call may be filling or counting a younger one.
+#[logged]
+async fn leftovers(engine: &Arc<Engine>, age: Duration) -> Result<()> {
+    let client = engine.conn().await?;
+    let stored: Vec<PathBuf> = client.query("SELECT DISTINCT scratch_dir FROM ot.agents WHERE scratch_dir IS NOT NULL", &[]).await?.iter().map(|r| PathBuf::from(r.get::<_, String>(0))).collect();
+    drop(client);
+    let data = engine.cfg.data_root.clone();
+    let _one = WIPING.lock().await;
+    tokio::task::spawn_blocking(move || {
+        let mut trashes = vec![data.join(TRASH)];
+        trashes.extend(stored.iter().map(|d| d.join(TRASH_BESIDE)));
+        for org in std::fs::read_dir(data.join("scratch")).into_iter().flatten().flatten() {
+            trashes.extend(of_org(&org.path()).into_iter().filter(|p| p.file_name() == Some(TRASH_BESIDE.as_ref())));
+        }
+        for t in trashes {
+            if !std::fs::symlink_metadata(&t).is_ok_and(|m| m.is_dir() && !is_link(&m)) {
+                continue;
+            }
+            for bin in std::fs::read_dir(&t).into_iter().flatten().flatten() {
+                if bin.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().unwrap_or_default() >= age) {
+                    wipe(&bin.path());
+                }
+            }
+        }
+    }).await?;
+    Ok(())
 }
 
 #[nolog]
@@ -203,7 +237,7 @@ fn same(a: &Path, b: &Path) -> bool {
 pub async fn sweep(engine: &Arc<Engine>) -> Result<u64> {
     let mut client = engine.conn().await?;
     let ids: Vec<i64> = client.query("SELECT substr(key, $2)::bigint FROM ot.kv WHERE starts_with(key, $1)", &[&DUE, &(DUE.len() as i32 + 1)]).await?.iter().map(|r| r.get(0)).collect();
-    let (mut left, mut beside) = (0, vec![]);
+    let (mut left, mut bins) = (0, vec![]);
     for id in ids {
         let tx = client.transaction().await?;
         // held until the files are moved, so that a rehire waits for it and then finds its new folder untouched
@@ -219,10 +253,9 @@ pub async fn sweep(engine: &Arc<Engine>) -> Result<u64> {
                 .iter().any(|o| same(&folder(o.get(0), o.get(1)), &dir));
             if !taken {
                 let (data, temp) = (engine.cfg.data_root.clone(), dir.join(NAME));
-                if !temp.starts_with(&data) {
-                    beside.push(temp.clone());
-                }
-                stays = tokio::task::spawn_blocking(move || take(&data, &temp, false)).await?.left;
+                let gone = tokio::task::spawn_blocking(move || take(&data, &temp, false)).await?;
+                stays = gone.left;
+                bins.extend(gone.trash);
             }
         }
         left += stays;
@@ -231,7 +264,7 @@ pub async fn sweep(engine: &Arc<Engine>) -> Result<u64> {
         }
         tx.commit().await?;
     }
-    wipe_soon(engine, beside);
+    wipe_soon(bins);
     Ok(left)
 }
 
@@ -267,7 +300,12 @@ async fn swept(engine: &Arc<Engine>) -> u64 {
 pub fn start(engine: &Arc<Engine>) {
     let engine = engine.clone();
     tokio::spawn(async move {
+        let mut age = Duration::ZERO;
         loop {
+            if let Err(e) = leftovers(&engine, age).await {
+                tracing::warn!(error = %format!("{e:#}"), "old temp files could not be deleted");
+            }
+            age = RETRY;
             swept(&engine).await;
             tokio::select! {
                 () = engine.shutdown.cancelled() => return,
@@ -285,15 +323,13 @@ pub async fn org_deleted(engine: &Arc<Engine>, org: i64, slug: &str, trash: &Pat
     // folders outside the data are not moved with the organization
     let beside: Vec<PathBuf> = client.query("SELECT scratch_dir FROM ot.agents WHERE org_id = $1 AND scratch_dir IS NOT NULL AND kind <> 'project'", &[&org]).await?
         .iter().map(|r| PathBuf::from(r.get::<_, String>(0)).join(NAME)).filter(|p| !p.starts_with(&data)).collect();
-    // one that would not move is still in its old place
-    let roots = [trash.join("scratch"), engine.cfg.scratch_root(slug)];
-    let more = beside.clone();
-    tokio::task::spawn_blocking(move || {
-        for temp in roots.iter().flat_map(|r| of_org(r)).chain(more) {
-            take(&data, &temp, false);
-        }
+    // when they would not move, they are still in the old place; else another organization may have that name by now
+    let moved = trash.join("scratch");
+    let root = if moved.is_dir() { moved } else { engine.cfg.scratch_root(slug) };
+    let bins = tokio::task::spawn_blocking(move || {
+        of_org(&root).into_iter().filter(|t| t.file_name() != Some(TRASH_BESIDE.as_ref())).chain(beside).filter_map(|temp| take(&data, &temp, false).trash).collect()
     }).await?;
-    wipe_soon(engine, beside);
+    wipe_soon(bins);
     Ok(())
 }
 
@@ -305,20 +341,31 @@ pub struct Emptied {
     pub refused: bool,
 }
 
-/// Empties these folders; they stay. `until`: how long what they held may be counted.
+/// Empties these folders, each once; they stay. `until`: how long what they held may be counted.
 #[logged]
 pub async fn empty(engine: &Arc<Engine>, folders: Vec<PathBuf>, until: std::time::Instant) -> Result<HashMap<PathBuf, Emptied>> {
     let data = engine.cfg.data_root.clone();
-    let beside = folders.iter().filter(|p| !p.starts_with(&data)).cloned().collect();
-    let out = tokio::task::spawn_blocking(move || {
-        let gone: Vec<(PathBuf, Gone)> = folders.into_iter().map(|p| { let g = take(&data, &p, true); (p, g) }).collect();
-        gone.into_iter().map(|(p, g)| {
+    let (out, bins) = tokio::task::spawn_blocking(move || {
+        let mut seen = HashSet::new();
+        let gone: Vec<(PathBuf, Gone)> = folders.into_iter().filter(|p| seen.insert(p.clone())).map(|p| { let g = take(&data, &p, true); (p, g) }).collect();
+        let bins: Vec<PathBuf> = gone.iter().filter_map(|(_, g)| g.trash.clone()).collect();
+        let out = gone.into_iter().map(|(p, g)| {
             let freed = g.trash.map(|t| crate::storage::measure(&t, &HashSet::new(), Some(until))).unwrap_or_default();
             (p, Emptied { freed, left: g.left, refused: g.refused })
-        }).collect()
+        }).collect();
+        (out, bins)
     }).await?;
-    wipe_soon(engine, beside);
+    wipe_soon(bins);
     Ok(out)
+}
+
+/// Tells an agent that somebody emptied its temp folder, without waking it: it may look for what is missing.
+#[logged]
+pub async fn tell(engine: &Arc<Engine>, org: i64, agent: i64, by: &str, whose: &str, freed: &str) {
+    let text = format!("{by} emptied the temp folder in {whose} at {} ({freed} freed). Build caches and logs that were there have to be made again.", crate::util::now_iso());
+    if let Err(error) = crate::domain::mail::system_event(engine, org, agent, &text, true, None).await {
+        tracing::warn!(agent, error = %format!("{error:#}"), "the notice about an emptied temp folder could not be sent");
+    }
 }
 
 #[cfg(test)]
@@ -402,7 +449,8 @@ pub(crate) mod tests {
         let g = take(&d.0, &temp, false);
         assert_eq!((g.left, g.refused), (0, false));
         assert!(!temp.exists() && ann.join("notes").exists());
-        assert!(wipe(&d.0.join(TRASH)) && !d.0.join(TRASH).exists(), "read-only files go too");
+        wipe(&g.trash.unwrap());
+        assert!(!d.0.join(TRASH).exists(), "read-only files go too");
         assert!(precious.join("keep").exists());
     }
 
@@ -422,8 +470,14 @@ pub(crate) mod tests {
         std::fs::create_dir(d.0.join("scratch/org/eve")).unwrap();
         std::fs::create_dir(d.0.join("scratch/org/eve/temp")).unwrap();
         link(&precious, &d.0.join(TRASH));
-        assert_eq!(take(&d.0, &d.0.join("scratch/org/eve/temp"), false).left, 0, "the one beside it is used");
-        assert!(!wipe(&d.0.join(TRASH)) && precious.join("keep").exists());
+        let g = take(&d.0, &d.0.join("scratch/org/eve/temp"), false);
+        assert_eq!(g.left, 0, "the one beside it is used");
+        assert!(g.trash.as_ref().unwrap().starts_with(d.0.join("scratch/org/eve").join(TRASH_BESIDE)));
+        assert_eq!(of_org(&d.0.join("scratch/org")).iter().filter(|p| p.ends_with(TRASH_BESIDE)).count(), 1, "not in a backup either");
+        wipe(&g.trash.unwrap());
+        assert!(!d.0.join("scratch/org/eve").join(TRASH_BESIDE).exists());
+        wipe(&d.0.join(TRASH).join("keep"));
+        assert!(precious.join("keep").exists());
     }
 
     #[test]
@@ -434,9 +488,19 @@ pub(crate) mod tests {
         std::fs::create_dir_all(temp.join("a")).unwrap();
         std::fs::write(temp.join("a/f"), "x").unwrap();
         std::fs::write(temp.join("log"), "x").unwrap();
+        // two at the same time: neither touches what the other moved
+        let other = take(&d.0, &d.0.join("scratch/org/ann/temp"), true);
+        std::fs::create_dir_all(temp.join("a")).unwrap();
+        std::fs::write(temp.join("a/f"), "x").unwrap();
+        std::fs::write(temp.join("log"), "x").unwrap();
         let g = take(&d.0, &temp, true);
+        wipe(&other.trash.unwrap());
         assert!(g.left == 0 && temp.is_dir() && std::fs::read_dir(&temp).unwrap().next().is_none());
         assert_eq!(crate::storage::measure(&g.trash.unwrap(), &HashSet::new(), None).files, 2);
+        std::fs::remove_dir(&temp).unwrap();
+        std::fs::write(&temp, "a file").unwrap();
+        let g = take(&d.0, &temp, true);
+        assert!(g.left == 0 && !g.refused && temp.is_file(), "a file of that name is an ordinary one");
     }
 
     #[cfg(windows)]

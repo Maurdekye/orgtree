@@ -94,8 +94,9 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
             if scope == "org" {
                 crate::refuse!(Forbidden, "an agent can't empty the temp folders of the whole org; use self, below, team or node");
             }
+            let shared = sharers(engine, &client, me.org_id, &caller.org_slug, &nodes).await?;
             drop(client);
-            empty(engine, &me, &i, nodes).await
+            empty(engine, &me, &i, nodes, shared).await
         }
         _ => crate::refuse!(BadRequest, "action must be sizes or empty_temp"),
     }
@@ -115,6 +116,42 @@ pub(crate) async fn part(engine: &Engine, client: &Client, org: i64, slug: &str,
         Node { id, project: r.get(2), live: r.get(3), working: r.get(4), shared: crate::domain::teams::workspace(&teams, id),
             own: r.get::<_, Option<String>>(5).map_or_else(|| scratch.join(&name), PathBuf::from), name }
     }).collect())
+}
+
+/// The live agents that are not in `nodes` and work in one of their folders: a renamed agent keeps its folder, and its
+/// earlier name can be taken again. By the folder's `norm_path`: id, name and whether it works now.
+pub(crate) type Sharers = HashMap<String, Vec<(i64, String, bool)>>;
+
+#[logged]
+pub(crate) async fn sharers(engine: &Engine, client: &Client, org: i64, slug: &str, nodes: &[Node]) -> Result<Sharers> {
+    let inside: HashSet<i64> = nodes.iter().map(|n| n.id).collect();
+    let used: HashSet<String> = nodes.iter().filter(|n| !n.project).map(|n| at(&n.own)).collect();
+    let mut out = Sharers::new();
+    for n in part(engine, client, org, slug, None).await?.into_iter().filter(|n| n.live && !n.project && !inside.contains(&n.id)) {
+        let at = at(&n.own);
+        if used.contains(&at) {
+            out.entry(at).or_default().push((n.id, n.name, n.working));
+        }
+    }
+    Ok(out)
+}
+
+/// The folders on the disk that belong to no node any more: those of deleted agents and projects. Blocking.
+#[nolog]
+pub(crate) fn others(engine: &Engine, slug: &str, nodes: &[Node]) -> Vec<PathBuf> {
+    let known: HashSet<String> = nodes.iter().flat_map(|n| [at(&n.own), at(&n.shared)]).collect();
+    let (scratch, teams) = (engine.cfg.scratch_root(slug), engine.cfg.teams_dir(slug));
+    let inside = |d: &std::path::Path| std::fs::read_dir(d).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path()).collect::<Vec<_>>();
+    let mut all = inside(&scratch);
+    all.retain(|p| *p != teams && *p != engine.cfg.org_notes_dir(slug));
+    all.extend(inside(&teams));
+    all.retain(|p| !known.contains(&at(p)));
+    all
+}
+
+#[nolog]
+fn at(p: &std::path::Path) -> String {
+    crate::domain::scope::norm_path(&p.to_string_lossy())
 }
 
 /// One list of the answer: the largest by name, the rest added up.
@@ -157,7 +194,7 @@ fn size(s: &Size) -> Value {
 }
 
 #[nolog]
-fn bytes(n: u64) -> String {
+pub(crate) fn bytes(n: u64) -> String {
     let (mut v, mut unit) = (n as f64, "bytes");
     for u in ["KB", "MB", "GB", "TB"] {
         if v < 1024.0 {
@@ -178,7 +215,7 @@ async fn sizes(engine: &Arc<Engine>, caller: &Caller, scope: &str, nodes: Vec<No
     order.sort_by_key(|n| !n.live);
     for n in &order {
         if !n.project {
-            let at = crate::domain::scope::norm_path(&n.own.to_string_lossy());
+            let at = at(&n.own);
             if let Some(first) = seen.get(&at) {
                 twice.push(format!("{} has the same folder as {first}", n.name));
             } else {
@@ -191,6 +228,12 @@ async fn sizes(engine: &Arc<Engine>, caller: &Caller, scope: &str, nodes: Vec<No
     }
     if scope == "org" {
         folders.push(("shared_folders", "the org".into(), engine.cfg.org_notes_dir(&caller.org_slug)));
+        if !hidden {
+            for f in others(engine, &caller.org_slug, &nodes) {
+                let name = f.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                folders.push(("deleted_agents", name, f));
+            }
+        }
     }
     let paths: Vec<PathBuf> = folders.iter().map(|f| f.2.clone()).collect();
     let (known, waiting) = crate::storage::sizes(&engine.cfg.data_root, &paths, PATIENCE).await;
@@ -202,7 +245,7 @@ async fn sizes(engine: &Arc<Engine>, caller: &Caller, scope: &str, nodes: Vec<No
     }
     let all: Vec<_> = lists.values().flatten().cloned().collect();
     let mut v = json!({ "scope": scope, "total": total(&all) });
-    for l in ["agents", "retired_agents", "shared_folders"] {
+    for l in ["agents", "retired_agents", "shared_folders", "deleted_agents"] {
         v[l] = listed(lists.remove(l).unwrap_or_default());
     }
     if waiting > 0 {
@@ -219,44 +262,59 @@ async fn sizes(engine: &Arc<Engine>, caller: &Caller, scope: &str, nodes: Vec<No
 }
 
 #[logged]
-async fn empty(engine: &Arc<Engine>, me: &Me, i: &Input, nodes: Vec<Node>) -> Result<Done> {
-    let mut working = vec![];
-    // its name, the folder, and the agent it belongs to, when that one should hear of it
-    let mut folders: Vec<(String, PathBuf, Option<i64>)> = vec![];
-    // a folder that a working agent shares with another waits for it too
-    let busy: Vec<String> = nodes.iter().filter(|n| n.working && n.id != me.id && !i.include_working).map(|n| crate::domain::scope::norm_path(&n.own.to_string_lossy())).collect();
+async fn empty(engine: &Arc<Engine>, me: &Me, i: &Input, nodes: Vec<Node>, sharers: Sharers) -> Result<Done> {
+    struct Folder {
+        names: Vec<String>,
+        path: PathBuf,
+        /// who hears of it
+        tell: Vec<i64>,
+        team: bool,
+    }
+    let (mut working, mut shared) = (vec![], vec![]);
+    let mut folders: Vec<Folder> = vec![];
+    // two agents can have one folder, after a rename: it goes once, and waits for whoever of them works
+    let mut seen: HashMap<String, usize> = HashMap::new();
+    let busy: HashSet<String> = nodes.iter().filter(|n| n.working && n.id != me.id && !i.include_working).map(|n| at(&n.own)).collect();
     for n in &nodes {
         let tell = (n.live && !n.project && n.id != me.id).then_some(n.id);
         if !n.project {
-            if busy.contains(&crate::domain::scope::norm_path(&n.own.to_string_lossy())) {
+            let key = at(&n.own);
+            if let Some(others) = sharers.get(&key) {
+                shared.push(json!({ "name": n.name, "also_used_by": others.iter().map(|o| &o.1).collect::<Vec<_>>() }));
+            } else if busy.contains(&key) {
                 working.push(n.name.clone());
+            } else if let Some(k) = seen.get(&key) {
+                folders[*k].names.push(n.name.clone());
+                folders[*k].tell.extend(tell);
             } else {
-                folders.push((n.name.clone(), n.own.clone(), tell));
+                seen.insert(key, folders.len());
+                folders.push(Folder { names: vec![n.name.clone()], path: n.own.clone(), tell: tell.into_iter().collect(), team: false });
             }
         }
         if i.include_shared {
-            folders.push((if n.project { format!("project {}", n.name) } else { format!("{}'s team", n.name) }, n.shared.clone(), tell));
+            let name = if n.project { format!("project {}", n.name) } else { format!("{}'s team", n.name) };
+            folders.push(Folder { names: vec![name], path: n.shared.clone(), tell: tell.into_iter().collect(), team: true });
         }
     }
-    let temps = folders.iter().map(|(_, f, _)| f.join(temp_folders::NAME)).collect();
+    let temps = folders.iter().map(|f| f.path.join(temp_folders::NAME)).collect();
     let done = temp_folders::empty(engine, temps, Instant::now() + PATIENCE).await?;
     let (mut rows, mut freed, mut partial, mut nothing) = (vec![], 0, false, 0);
-    let mut told = HashSet::new();
-    for (name, f, tell) in &folders {
-        let e = done[&f.join(temp_folders::NAME)];
-        if !told.insert(f) || (e.freed.files == 0 && e.left == 0 && !e.refused && !e.freed.partial) {
+    for f in &folders {
+        let e = done[&f.path.join(temp_folders::NAME)];
+        if e.freed.files == 0 && e.left == 0 && !e.refused && !e.freed.partial {
             nothing += 1;
             continue;
         }
-        crate::storage::emptied(&engine.cfg.data_root, f, e.left == 0 && !e.refused);
+        crate::storage::emptied(&engine.cfg.data_root, &f.path, e.left == 0 && !e.refused);
         freed += e.freed.bytes;
         partial |= e.freed.partial;
-        if let Some(id) = tell.filter(|_| !e.refused) {
-            let whose = if name.ends_with("'s team") { "your team's shared folder" } else { "your working folder" };
-            let text = format!("@{} emptied the temp folder in {whose} at {} ({} freed). Build caches and logs that were there have to be made again.", me.name, crate::util::now_iso(), bytes(e.freed.bytes));
-            if let Err(error) = crate::domain::mail::system_event(engine, me.org_id, id, &text, true, None).await {
-                tracing::warn!(agent = id, error = %format!("{error:#}"), "the notice about an emptied temp folder could not be sent");
-            }
+        let name = f.names.join(", ");
+        if e.refused {
+            rows.push((0, json!({ "name": name, "refused": "its temp folder is a link or lies behind one, so nothing was deleted" })));
+            continue;
+        }
+        for id in &f.tell {
+            temp_folders::tell(engine, me.org_id, *id, &format!("@{}", me.name), if f.team { "your team's shared folder" } else { "your working folder" }, &bytes(e.freed.bytes)).await;
         }
         let mut v = json!({ "name": name, "freed": bytes(e.freed.bytes), "files": e.freed.files });
         if e.freed.partial {
@@ -265,11 +323,9 @@ async fn empty(engine: &Arc<Engine>, me: &Me, i: &Input, nodes: Vec<Node>) -> Re
         if e.left > 0 {
             v["stayed"] = json!(format!("{} or more files or folders are in use", e.left));
         }
-        if e.refused {
-            v = json!({ "name": name, "refused": "its temp folder is a link or lies behind one, so nothing was deleted" });
-        }
         rows.push((e.freed.bytes, v));
     }
+    crate::storage::save(&engine.cfg.data_root);
     rows.sort_by_key(|r| std::cmp::Reverse(r.0));
     let others = rows.len().saturating_sub(NAMED);
     let mut v = json!({ "freed": format!("{}{}", if partial { "at least " } else { "" }, bytes(freed)), "emptied": rows.into_iter().take(NAMED).map(|r| r.1).collect::<Vec<_>>(), "already_empty": nothing });
@@ -279,6 +335,9 @@ async fn empty(engine: &Arc<Engine>, me: &Me, i: &Input, nodes: Vec<Node>) -> Re
     if !working.is_empty() {
         v["left_out_working_now"] = json!(working);
         v["note"] = json!("These agents are working right now, so their temp folders were not touched. include_working=true empties them too; programs that use those files may fail.");
+    }
+    if !shared.is_empty() {
+        v["left_out_used_by_others"] = json!(shared);
     }
     Done::json(&v)
 }

@@ -137,7 +137,6 @@ pub fn refresh(data: &Path, folders: &[PathBuf], again: bool) {
         for (i, f) in todo.into_iter().enumerate() {
             let _one = ONE.lock().await;
             let folder = f.clone();
-            let at = now();
             let size = tokio::task::spawn_blocking(move || {
                 let temp = std::fs::read_dir(&folder).into_iter().flatten().flatten()
                     .filter(|e| crate::temp_folders::is_name(&e.file_name().to_string_lossy())).map(|e| e.path()).collect();
@@ -147,7 +146,7 @@ pub fn refresh(data: &Path, folders: &[PathBuf], again: bool) {
                 let mut s = state(&data);
                 s.waiting.remove(&f);
                 if let Ok(size) = size {
-                    s.known.insert(f, Known { size, at });
+                    s.known.insert(f, Known { size, at: now() });
                 }
             }
             if i == end || saved.elapsed() > Duration::from_secs(10) {
@@ -159,7 +158,7 @@ pub fn refresh(data: &Path, folders: &[PathBuf], again: bool) {
 }
 
 #[nolog]
-fn save(data: &Path) {
+pub fn save(data: &Path) {
     let all: HashMap<PathBuf, Known> = state(data).known.iter().filter(|(_, k)| k.age() < FORGET).map(|(p, k)| (p.clone(), *k)).collect();
     let (new, file) = (data.join(format!("{FILE}.new")), data.join(FILE));
     if let Err(e) = serde_json::to_vec(&all).map_err(std::io::Error::from).and_then(|b| std::fs::write(&new, b)).and_then(|()| std::fs::rename(&new, &file)) {
@@ -167,7 +166,8 @@ fn save(data: &Path) {
     }
 }
 
-/// `folder`'s temp folder was emptied. Its number is right at once, and measured again when something stayed.
+/// `folder`'s temp folder was emptied. Its number is right at once, and measured again when something stayed. `save` when
+/// all are told.
 #[nolog]
 pub fn emptied(data: &Path, folder: &Path, all: bool) {
     // a walk that began before the emptying ends with the old number, so another one follows it
