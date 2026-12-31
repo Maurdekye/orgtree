@@ -42,7 +42,7 @@ export function StorageBlock({ slug, node, kind, active }: { slug: string; node?
   const rows = (['own', 'all'] as const).filter((r) => r === 'own' || now.all.agents + (kind === 'project' ? 1 : 0) > now.own.agents || now.all.temp_bytes > now.own.temp_bytes)
   const hint = (r: 'own' | 'all', s: StorageSum) => {
     if (!s.measured_at) return 'Measuring…'
-    const who = r === 'own' ? '' : ` · ${count(s.agents, 'agent', 'agents')}${s.retired ? ` (${s.retired.toLocaleString('en-US')} retired)` : ''} and ${count(s.shared, 'shared folder', 'shared folders')}${s.deleted ? `, and ${count(s.deleted, 'folder', 'folders')} of deleted agents` : ''}`
+    const who = r === 'own' ? '' : ` · ${count(s.agents, 'agent', 'agents')}${s.retired ? ` (${s.retired.toLocaleString('en-US')} retired)` : ''}${s.shared ? ` and ${count(s.shared, 'shared folder', 'shared folders')}` : ''}${s.deleted ? `, and ${count(s.deleted, 'folder', 'folders')} of deleted agents` : ''}`
     return `${size(s.bytes)}${s.temp_bytes ? `, ${size(s.temp_bytes)} of it temporary` : ', nothing temporary'}${who}`
   }
   const label = (r: 'own' | 'all', s: StorageSum) => `Empty ${r === 'own' ? 'temp folder' : 'all temp folders'} (${s.measured_at ? size(s.temp_bytes) : 'measuring…'})`
