@@ -1,0 +1,48 @@
+# Temp folders and storage sizes
+
+| Part | Code |
+|---|---|
+| The rule, making, deleting | `temp_folders.rs` |
+| Measuring, and the numbers kept for ten minutes | `storage.rs` |
+| `orgtree_storage` for agents | `tools/storage.rs`, rights in `domain/tool_groups.rs` `allows_call` |
+| The org's shared one in Org settings | `http/temp_folder.rs`, `canvas/tempfolder.tsx` |
+| The data move | `apps/desktop/main/datalocation.ts` `isTempFolderPath` |
+| What agents are told | `runtime/identity.rs` `TEMP_FOLDERS` |
+
+## What is one
+
+`temp` directly in `scratch/<org>/<folder>` or `scratch/<org>/_teams/<id>`, whoever made it and when (USER 2026-12-31
+14:48:46Z mde0aee2a55dc). On Windows in any spelling of upper and lower case, because it is one folder there. A file of
+that name is not one. Nothing is stored about it. The desktop has the same rule in TypeScript, because the engine does
+not run while the data moves.
+
+It is made with the shared `AGENTS.md`, when an agent is hired, and at each load of a live agent's launch settings.
+
+## Deleting
+
+1. Every folder from the data folder down to `temp` must be a plain folder. If one is a link, nothing is touched.
+2. `temp` is renamed into `<data>/temp-trash/<random>`. That takes a moment for any size.
+3. A background task deletes the trash, one folder at a time. `remove_dir_all` removes links and does not follow them.
+
+Windows refuses to rename a folder with a file open below it. Then the folders below are tried one by one, and only what
+is really held stays. A folder on another disk than the data uses `.orgtree-temp-trash` beside itself.
+
+**Retiring** writes `temp_folder_due:<agent>` to `ot.kv` in the retirement's own transaction. `sweep` works through these
+rows after the retirement, a minute later if something was held open, at the engine's start and every hour. So a crash
+forgets nothing, and agents retired before this version keep theirs. The agent's row is locked while its folder is moved:
+a rehire waits, and then the row is dropped without deleting. A folder that a live agent uses as well (the name of a
+renamed or deleted agent can be taken again) is left alone.
+
+Shared folders are never deleted by a retirement (USER 14:41:45Z m19da2725db91 "Only when I empty them"). A deleted
+organization takes all of its own with it (USER 14:45:54Z m62bba289446a), after its folders are in `deleted/`.
+
+## Who leaves them out
+
+Backups (names read from the disk for each organization, plus `temp-trash`), the sizes shown for a backup, exports and
+duplicates and their estimate, the data move, and the cleanup of unfinished uploads at the start. Templates carry only
+`AGENTS.md` files.
+
+## Measuring
+
+One walk at a time in the whole engine. A call waits a while and gets what is known by then; the rest goes on. The
+numbers are kept in memory only. Emptying drops the numbers of the folders it changed.

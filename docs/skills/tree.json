@@ -2559,6 +2559,7 @@
     "tool-context-inspect",
     "tool-read-transcript",
     "tool-read-scratch",
+    "tool-storage",
     "visibility",
     "reading-reports",
     "tool-files",
@@ -2777,6 +2778,35 @@
    "see_also": [
     "visibility",
     "reading-reports"
+   ]
+  },
+  {
+   "path": "orgtree-working/inspection/tool-storage",
+   "name": "orgtree-tool-storage",
+   "level": 3,
+   "kind": "tool",
+   "covers": [
+    "orgtree_storage"
+   ],
+   "tool_group": "inspection",
+   "purpose": "Sizes of working folders, and emptying temp folders.",
+   "must_cover": [
+    "both actions and their scopes",
+    "that large folders are measured in the background",
+    "who may see and who may empty what",
+    "a minimal correct example call"
+   ],
+   "sources": [
+    "engine/rs/orgtree-engine/src/tools/storage.rs",
+    "engine/rs/orgtree-engine/src/storage.rs",
+    "engine/rs/orgtree-engine/src/temp_folders.rs"
+   ],
+   "writer": "data-move-opus",
+   "status": "fixed",
+   "registered": false,
+   "see_also": [
+    "scratch-folder",
+    "visibility"
    ]
   },
   {
@@ -3113,6 +3143,7 @@
     "what the folder is and who can read it",
     "standing notes delivered each session",
     "identity files not to edit",
+    "the temp folder: what belongs there and what happens to it",
     "native personal/team/shared folder actions and distinct creation rules"
    ],
    "sources": [
@@ -6437,7 +6468,8 @@
    "must_cover": [
     "each field",
     "one save vs immediate tabs",
-    "shared scratch folder button independent of Save"
+    "shared scratch folder button independent of Save",
+    "the shared temp folder: its size and Empty"
    ],
    "sources": [
     "apps/desktop/renderer/src/App.tsx:3127-3155",
@@ -6456,6 +6488,10 @@
     {
      "file": "apps/desktop/renderer/src/App.tsx",
      "label": "Organization folder"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/tempfolder.tsx",
+     "label": "Temporary files"
     },
     {
      "file": "apps/desktop/renderer/src/App.tsx",

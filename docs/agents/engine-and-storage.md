@@ -183,6 +183,10 @@ The registries kept in files (`client_tokens`, `live_feed/tokens`, `remote/store
 
 - **`backup/` and the helper `engine/rs/orgtree-backup` save the data folder while it is in use.** Database files are always read in full, files are asked for their own size and date, and only the run's last snapshot makes a backup. Rules and why: [backups](../rust-engine/backups.md). [verified: `backup/*.rs`, `orgtree-backup/tests/helper.rs`; 2026-12-29]
 
+## Temp folders (2026-12-31)
+
+- **A top-level `temp` in a working or shared folder is thrown away: name and place alone decide.** Deleting moves it aside first and never follows a link; the desktop's data move has the same rule in TypeScript (`isTempFolderPath`), so change both. [temp folders](../rust-engine/temp-folders.md). [decided: user 2026-12-31 mde0aee2a55dc; verified: `temp_folders.rs`, `main/datalocation.ts`; 2026-12-31]
+
 ## Moved from AGENTS.md (2026-11-25)
 
 These entries were moved verbatim from the root AGENTS.md to keep it under its size cap; AGENTS.md keeps a summary and a pointer here.

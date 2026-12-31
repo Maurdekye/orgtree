@@ -97,6 +97,8 @@ Left out: what Orgtree makes again (`NOT_SAVED`), `node_modules`, `__pycache__` 
 `CACHEDIR.TAG`. A folder that is only called `target` may be someone's work and stays in. `install.json` is left out so
 that a restored installation gets an id of its own.
 
+The temp folders are left out too ([temp folders](temp-folders.md)): by their place, read from the disk for each organization.
+
 Leaving out an organization leaves out its folders and its agents' CLI conversations. The database is one piece, so its
 chats, tickets and settings are always in.
 

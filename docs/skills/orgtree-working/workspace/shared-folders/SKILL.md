@@ -22,6 +22,8 @@ Organization templates may optionally seed shared, team/project and personal AGE
 
 The engine creates shared folders and a header-only `AGENTS.md` when missing, including existing folders at startup or first use. It never overwrites an existing file, even an empty one. A writable seat may create, change and delete files there without a separate folder grant. A read-only seat can read them. Retiring a team root does not delete its workspace. Read the session's effective access rather than inferring write permission solely from a path appearing in a prompt.
 
+Each of these folders has a `temp` folder for throwaway files such as build caches. It is left out of backups, and anybody who may write there can delete from it at any time, so keep nothing there that is still needed. What belongs in it: [orgtree-scratch-folder](../scratch-folder/SKILL.md).
+
 Your own scratch is your working folder; its writes also depend on your scope and tools. For native note loading and generated files, see [orgtree-scratch-folder](../scratch-folder/SKILL.md).
 
 ## Which standing notes you inherit

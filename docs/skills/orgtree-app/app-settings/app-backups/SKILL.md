@@ -34,6 +34,7 @@ The database (chats, tickets, agents, settings), the agents' folders and shared 
 - the sign-in and conversations that a CLI keeps in the user's own folder (the default login, such as `~/.claude`)
 - logs, and folders that programs make again, such as `node_modules`
 - the files and CLI conversations of organizations that the user left out; their chats, tickets and settings are in it, because the database is saved as a whole
+- the `temp` folders of agents, teams, projects and orgs, which are for files that can be made again
 
 A run counts as a backup only after what was written has been read back. If a stored piece turns out to be damaged, Orgtree makes no new backup in that folder and deletes nothing there; the user checks the disk and chooses a new folder.
 

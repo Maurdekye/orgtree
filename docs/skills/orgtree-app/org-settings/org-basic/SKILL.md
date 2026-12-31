@@ -41,6 +41,12 @@ charter; keep unsaved edits as they are. Browser/phone and older shells omit
 the group. Personal scratch and each agent's own-led team folder remain in
 that agent's Open submenu.
 
+The **Shared temp folder** group shows how much the org's shared `temp` folder
+holds and has **Empty…**, which asks first and deletes at once, independent of
+Save. Files in use stay. It is the only temp folder with a button: agents
+empty their own and those below them with `orgtree_storage`. The group is
+missing when a remote org's engine is older than this feature.
+
 | Control | Key | Default | Effect and limits |
 | --- | --- | --- | --- |
 | Top-level grant cap | `org:max_top_grant` | 1,000 | Bounds increases to a top-level agent's grant. Lowering it preserves existing grants above the cap and returns a warning naming them. UI minimum 1, step 1; storage also supports 0 as uncapped, this form requires at least 1. Negative values are ignored. |

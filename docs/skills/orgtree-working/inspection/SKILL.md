@@ -24,5 +24,6 @@ Seeing the org: the chart, agent state, transcripts and scratch folders, within 
 - [orgtree-tool-read-transcript](tool-read-transcript/SKILL.md): Read the recent conversation of yourself or a descendant.
 - [orgtree-tool-read-reply-source](tool-read-reply-source/SKILL.md): Exact bounded canonical source windows for verified selection replies.
 - [orgtree-tool-read-scratch](tool-read-scratch/SKILL.md): Browse or read the working folder of yourself or a descendant.
+- [orgtree-tool-storage](tool-storage/SKILL.md): Sizes of working folders, and emptying temp folders.
 
 For another topic, return to the category above. References to another category use its skill name and breadcrumb; open that category to locate them.

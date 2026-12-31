@@ -180,6 +180,18 @@ The **Logo** picker accepts a static PNG/JPEG/WebP up to 5 MiB and 16 million pi
 
 **Hire defaults** sets future agents' folders, visibility, permission mode, native/Orgtree/MCP tools, account and supported fast-mode defaults. It is not a bulk rewrite of existing saved agent settings. Removing/downgrading org folder holdings does restrict existing effective grants; adding the holding back does not automatically restore revoked grants. Those changes commit when the folder/mode click completes; read returned warnings. Unrelated setting changes do not resend folder grants.
 
+### Temp folders
+
+Every agent's working folder, every team's and project's shared folder and every organization's shared folder has a folder called **temp**. Agents are told to keep there what the work doesn't need: build caches, logs of short runs, screenshots taken only to look at something, downloads that can be fetched again, test databases, one-off scripts and the like. Notes, results and files they sent to you don't belong there.
+
+- A folder called `temp` directly in one of these folders is always treated this way, also when an agent made it itself before this version. A `temp` folder further down, for example inside a project, is an ordinary folder.
+- **When an agent is retired, its temp folder is deleted.** The rest of its folder stays.
+- The shared ones stay until somebody empties them. **Org settings > General > Shared temp folder** shows the size of the organization's and has an **Empty…** button. For the others, ask an agent, or delete the files yourself in a file manager.
+- Deleting an organization deletes all its temp folders.
+- Backups, exports and copies leave them out, and so does moving the data folder: they stay in the old folder.
+
+Agents can also see how much room the working folders take, and empty their own temp folder or those of the agents below them.
+
 ### Backups
 
 **App settings > Backups** saves Orgtree's whole data folder every night to a folder you choose, while you and your agents keep working. Choose another disk than the one with your data. After the first backup, only what changed is stored again.
@@ -190,7 +202,7 @@ The **Logo** picker accepts a static PNG/JPEG/WebP up to 5 MiB and 16 million pi
 
 **Open…** on a saved backup lets you check it, copy single files out, or bring everything or only the database back. A restore never writes over the data in use, and all organizations start stopped afterwards. An organization's files can be left out; its chats, tickets and settings are always saved.
 
-Not in a backup: project folders outside Orgtree's data folder, and the sign-ins and conversations that a CLI keeps in your own user folder.
+Not in a backup: the [temp folders](#temp-folders) of agents, teams and organizations, project folders outside Orgtree's data folder, and the sign-ins and conversations that a CLI keeps in your own user folder.
 
 Before an update that changes the database, Orgtree also copies the database, so that **Go back…** can undo the update.
 
