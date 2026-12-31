@@ -4233,7 +4233,7 @@ button.project-slots-badge, button.project-listeners-badge, button.project-queue
 .project-dead-letters .dead-summary { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .project-dead-letters .dead-summary .spacer { flex: 1; }
 .project-dead-letters .dead-summary button[data-action], .project-dead-letters .dead-drop button { flex: none; font-size: 11px; padding: 2px 8px; }
-.project-dead-letters .dead-from { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.project-dead-letters .dead-from { min-width: 0; margin: -3px 0; padding: 3px 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-dead-letters .dead-sent { flex: none; font-size: 11px; white-space: nowrap; }
 .project-dead-letters .dead-text { margin: 5px 0 4px; font-size: 13px; color: var(--ink); }
 .project-dead-letters .dead-text .turn-mail-body > :first-child { margin-top: 0; }
