@@ -1,7 +1,8 @@
 import { plainMd } from './markdownmath'
 import { getDocument } from '../api'
-import { SelectionReplyPreview } from './selectionpreview'
-import type { SelectionSnapshot, SourceIdentity } from '../replySelection'
+import { PassageQuotes } from './selectionpreview'
+import type { PassageQuote } from './selectionpreview'
+import type { SelectionSnapshot } from '../replySelection'
 import { replyContext, MAX_REPLY_QUOTE } from '../eventReply'
 import type { ReplyContext } from '../eventReply'
 import { decodeEventRow, record } from '../events/decode'
@@ -13,7 +14,7 @@ import { copyToClipboard, useCopyFeedback } from './contextmenu'
 import type { ContextMenuHandle, MenuEntry } from './contextmenu'
 import { MAIL_COPY_FAILED, fetchMailRowForCopy, resolveFullMailCopyText } from './copytext'
 import { senderMenuAction } from './objectactions'
-import { ReplyPreview, ReplyPreviewDisclosure, ReplyPreviewFrame } from './replypreview'
+import { ReplyPreview, ReplyPreviewDisclosure, ReplyPreviewFrame, useReplyPassage } from './replypreview'
 import { RefChip, resolveRef } from './reflinks'
 import type { RefWorld, ResolvedRef } from './reflinks'
 import type { TypedRef } from './workrefs'
@@ -157,14 +158,37 @@ export function MailReplyPreview({ row, org, world, onOpen, replyAvailable, onLo
   const toast = useCopyFeedback()
   const nodeNav = useAgentNavRegistry()
   const objectNav = useObjectNavRegistry()
-  if (row.replies?.length) {
-    const replies = row.replies.slice(0, 50)
-    return <ReplyPreviewDisclosure count={replies.length}>{visible => <>
-      {replies.slice(0, visible).map((reply, i) =>
-        <MailReplyPreview key={i} row={{ reply_to: reply }} org={org} world={world} onOpen={onOpen}
-          replyAvailable={replyAvailable} onLocateReply={onLocateReply} locateMail={locateMail} describeMail={describeMail} />)}
-    </>}</ReplyPreviewDisclosure>
+  const chatPassage = useReplyPassage()
+  /** the passage a stored reply quotes, or null when it answers a whole message or item */
+  const passageOf = (one: ReplyRow): PassageQuote | null => {
+    const chat = replyContext(one.reply_to)
+    if (chat) return chat.selection ? chatPassage(chat, { onLocate: () => onLocateReply?.(chat) }) : null
+    const stored = record(one.reply_to) ? one.reply_to : null, reply = recordedMailReply(one, org)
+    const snapshot = stored && record(stored.selection) && stored.selection.version === 1 && typeof stored.selection.excerpt === 'string'
+      && record(stored.selection.selector) ? stored.selection as unknown as SelectionSnapshot : null
+    if (!snapshot || !reply?.id || !['mail', 'document', 'work_item'].includes(reply.kind)) return null
+    const target = reply.ref ? resolveRef(reply.ref, world ?? { org, handles: new Set() }) : null
+    const open = target?.outcome === 'ready' && onOpen ? () => onOpen(target) : undefined
+    const home = reply.ref?.org ?? org
+    return { snapshot,
+      target: reply.kind === 'work_item' ? { kind: 'work_item', org: home, slug: reply.id } : { kind: reply.kind as 'mail' | 'document', org: home, id: reply.id },
+      ...(reply.kind === 'mail' ? { sender: reply.from || undefined } : { title: reply.title || undefined }),
+      onLocate: (reply.kind === 'mail' && locateMail ? locateMail(reply.id, reply.from, open) : null) ?? open }
   }
+  if (row.replies?.length) {
+    const replies = row.replies.slice(0, 50).map(reply_to => ({ reply_to }))
+    const whole = replies.filter(one => !passageOf(one)), passages = replies.map(passageOf).filter(p => p !== null)
+    return <>
+      <ReplyPreviewDisclosure count={whole.length}>{visible => <>
+        {whole.slice(0, visible).map((one, i) =>
+          <MailReplyPreview key={i} row={one} org={org} world={world} onOpen={onOpen}
+            replyAvailable={replyAvailable} onLocateReply={onLocateReply} locateMail={locateMail} describeMail={describeMail} />)}
+      </>}</ReplyPreviewDisclosure>
+      <PassageQuotes quotes={passages} />
+    </>
+  }
+  const passage = passageOf(row)
+  if (passage) return <PassageQuotes quotes={[passage]} />
   const chat = replyContext(row.reply_to)
   const reply = recordedMailReply(row, org)
   if (chat) return <ReplyPreview reply={chat} sender={chat.sender || reply?.from || undefined}
@@ -177,15 +201,6 @@ export function MailReplyPreview({ row, org, world, onOpen, replyAvailable, onLo
     : !reply.kind || reply.kind === 'mail' ? reply.id : ''
   const here = quotedMail && locateMail
     ? locateMail(quotedMail, reply.from, target?.outcome === 'ready' && onOpen ? () => onOpen(target) : undefined) : null
-  const stored=record(row.reply_to)?row.reply_to:null
-  const selection=stored&&record(stored.selection)&&stored.selection.version===1&&typeof stored.selection.excerpt==='string'&&record(stored.selection.selector)
-    ? stored.selection as unknown as SelectionSnapshot : null
-  if(selection&&reply.id&&['mail','document','work_item'].includes(reply.kind)) {
-    const identity:SourceIdentity=reply.kind==='work_item'?{kind:'work_item',org:reply.ref?.org??org,slug:reply.id}
-      :{kind:reply.kind as 'mail'|'document',org:reply.ref?.org??org,id:reply.id}
-    return <SelectionReplyPreview target={identity} snapshot={selection}
-      onLocate={here ?? (target?.outcome==='ready'&&onOpen?()=>onOpen(target):undefined)} />
-  }
   if(target?.ref.kind==='doc')return <PresentationReply reply={reply} target={target} world={world??{org}} onOpen={onOpen}/>
   const unavailable = here ? undefined : target?.outcome === 'absent'
     ? 'Reply to a message or item that is no longer available; quoted context is retained.'
