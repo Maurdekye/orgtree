@@ -53,7 +53,7 @@ import { useTranscriptSelectionHold } from './selectionhold'
 import { selectionReplyContext, displayReplyWire } from '../eventReply'
 import { useObjectComposer } from './composerobjects'
 import type { ReplyContext } from '../eventReply'
-import { ReplyPreview, ReplyPreviewDisclosure, ReplySourceProvider } from './replypreview'
+import { ReplyPassages, ReplyPreview, ReplyPreviewDisclosure, ReplySourceProvider } from './replypreview'
 import { indexReplySources, ReplySourceContent } from './replysource'
 import { CopyFeedback, copyToClipboard, openFallbackObjectMenu, useContextMenu, useCopyFeedback } from './contextmenu'
 import { desktop } from '../desktop'
@@ -2740,10 +2740,22 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
     }
   }
   const locateReply = useCallback((r: ReplyContext) => locateReplyHandler.current(r), [])
+  const wholeReplies = replyTargets.filter(r => !r.selection)
   const renderReply = (wire: unknown) => {
     const context = replyContext(wire)
     return context && <ReplyPreview reply={context} available={replyAvailable(context)} onLocate={() => locateReply(context)}
       presentationTitle={context.docId?(node.documents??[]).find(d=>d.id===context.docId)?.title:undefined}/>
+  }
+  const documentTitle = (id: string) => (node.documents ?? []).find(d => d.id === id)?.title
+  /** a sent reply's whole messages, folded as before, then its quoted passages in one block */
+  const renderReplies = (wires: unknown[]) => {
+    const passages = wires.map(replyContext).filter((r): r is ReplyContext => !!r?.selection)
+    const whole = wires.filter(w => !replyContext(w)?.selection)
+    return <>
+      <ReplyPreviewDisclosure count={whole.length}>{visible =>
+        whole.slice(0, visible).map((r, i) => <div key={i}>{renderReply(r)}</div>)}</ReplyPreviewDisclosure>
+      <ReplyPassages replies={passages} onLocate={locateReply} titleOf={documentTitle} />
+    </>
   }
   // №11: which door the last send went through. It is a RECEIPT, not a state —
   // it answers "where did that message just go", and that answer goes stale the
@@ -4434,10 +4446,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
                 {collapsed ? collapsedStubForMessage(m) : <>
                   {gap && <div className="msg sys" data-reply-event="" data-streamer-structured="">— {gap} later —</div>}
                   {/* a sent multi-reply folds as the sent previews do (UX symmetry #37) */}
-                  {first && (m.replies?.length
-                    ? <ReplyPreviewDisclosure count={m.replies.length}>{visible =>
-                      m.replies!.slice(0, visible).map((r, i) => <div key={i}>{renderReply(r)}</div>)}</ReplyPreviewDisclosure>
-                    : renderReply(m.reply_to))}
+                  {first && (m.replies?.length ? renderReplies(m.replies) : renderReply(m.reply_to))}
                   <Msg systemPart m={m} slug={slug} nid={node.id} onMailLink={onMailLink}
                     onWorkLink={onWorkLink} refs={deskRefs}
                     reactionsByMailId={reactionsByMailId}
@@ -4667,12 +4676,14 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
       {/* №13: the composer is present under EVERY tab — finding a wrong number
           on the inbox or docket tab shouldn't cost your place to say so */}
       {replyMenu.node}
-      <ReplyPreviewDisclosure count={replyTargets.length} counted>{visible => <>
-        {replyTargets.slice(0, visible).map(r => <ReplyPreview key={`${r.agent}/${r.generation}/${r.eventId}/${r.mailId ?? ''}/${r.docId ?? ''}/${JSON.stringify(r.selection?.selector)}`} reply={r} available={replyAvailable(r)}
+      <ReplyPreviewDisclosure count={wholeReplies.length} counted>{visible => <>
+        {wholeReplies.slice(0, visible).map(r => <ReplyPreview key={`${r.agent}/${r.generation}/${r.eventId}/${r.mailId ?? ''}/${r.docId ?? ''}/${JSON.stringify(r.selection?.selector)}`} reply={r} available={replyAvailable(r)}
           onLocate={() => locateReply(r)} onRemove={() => setReplyTargets(replyTargets.filter(x => x !== r))}
           presentationTitle={r.docId?(node.documents??[]).find(d=>d.id===r.docId)?.title:undefined}/>) }
       </>}</ReplyPreviewDisclosure>
-      {replyTargets.length > 1 && <button className="link" onClick={() => setReply(null)}>Cancel all replies</button>}
+      <ReplyPassages replies={replyTargets.filter(r => r.selection)} onLocate={locateReply} titleOf={documentTitle}
+        onRemove={r => setReplyTargets(replyTargets.filter(x => x !== r))} onClear={() => setReplyTargets(wholeReplies)} />
+      {wholeReplies.length > 1 && <button className="link" onClick={() => setReply(null)}>Cancel all replies</button>}
       {histUndelivered && <div className="dim composer-history-note" role="status">
         recalled from history - this message was never sent
       </div>}
@@ -5524,7 +5535,7 @@ export const Msg = memo(function Msg({ m, slug, nid, onMailLink, onWorkLink, ref
   const fb = fileBase(slug, nid)
   const eventId = /^e[1-9]\d*$/.test(m.event_id??'') ? m.event_id : m.seq && m.seq>0 ? `e${m.seq}` : undefined
   const selectText = (child:ReactNode, shown=m.text, offset=0) => <TranscriptSelection org={slug} agent={nid} eventId={eventId}
-    part={{part:'text'}} text={m.text} partial={m.truncated} shown={shown} offset={offset}>{child}</TranscriptSelection>
+    part={{part:'text'}} sender={m.role === 'assistant' ? nid : undefined} text={m.text} partial={m.truncated} shown={shown} offset={offset}>{child}</TranscriptSelection>
   const selectThought = (child:ReactNode, shown=m.thinking??'', offset=0) => <TranscriptSelection org={slug} agent={nid} eventId={m.thinking_event_id??eventId}
     part={{part:'thinking'}} text={m.thinking??''} shown={shown} offset={offset}>{child}</TranscriptSelection>
   const orderedBlocks = m.content_blocks?.length ? m.content_blocks.map((block, index) => {

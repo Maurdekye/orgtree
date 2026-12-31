@@ -120,6 +120,7 @@ export function selectionReplyContext(draft: SelectionDraft, desk: EventSourceRe
     : 'kind' in target && target.kind==='mail' ? target.id : undefined
   return {...identity,quote:draft.snapshot.excerpt.slice(0,MAX_REPLY_QUOTE),selection:draft.snapshot,
     ...(mailId ? {mailId}:{}),
+    ...(draft.sender ? {sender:draft.sender}:{}),
     ...(typeof target==='object' && 'kind' in target && (target.kind==='document' || target.kind==='presentation') ? {docId:target.id}:{}),
     ...(typeof target==='object' && 'kind' in target && target.kind==='work_item' ? {workItemId:target.slug}:{})}
 }

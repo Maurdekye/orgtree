@@ -34,7 +34,7 @@ function server(t: TestContext, state = 'exact') {
     const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } })
     if (url.includes('/reply-source')) return json({ text: 'x', sha256: 'b', revision: 2, projection: 'source-v1', unit: 'unicode-scalar',
       offset: 0, next_offset: null, total_scalars: 1, location: { state, ...(state === 'exact' ? { start: 0, end: 1 } : {}) } })
-    if (/work-item/.test(url)) return json({ items: [{ slug: 'sound', title: 'Sound for level one', status: 'open' }] })
+    if (/work-item/.test(url)) return json({ references: [{ slug: 'sound', title: 'Sound for level one', status: 'open' }] })
     if (/document/.test(url)) return json({ id: 'scope', title: TITLE, body: '', documents: [{ id: 'scope', title: TITLE }] })
     return json({})
   }) as typeof fetch

@@ -260,7 +260,7 @@ export function MailMessage({ row, profile, slug, nid, world: orgWorld, onOpen, 
             _segments_for's mail rows), it was simply never rendered. */}
         {!annotation && <MailReplyPreview row={row} org={slug} world={world} onOpen={onOpen}
           replyAvailable={replyAvailable} onLocateReply={onLocateReply} />}
-        {!annotation && row.id ? <ReplySelectionSurface source={{org:slug,target:{kind:'mail',org:slug,id:row.id},part:{part:'mail.body'},text:row.body}}>{feedBody ?? card(row, true, "body")}</ReplySelectionSurface> : feedBody ?? card(row, true, "body")}<SegmentAttachments values={row.attachments} slug={slug} nid={nid}/>
+        {!annotation && row.id ? <ReplySelectionSurface source={{org:slug,target:{kind:'mail',org:slug,id:row.id},part:{part:'mail.body'},text:row.body,sender:row.from}}>{feedBody ?? card(row, true, "body")}</ReplySelectionSurface> : feedBody ?? card(row, true, "body")}<SegmentAttachments values={row.attachments} slug={slug} nid={nid}/>
         {!annotation && effectiveReactions && effectiveReactions.length > 0 && (
           <div className="turn-mail-reactions">
             <ReactionBar reactions={effectiveReactions} compact readonly />

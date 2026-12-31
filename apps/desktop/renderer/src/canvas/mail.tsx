@@ -1,7 +1,7 @@
 import { ReplySelectionSurface } from './replyselection'
 import { plainMd } from './markdownmath'
 import { useSelectionComposer } from './selectioncomposer'
-import { SelectionDrafts, SelectionReplyPreview } from './selectionpreview'
+import { PassageQuotes, SelectionDrafts } from './selectionpreview'
 import { appendSelection } from '../replySelection'
 import type { SelectionDraft, SelectionTarget } from '../replySelection'
 import { MentionLanding } from './mentionlanding'
@@ -1351,7 +1351,7 @@ export function MailMessageBody({ m, standalone = false, org, refs, mdBase, send
       && attachmentOnlyBody((decoded.event as { body?: unknown }).body, m.attachments))
   return <>
     <MailReplyPreview row={m} org={org ?? refs?.world.org ?? ''} world={refs?.world} onOpen={refs?.onOpen} locateMail={locateMail} describeMail={describeMail} />
-    <ReplySelectionSurface source={{org:org ?? refs?.world.org ?? '',target:{kind:'mail',org:org ?? refs?.world.org ?? '',id:m.id ?? ''},part:{part:'mail.body'},text:m.body}}>
+    <ReplySelectionSurface source={{org:org ?? refs?.world.org ?? '',target:{kind:'mail',org:org ?? refs?.world.org ?? '',id:m.id ?? ''},part:{part:'mail.body'},text:m.body,sender:m.from}}>
     {filesOnly ? null : decoded.kind === 'legacy'
     ? <RefMdBody className={'mailer-body md' + (standalone && isMailNotice(m) ? ' event-notice' : '')} html={md(m.body, mdBase?.(m) || undefined)}
         world={world} onOpen={refs?.onOpen} />
@@ -2067,8 +2067,7 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
           <div style={{ whiteSpace: 'pre-wrap' }}>{saved.draft}</div>
           {saved.attached.length > 0 && <ul>{saved.attached.map((file, index) => <li key={index}>{file.name} · {fmtBytes(file.bytes)}</li>)}</ul>}
           {saved.object && <ObjectReplyDraft target={saved.object} />}
-          {saved.selections.map((selection, index) => <SelectionReplyPreview key={index}
-            target={selection.target} snapshot={selection.snapshot} />)}
+          <PassageQuotes all quotes={saved.selections} />
           <p className="dim">{occupied() ? 'Send or clear the current draft before restoring this reply.' : 'Restoring fills this box without sending.'}</p>
           <button type="button" className="mail-reply-restore" disabled={occupied()}
             onClick={() => restoreSelectionReply(saved)}>Restore reply</button>

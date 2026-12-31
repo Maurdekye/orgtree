@@ -8,7 +8,9 @@ import { captureSelectionComposer } from './selectioncomposer'
 import { selectedSourceRange } from './selectionmap'
 import { textSelectionMenuEntries, useContextMenu, useCopyFeedback } from './contextmenu'
 
-export type SelectionSource = { org: string; target: SourceIdentity; part: SourcePart; text: string; format?: 'markdown' | 'plain'; offset?: number; shown?: string; partial?:boolean }
+export type SelectionSource = { org: string; target: SourceIdentity; part: SourcePart; text: string; format?: 'markdown' | 'plain'; offset?: number; shown?: string; partial?:boolean
+  /** who wrote the text, for the quote's heading */
+  sender?: string }
 
 const SelectionTextContext=createContext<SelectionSource|null>(null)
 /** Typed mail fields may expose only the canonical body's visible prefix. */
@@ -48,7 +50,8 @@ export function ReplySelectionSurface({ source, children }: { source: SelectionS
           const expected_sha256=current.sha256
           const selector = { ...captured.part, projection: 'source-v1' as const, unit: 'unicode-scalar' as const,
             expected_sha256, start: mapped.start, end: mapped.end }
-          stage({ target: captured.target, selection: selector, snapshot: selectionSnapshot(captured.text, selector, current.revision) })
+          stage({ target: captured.target, selection: selector, snapshot: selectionSnapshot(captured.text, selector, current.revision),
+            ...(captured.sender ? { sender: captured.sender } : {}) })
         }).catch(error => feedback?.([error instanceof Error ? error.message : String(error)]))
       } },
       ...textSelectionMenuEntries(anchor, selectedText, feedback),

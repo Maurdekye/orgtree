@@ -8,7 +8,8 @@ export type SelectionSelector = SourcePart & { projection: 'source-v1'; unit: 'u
 export type SelectionSnapshot = { version: 1; selector: SelectionSelector; revision: unknown;
   excerpt: string; prefix: string; suffix: string; state: 'exact' }
 export type SelectionTarget = { target: SourceIdentity; selection: SelectionSelector }
-export type SelectionDraft = SelectionTarget & { snapshot: SelectionSnapshot }
+/** `sender` names the quoted message's author on screen; it is never sent. */
+export type SelectionDraft = SelectionTarget & { snapshot: SelectionSnapshot; sender?: string }
 export type SourceWindow = { text: string; sha256: string; revision: unknown; projection: 'source-v1'; unit: 'unicode-scalar';
   offset: number; next_offset: number | null; total_scalars: number; location?: { state: 'exact' | 'relocated' | 'changed' | 'unavailable'; start?: number; end?: number } }
 

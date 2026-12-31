@@ -10018,8 +10018,37 @@ html.mobile .popout-button { display: none; }
   font-size: 11px; color: var(--dim);
 }
 .reply-preview-head > svg { flex: none; }
-/* the composer's remove control is the one thing at the far end */
-.reply-preview-head > button[aria-label="Remove reply"] { margin-left: auto; }
+/* the composer's remove control is the one thing at the far end: the same small x as the one that floats over a quoted card
+   (USER 2026-12-31). Doubled class: panels style every button in them. */
+.reply-preview.reply-preview > .reply-preview-head > button[aria-label="Remove reply"], .reply-preview.reply-preview .passage-row > .reply-preview-remove {
+  position: static; flex: none; min-height: 0; margin: 0 -4px 0 auto; padding: 0 5px; border: 0; background: transparent;
+  color: var(--dim); font-size: 14px; line-height: 1; cursor: pointer;
+}
+.reply-preview.reply-preview > .reply-preview-head > button[aria-label="Remove reply"]:hover, .reply-preview.reply-preview .passage-row > .reply-preview-remove:hover { color: var(--ink-strong); }
+/* "and N more", "Show all", "Clear all": text links (there is no global .link rule, so they drew as grey buttons) */
+button.reply-disclosure.reply-disclosure.reply-disclosure {
+  width: auto; min-height: 0; margin-top: 0; margin-bottom: 5px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  color: var(--dim); font-size: 11px; line-height: 1.4; text-decoration: underline; text-underline-offset: 2px; cursor: pointer;
+}
+button.reply-disclosure.reply-disclosure.reply-disclosure:hover { color: var(--ink-strong); }
+/* A QUOTED PASSAGE (canvas/selectionpreview.tsx): the normal reply's frame; the source's name shortens, the x and Clear all stay */
+.reply-preview-head:has(> .passage-from) { flex-wrap: nowrap; }
+.passage-from { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.passage-from b { font-weight: 600; color: var(--ink); }
+.reply-preview blockquote.selection-excerpt.whole { display: block; max-height: 12rem; overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+button.reply-disclosure.reply-disclosure.reply-disclosure.passage-clear { flex: none; margin: 0 0 0 auto; }
+.passage-list { margin-top: 3px; margin-bottom: 4px; }
+.passage-list > .reply-disclosure { display: block; }
+.passage-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0 6px; padding: 2px 0; }
+.reply-preview.reply-preview .passage-text {
+  flex: 1 1 0; width: auto; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none;
+  color: var(--ink); font: inherit; line-height: 1.45; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.reply-preview.reply-preview button.passage-text { cursor: pointer; }
+.reply-preview.reply-preview button.passage-text:hover { color: var(--ink-strong); text-decoration: underline; text-underline-offset: 2px; }
+.passage-source { display: inline-block; max-width: 45%; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; color: var(--dim); font-weight: 600; }
+.passage-note:empty { display: none; }
+.passage-row > .passage-note { flex: 1 0 100%; font-size: 11px; }
 .reply-preview > :not(.reply-preview-head) { margin-left: 9px; margin-right: 9px; }
 .reply-preview > .dim { display: block; margin-bottom: 5px; font-size: 11px; }
 .reply-preview-jump {

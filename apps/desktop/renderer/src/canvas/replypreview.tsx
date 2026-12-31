@@ -1,5 +1,6 @@
 import { plainMd } from './markdownmath'
-import { SelectionReplyPreview } from './selectionpreview'
+import { PassageQuotes } from './selectionpreview'
+import type { PassageQuote } from './selectionpreview'
 import { cloneElement, createContext, isValidElement, useContext, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactNode, Ref } from 'react'
 import { createPortal } from 'react-dom'
@@ -86,14 +87,37 @@ export function ReplyPreviewFrame({ label, action, onRemove, children, unavailab
   </aside>
 }
 
+/** A reply's passage as the shared quote. Its author is the one it was picked with, or the loaded message's. */
+export function useReplyPassage(): (reply: ReplyContext, extra?: Partial<PassageQuote>) => PassageQuote {
+  const resolve = useContext(ReplySources)
+  return (reply, extra) => {
+    const source = resolve?.(reply)
+    const loaded = isValidElement<{ source?: ReplySource }>(source) ? source.props.source : undefined
+    return {
+      target: reply.workItemId ? { kind: 'work_item', org: reply.org, slug: reply.workItemId }
+        : reply.docId ? { kind: 'document', org: reply.org, id: reply.docId }
+        : { source_event_ref: { org: reply.org, agent: reply.agent, generation: reply.generation, eventId: reply.eventId },
+          ...(reply.mailId ? { mail_id: reply.mailId } : {}) },
+      snapshot: reply.selection!, sender: replySourceSender(loaded, reply), ...extra,
+    }
+  }
+}
+
+/** The replies of a chat that quote a passage, in one block (canvas/selectionpreview.tsx). */
+export function ReplyPassages({ replies, onLocate, onRemove, onClear, titleOf, sender }: {
+  replies: ReplyContext[]; onLocate: (reply: ReplyContext) => void; onRemove?: (reply: ReplyContext) => void; onClear?: () => void
+  titleOf?: (docId: string) => string | undefined; sender?: string
+}) {
+  const passage = useReplyPassage()
+  return <PassageQuotes onClear={onClear} quotes={replies.map(r => passage(r, { ...(sender ? { sender } : {}),
+    title: r.docId ? titleOf?.(r.docId) : undefined, onLocate: () => onLocate(r), ...(onRemove ? { onRemove: () => onRemove(r) } : {}) }))} />
+}
+
 export function ReplyPreview({ reply, available, onLocate, onRemove, presentationTitle, sender: senderProp }: {
   reply: ReplyContext; available: boolean; onLocate: () => void; onRemove?: () => void
   presentationTitle?: string; sender?: string
 }) {
-  if (reply.selection) return <SelectionReplyPreview target={reply.workItemId ? {kind:'work_item',org:reply.org,slug:reply.workItemId}
-    : reply.docId ? {kind:'document',org:reply.org,id:reply.docId}
-    : {source_event_ref:{org:reply.org,agent:reply.agent,generation:reply.generation,eventId:reply.eventId},...(reply.mailId?{mail_id:reply.mailId}:{})}}
-    snapshot={reply.selection} onRemove={onRemove} onLocate={onLocate} />
+  if (reply.selection) return <ReplyPassages replies={[reply]} onLocate={onLocate} onRemove={onRemove} titleOf={() => presentationTitle} sender={senderProp} />
   if (reply.workItemId) return <ObjectReplyDraft target={{ kind: 'work_item', org: reply.org, id: reply.workItemId, title: reply.quote }} onRemove={onRemove} />
   return <EventReplyPreview reply={reply} available={available} onLocate={onLocate} onRemove={onRemove} presentationTitle={presentationTitle} sender={senderProp} />
 }

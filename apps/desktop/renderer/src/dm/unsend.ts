@@ -315,7 +315,8 @@ export function extractUnsentComposerState(
       else if (record(item.source_event_ref)) {
         target = { source_event_ref: item.source_event_ref as unknown as EventSourceRef, ...(id ? { mail_id: id } : {}) }
       } else if (id) target = { kind: 'mail', org: targetOrg, id }
-      if (target) selections.push({ target, selection: snapshot.selector, snapshot })
+      if (target) selections.push({ target, selection: snapshot.selector, snapshot,
+        ...(kind === 'mail' && typeof item.from === 'string' && item.from ? { sender: item.from } : {}) })
       continue
     }
     if ((kind === 'work_item' || kind === 'document') && id) {
