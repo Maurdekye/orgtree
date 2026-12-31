@@ -94,3 +94,21 @@ test('whatever words the reader marks, the quote shows exactly those (every word
   }
   assert.ok(checked > 300, `${checked} ranges checked`)
 })
+
+test('an indented paragraph or inner list of a list item is no code block', () => {
+  const of = (source: string, from: string, to: string, near = 256) => {
+    const start = source.indexOf(from), end = source.indexOf(to, start) + to.length
+    return passageText(snap('text', source.slice(start, end), source.slice(Math.max(0, start - near), start), source.slice(end, end + near)))
+  }
+  const steps = '1. First step\n\n    **Fix:** change the `limit` first, then **save** it\n    and **restart** the app.\n\n2. Second step'
+  assert.equal(of(steps, 'Fix:', 'change the'), 'Fix: change the')
+  assert.equal(of(steps, 'first,', 'save** it'), 'first, then save it')
+  assert.equal(of(steps, 'change the', 'restart'), 'change the limit first, then save it\nand restart')
+  const inner = '- Outer\n\n    - **Sound:** later\n    - **Theme:** now\n\nEnd.'
+  assert.equal(of(inner, 'Sound:', 'now'), 'Sound: later\n• Theme: now')
+  // the saved text is cut at 256 bytes, here just before the indentation: the list above is out of sight
+  const long = `1. ${'word '.repeat(60)}\n\n    ${'x'.repeat(230)} **Fix:** change the limit.`
+  assert.equal(of(long, 'Fix:', 'change', 256), 'Fix: change')
+  // indented code stays as typed when nothing above makes it part of a list
+  assert.equal(of('Look:\n\n    a = b**2 + c**2\n\nDone.', 'b**2', 'c**2'), 'b**2 + c**2')
+})
