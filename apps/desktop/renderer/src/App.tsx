@@ -24,7 +24,7 @@ import { ownsNotifications, useWindowIdentity } from './shell/identity'
 import { restoredWindows, restoreWindowKind } from './windowlayout'
 import { desktop } from './desktop'
 import { activeAgentsOnlyForOrg, activeAgentsPreferencePatch, mergeActiveAgentsPreference } from './activeagentprefs'
-import { SharedTempFolder } from './canvas/tempfolder'
+import { StorageBlock } from './canvas/storageblock'
 import { scratchFolderAction } from './scratch-folder'
 import { RemoteFilesPanel } from './canvas/remotefiles'
 import { PortablePanel } from './canvas/portable'
@@ -3982,7 +3982,7 @@ export function SettingsPanel({ tree, toast, close, initialTab, target }: {
             </button>
           </SetRow>
         </SetGroup>}
-        <SharedTempFolder slug={tree.slug} active={tab === 'basic'} toast={toast} />
+        <StorageBlock slug={tree.slug} kind="org" active={tab === 'basic'} />
         <SetGroup title="Credits">
           <SetRow label="Top-level grant cap"
             hint="The largest grant any top-level agent may hold">

@@ -34,6 +34,13 @@ window.fetch=async (input,init)=>{
  else if(p.endsWith('/net'))data={hubs:[],identity:null}
  else if(p.includes('openrouter'))data={...empty,keys:[],models:[],tiers:[],harness:'codex'}
  else if(p.includes('langserver'))data={...empty,models:[],harness:'codex'}
+ else if(p.endsWith('/storage')){
+  const GB=1024**3,at=new Date(Date.now()-5*60000).toISOString(),sum=(bytes:number,temp:number,folders:number,temps:number,agents:number,retired:number,shared:number,working:string[]=[])=>({bytes:bytes*GB,temp_bytes:temp*GB,folders,temp_folders:temps,agents,retired,shared,measured_at:at,working})
+  const who=url.searchParams.get('node')
+  data=who===node.id?{own:sum(1.8,1.2,1,1,1,0,0,[node.id]),all:sum(24.1,12.4,17,9,14,6,3,['build-bot',node.id]),measuring:0}
+   :who?{own:sum(3.4,2.9,1,1,0,0,1),all:sum(61.7,38.2,23,12,19,11,4),measuring:0}
+   :{own:sum(0.4,0.08,1,1,0,0,1),all:sum(214.3,96.2,231,41,184,120,47,['build-bot','example-agent','reviewer']),measuring:(window as any).storageMeasuring??0}
+ }
  else if(p==='/api/host')data={platform:'win32',hostname:'Synthetic host',version:'4.4.5',engine:{version:'4.4.5',commit:'fixture'},home:'Synthetic home'}
  return new Response(JSON.stringify(data),{headers:{'content-type':'application/json'}})
 }

@@ -586,11 +586,18 @@ export const getNodeDetail = (slug: string, id: string): Promise<NodeDetail> =>
   req(`/api/orgs/${slug}/nodes/${encodeURIComponent(id)}/detail`)
 export const deleteOrg = (slug: string): Promise<{ ok: boolean }> =>
   req(`/api/orgs/${slug}`, { method: 'DELETE' })
-/** The organization's shared temp folder. `bytes` is null while it is still being measured. */
-export interface SharedTemp { path: string; bytes: number | null; files: number | null }
-export const getSharedTemp = (slug: string): Promise<SharedTemp> => req(`/api/orgs/${slug}/temp-folder`)
-export const emptySharedTemp = (slug: string): Promise<{ freed: number; at_least: boolean; left: number }> =>
-  req(`/api/orgs/${slug}/temp-folder`, { method: 'POST' })
+/** The room some folders take, `temp_bytes` of it in temp folders. `measured_at` is the oldest number in the sum, or
+ *  null while one of them was never measured. */
+export interface StorageSum { bytes: number; temp_bytes: number; folders: number; temp_folders: number; agents: number; retired: number; shared: number
+  measured_at: string | null; working: string[] }
+/** `own`: the folder of this agent, project or organization alone. `all`: with everything below it. `measuring`: folders
+ *  that are being measured now. */
+export interface Storage { own: StorageSum; all: StorageSum; measuring: number }
+const storageOf = (slug: string, node: string | undefined, what = ''): string => `/api/orgs/${slug}/storage${what}${node ? `?node=${encodeURIComponent(node)}` : ''}`
+export const getStorage = (slug: string, node?: string): Promise<Storage> => req(storageOf(slug, node))
+export const measureStorage = (slug: string, node?: string): Promise<Storage> => req(storageOf(slug, node, '/measure'), { method: 'POST' })
+export const emptyTemp = (slug: string, node: string | undefined, all: boolean): Promise<{ freed: number; at_least: boolean; left: number }> =>
+  req(storageOf(slug, node, '/empty-temp'), { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ all }) })
 export const runOp = (slug: string, body: OpRequest): Promise<OpResult> =>
   req<OpResult>(`/api/orgs/${slug}/ops`, {
     method: 'POST',

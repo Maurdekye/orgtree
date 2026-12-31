@@ -1,3 +1,4 @@
+import { StorageBlock } from './storageblock'
 import { agentSuperior, effectiveReports, isTopLevel } from './shared'
 import { watchdogActions } from './objectactions'
 import { WatchdogCountdown } from './watchdogcountdown'
@@ -1489,6 +1490,7 @@ function ProjectConfig({node,map,tree,slug,op,toast,onScratchFolder,refs,onFocus
             set(patch[key])
           }
         }} />
+      <StorageBlock slug={slug} node={node.id} kind="project" active={tab === 'project'} />
     </SettingsTabPanel>
     <SettingsTabPanel id="usage" idBase={tabId} active={tab === 'usage'}
       className="app-settings-panel agent-history-tab">
@@ -2055,6 +2057,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
           setTeamCharter={setTeamCharter} peerMail={peerMail} setPeerMail={setPeerMail}
           under={{ charter: staleKeys.includes('charter') ? <ChangedUnder value={node.charter ?? ''} /> : undefined,
             teamCharter: staleKeys.includes('teamCharter') ? <ChangedUnder value={node.team_charter ?? ''} /> : undefined }} />
+          <StorageBlock slug={slug} node={node.id} kind="agent" active={tab === 'charter'} />
         </SettingsTabPanel>
         <SettingsTabPanel id="model" idBase={tabId} active={tab === 'model'}>
         <SetRow label="Model" hint="Choose its model; switching providers starts a new conversation."><select className="model-switch" aria-label="Model tier" title={modelChoiceTitle(model, unavailable(model))}
