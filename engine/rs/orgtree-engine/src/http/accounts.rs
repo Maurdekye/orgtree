@@ -413,14 +413,11 @@ pub async fn identity(State(e): State<Arc<Engine>>, Path(id): Path<String>) -> A
         };
         let Some(exe) = exe else { return Err(ApiError::unavailable("the Antigravity CLI is not installed on this machine")) };
         crate::providers::agy_auth::user_recheck(&e);
-        match crate::providers::agy_auth::identity_for(&e, &exe, &agy_login).await {
-            Ok(who) => (true, who),
-            Err(f @ crate::providers::agy_auth::Failure::NotIsolated) => { refused = Some((f.to_string(), "not_isolated")); (false, None) }
-            Err(f @ crate::providers::agy_auth::Failure::UnsupportedVersion) => { refused = Some((f.to_string(), "unsupported_version")); (false, None) }
-            // not asked yet, so the account keeps the state it has
-            Err(f) if f.waits_for_sign_in() => return Err(ApiError::conflict(f.to_string())),
-            Err(_) => (false, None),
-        }
+        let (ok, who, ref_err) = classify_agy_profile_identity(
+            crate::providers::agy_auth::identity_for(&e, &exe, &agy_login).await,
+        )?;
+        refused = ref_err;
+        (ok, who)
     } else if a.provider == "muse" {
         // Muse says who is signed in (`account/read` on a metadata host): its
         // auth file is never read here
@@ -960,6 +957,29 @@ pub async fn openrouter_favorite(State(e): State<Arc<Engine>>, Json(b): Json<Fav
     Ok(Json(crate::openrouter::doc(&e, false).await))
 }
 
+/// Map a secondary Antigravity profile's identity check into an HTTP refresh
+/// verdict: transient reachability failures return 503 without overwriting
+/// stored `ot.accounts.auth` to `unauthenticated`.
+#[nolog]
+fn classify_agy_profile_identity(
+    res: Result<Option<String>, crate::providers::agy_auth::Failure>,
+) -> ApiResult<(bool, Option<String>, Option<(String, &'static str)>)> {
+    match res {
+        Ok(who) => Ok((true, who, None)),
+        Err(f @ crate::providers::agy_auth::Failure::NotIsolated) => {
+            Ok((false, None, Some((f.to_string(), "not_isolated"))))
+        }
+        Err(f @ crate::providers::agy_auth::Failure::UnsupportedVersion) => {
+            Ok((false, None, Some((f.to_string(), "unsupported_version"))))
+        }
+        // not asked yet, so the account keeps the state it has
+        Err(f) if f.waits_for_sign_in() => Err(ApiError::conflict(f.to_string())),
+        // transient reachability failure: keep stored auth standing, return 503
+        Err(f) if f.transient() => Err(ApiError::unavailable(f.to_string())),
+        Err(_) => Ok((false, None, None)),
+    }
+}
+
 #[cfg(test)]
 mod google_import_tests {
     use super::*;
@@ -1004,5 +1024,27 @@ mod google_import_tests {
             assert!(resolve_google_import_source(&real_home).is_err(), "OS default home must be refused");
         }
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn agy_profile_identity_refresh_returns_503_on_transient_failure_without_signing_out() {
+        use axum::http::StatusCode;
+        use crate::providers::agy_auth::Failure;
+        let (signed_in, email, refused) = classify_agy_profile_identity(Ok(Some("acct2@example.invalid".into()))).unwrap();
+        assert!(signed_in && email.as_deref() == Some("acct2@example.invalid") && refused.is_none());
+        for transient in [Failure::Unavailable, Failure::Timeout] {
+            let err = classify_agy_profile_identity(Err(transient)).unwrap_err();
+            assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE, "{transient:?} must return 503");
+        }
+        for wait in [Failure::BeforeSignIn, Failure::SignInUnknown] {
+            let err = classify_agy_profile_identity(Err(wait)).unwrap_err();
+            assert_eq!(err.status, StatusCode::CONFLICT, "{wait:?} must return 409");
+        }
+        let (signed_in, email, refused) = classify_agy_profile_identity(Err(Failure::SignedOut)).unwrap();
+        assert!(!signed_in && email.is_none() && refused.is_none());
+        let (signed_in, _, refused) = classify_agy_profile_identity(Err(Failure::NotIsolated)).unwrap();
+        assert!(!signed_in && refused.as_ref().map(|(_, flag)| *flag) == Some("not_isolated"));
+        let (signed_in, _, refused) = classify_agy_profile_identity(Err(Failure::UnsupportedVersion)).unwrap();
+        assert!(!signed_in && refused.as_ref().map(|(_, flag)| *flag) == Some("unsupported_version"));
     }
 }

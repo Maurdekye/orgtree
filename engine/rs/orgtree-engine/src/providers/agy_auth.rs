@@ -712,6 +712,11 @@ pub fn refuse_for(engine: &Engine, login: &Login, stamp: Stamp, kind: Refusal) {
     if let Ok(bytes) = serde_json::to_vec(&LatchFile::Kind { stamp, kind }) {
         if std::fs::write(path, bytes).is_err() { tracing::error!("could not persist AGY auth latch"); }
     }
+    tracing::warn!(
+        login = if *login == Login::Primary { "primary" } else { "profile" },
+        kind = ?kind,
+        "Antigravity auth latch written"
+    );
     if *login == Login::Primary {
         record_catalog_identity(engine, stamp, None);
         connected(engine, false, Some(true));
@@ -1048,7 +1053,40 @@ fn login_status_prompt(line: &[u8]) -> bool {
 enum LoginStatus {
     Authenticated(String),
     SignedOut,
+    Unavailable,
     Untrusted,
+}
+
+/// Measured transient network, DNS, TLS and upstream verification errors
+/// returned by `agy login --status` on non-zero exit (checked only after
+/// sign-in prompts, signed-out lines and `failed to load saved credentials`).
+#[nolog]
+fn login_status_unavailable_line(l: &str) -> bool {
+    let low = l.to_ascii_lowercase();
+    [
+        "could not verify saved credentials:",
+        "dial tcp",
+        "proxyconnect tcp",
+        "no such host",
+        "tls: failed to verify certificate",
+        "x509:",
+        "certificate has expired or is not yet valid",
+        "certificate signed by unknown authority",
+        "connectex:",
+        "wsarecv",
+        "wsasend",
+        "i/o timeout",
+        "context deadline exceeded",
+        "connection refused",
+        "connection reset",
+        "connection was aborted",
+        "oauth2: \"temporarily_unavailable\"",
+        "oauth2: \"server_error\"",
+        "oauth2: \"rate_limit_exceeded\"",
+        "bad gateway",
+    ]
+    .iter()
+    .any(|p| low.contains(p))
 }
 
 #[nolog]
@@ -1082,7 +1120,17 @@ fn login_status_verdict(output: &Output) -> LoginStatus {
     }
     let signed_out_line = |l: &str| {
         let low = l.to_ascii_lowercase();
-        ["not signed in", "not logged in", "not authenticated", "signed out", "logged out", "no active session", "no credentials"]
+        [
+            "not signed in",
+            "not logged in",
+            "not authenticated",
+            "signed out",
+            "logged out",
+            "no active session",
+            "no credentials",
+            "saved credentials are expired or revoked",
+            "unrecognized saved credential format",
+        ]
             .iter()
             .any(|p| low.contains(p))
     };
@@ -1096,6 +1144,12 @@ fn login_status_verdict(output: &Output) -> LoginStatus {
     if !output.status.success() {
         if combined.is_empty() || combined.iter().any(|l| signed_out_line(l)) {
             return LoginStatus::SignedOut;
+        }
+        if combined.iter().any(|l| l.to_ascii_lowercase().contains("failed to load saved credentials")) {
+            return LoginStatus::Untrusted;
+        }
+        if combined.iter().any(|l| login_status_unavailable_line(l)) {
+            return LoginStatus::Unavailable;
         }
         return LoginStatus::Untrusted;
     }
@@ -1319,6 +1373,9 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
                     refuse_for(engine, login, stamp, Refusal::Refused);
                     Err(Failure::SignedOut)
                 }
+                LoginStatus::Unavailable => {
+                    Err(check_failure("login_status_unavailable", Failure::Unavailable))
+                }
                 LoginStatus::Untrusted => {
                     refuse_for(engine, login, stamp, Refusal::Untrusted);
                     Err(Failure::SignedOut)
@@ -1387,7 +1444,7 @@ async fn default_identity(engine: &Engine, exe: &Path) -> Result<Option<String>,
         Ok(output) => match login_status_verdict(&output) {
             LoginStatus::Authenticated(who) => Ok(Some(who)),
             LoginStatus::SignedOut => Ok(None),
-            LoginStatus::Untrusted => Err(Failure::Unavailable),
+            LoginStatus::Unavailable | LoginStatus::Untrusted => Err(Failure::Unavailable),
         },
         Err(_) => Err(Failure::Unavailable),
     }
@@ -1981,6 +2038,80 @@ mod tests {
         assert!(!login_status_prompt(b"Not signed in"));
         assert!(login_status_prompt(b"Enter the authorization code:"));
         assert!(login_status_prompt(b"https://accounts.google.com/o/oauth2/auth"));
+    }
+
+    #[tokio::test]
+    async fn agy_login_status_network_dns_cert_and_upstream_errors_are_unavailable_not_untrusted() {
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-net-unavail-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fake-agy.exe");
+        let stamp = Stamp((1 << 63) | 77);
+        // Verbatim measured agy.exe 1.6.7 stderr outputs from isolated probes (2026-12-31).
+        let cases: &[(&str, &[u8])] = &[
+            ("conn_refused_proxy", br#"Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": proxyconnect tcp: dial tcp 127.0.0.1:1: connectex: No connection could be made because the target machine actively refused it."#),
+            ("conn_refused_direct", br#"Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp 142.250.72.10:443: connectex: A connection attempt failed because the connected party did not properly respond."#),
+            ("dns_fail", br#"Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": dial tcp: lookup oauth2.googleapis.com: no such host"#),
+            ("cert_expired", br#"Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": tls: failed to verify certificate: x509: certificate has expired or is not yet valid: current time 2026-12-31T08:20:09Z is after 2020-01-02T00:00:00Z"#),
+            ("cert_unknown_ca", br#"Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": tls: failed to verify certificate: x509: certificate signed by unknown authority"#),
+            ("conn_aborted", br#"Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": read tcp 127.0.0.1:50000->127.0.0.1:50001: wsarecv: An established connection was aborted by the software in your host machine."#),
+            ("http_503", br#"Error: could not verify saved credentials: oauth2: "temporarily_unavailable" "Service Unavailable""#),
+            ("http_500", br#"Error: could not verify saved credentials: oauth2: "server_error" "Internal Server Error""#),
+            ("http_429", br#"Error: could not verify saved credentials: oauth2: "rate_limit_exceeded" "Too Many Requests""#),
+            ("proxy_502", br#"Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": Bad Gateway"#),
+        ];
+        for (label, stderr) in cases {
+            let sub = dir.join(label);
+            std::fs::create_dir_all(&sub).unwrap();
+            let engine = Engine::for_tests(sub.clone());
+            catalog_test_metadata(&engine, Ok(Some(stamp)));
+            let mut err_bytes = stderr.to_vec();
+            err_bytes.push(b'\n');
+            let res = preflight_inner_with(&engine, &exe, &Login::Primary, false, move |_, _| {
+                let o = output(1, b"", &err_bytes);
+                Box::pin(async move { Ok(o) })
+            }).await;
+            assert!(matches!(res, Err(Failure::Unavailable)), "{label}: expected Unavailable, got {res:?}");
+            assert!(!latch_path(&engine).exists(), "{label}: transient network fault must never write a latch file");
+            assert_ne!(engine.providers.state.load().agy_signed_out, Some(true), "{label}: must not mark signed out");
+            let ok = preflight_inner_with(&engine, &exe, &Login::Primary, false, |_, _| {
+                Box::pin(async { Ok(output(0, b"Signed in as test-probe@example.invalid (Google OAuth).\n", b"")) })
+            }).await;
+            assert_eq!(ok.unwrap().1.as_deref(), Some("test-probe@example.invalid"), "{label}: recovery check must succeed");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agy_login_status_controls_keep_signed_out_prompt_and_malformed_token_latched() {
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-net-ctrl-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fake-agy.exe");
+        let stamp = Stamp((1 << 63) | 78);
+        let cases: &[(&str, &[u8], Refusal)] = &[
+            ("real_signed_out", b"Error: not signed in; run 'agy.exe login' to sign in\n", Refusal::Refused),
+            ("real_revoked", b"Error: not signed in (saved credentials are expired or revoked); run 'agy.exe login' to sign in\n", Refusal::Refused),
+            ("unrecognized_format", b"Error: not signed in (unrecognized saved credential format); run 'agy.exe login' to sign in\n", Refusal::Refused),
+            ("signed_out_plus_network", b"Error: not signed in; dial tcp: lookup oauth2.googleapis.com: no such host\n", Refusal::Refused),
+            ("malformed_token_json", b"Error: failed to load saved credentials: failed to unmarshal token: unexpected EOF\n", Refusal::Untrusted),
+            ("prompt_plus_network", b"Starting OAuth process...\nError: could not verify saved credentials: Post \"https://oauth2.googleapis.com/token\": dial tcp: lookup oauth2.googleapis.com: no such host\n", Refusal::Untrusted),
+            ("network_plus_auth_code_prompt", b"Error: could not verify saved credentials: dial tcp: no such host\nEnter the authorization code:\n", Refusal::Untrusted),
+            ("unknown_exit1", b"Error: unexpected internal failure\n", Refusal::Untrusted),
+        ];
+        for (label, stderr, expected_kind) in cases {
+            let sub = dir.join(label);
+            std::fs::create_dir_all(&sub).unwrap();
+            let engine = Engine::for_tests(sub.clone());
+            catalog_test_metadata(&engine, Ok(Some(stamp)));
+            let err_bytes = stderr.to_vec();
+            let res = preflight_inner_with(&engine, &exe, &Login::Primary, false, move |_, _| {
+                let o = output(1, b"", &err_bytes);
+                Box::pin(async move { Ok(o) })
+            }).await;
+            assert!(matches!(res, Err(Failure::SignedOut)), "{label}: expected SignedOut, got {res:?}");
+            assert!(latch_path(&engine).is_file(), "{label}: must write latch file");
+            assert_eq!(holding(&engine, &Login::Primary, stamp), Some(*expected_kind), "{label}: latch kind mismatch");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
