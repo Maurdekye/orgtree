@@ -62,7 +62,7 @@ export function StorageBlock({ slug, node, kind, active }: { slug: string; node?
     {rows.map((r) => <SetRow key={r} label={r === 'all' && kind === 'agent' && now.all.agents < 2 ? 'With its shared folder' : w[r]} hint={hint(r, now[r])}>
       <button type="button" disabled={busy || !now[r].measured_at || !now[r].temp_bytes} onClick={() => setAsking(r)}>{label(r, now[r])}</button>
     </SetRow>)}
-    <SetRow label="Last measured" hint={<span role="status">{told && `${told} `}{measuring ? `Measuring ${count(now.measuring, 'folder', 'folders')}…` : ''}{!oldest ? '' : measuring ? ` The numbers are from ${clock(oldest)}.` : clock(oldest)}</span>}>
+    <SetRow label="Last measured" hint={<span role="status">{told && `${told} `}{measuring ? `Measuring ${count(now.measuring, 'folder', 'folders')}…` : ''}{!oldest ? '' : measuring ? ` The numbers are from ${clock(oldest)}.` : told ? `Measured at ${clock(oldest)}.` : clock(oldest)}</span>}>
       <button type="button" disabled={busy || measuring} onClick={() => { void measureStorage(slug, node).then(load, () => {}) }}>Measure again</button>
     </SetRow>
     {s && <ConfirmModal title={asking === 'own' ? 'Empty the temp folder?' : 'Empty all temp folders?'} confirmLabel={`Empty (${size(s.temp_bytes)})`} close={() => setAsking(null)}

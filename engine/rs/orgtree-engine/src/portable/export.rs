@@ -671,7 +671,7 @@ fn folder_bytes(folder: &Path, scratch: bool) -> u64 {
             let name = entry.file_name().to_string_lossy().to_string();
             let inner = if relative.is_empty() { name } else { format!("{relative}/{name}") };
             let Ok(metadata) = std::fs::symlink_metadata(entry.path()) else { continue };
-            if crate::http::scratch_files::is_link(&metadata) || (scratch && engine_owned(&inner)) || temp_folder(&inner) {
+            if crate::http::scratch_files::is_link(&metadata) || (scratch && engine_owned(&inner)) || (metadata.is_dir() && temp_folder(&inner)) {
                 continue;
             }
             if metadata.is_dir() {
@@ -1155,7 +1155,9 @@ fn folder(pack: &mut Pack<'_>, data_root: &Path, within: &Path, folder: &Path, p
     if std::fs::read_dir(resolved.join(crate::temp_folders::NAME)).is_ok_and(|mut l| l.next().is_some()) {
         pack.not_included.push(format!("{prefix}/{} (temporary files)", crate::temp_folders::NAME));
     }
-    let skip = |path: &str| (scratch && engine_owned(path)) || temp_folder(path);
+    // a file of that name is an ordinary one
+    let has_temp = resolved.join(crate::temp_folders::NAME).is_dir();
+    let skip = |path: &str| (scratch && engine_owned(path)) || (has_temp && temp_folder(path));
     pack.tree(prefix, &resolved, place, &skip)
 }
 
