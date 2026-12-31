@@ -183,6 +183,8 @@ import { DeskDogsProvider } from './canvas/watchdogroute'
 import type { DeskDogs } from './canvas/watchdogroute'
 import { customAppsFeed, invalidateCustomApps } from './canvas/apps/store'
 import { docketFeed } from './canvas/itemrefs'
+import { windowOp } from './orgop'
+import type { OpOptions } from './canvas/shared'
 import { documentsFeed } from './canvas/docrefs'
 import { mailInboxRead, mailTreeChanged } from './canvas/mailrefs'
 import { requestPanelSample } from './canvas/apps/runtime'
@@ -1647,23 +1649,21 @@ export default function App() {
   }, [slug, refreshTree])
 
   // op fires only from the active-org canvas — slug is set there (hence !)
-  const op = useCallback((body: OpRequest, opts?: { quiet?: boolean }) =>
-    runOp(slug!, body)
-      .then((r) => {
-        if ((r as { renamed?: unknown; was?: unknown; node?: unknown }).renamed) {
-          emitRename(slug!, r as unknown as {
-            was?: unknown; node?: unknown; renamed?: unknown
-          })
-        }
-        const warnLines = formatOpWarnings(r)
-        if (warnLines.length) toast(warnLines)
-        // urgent: the user just changed something and is looking for it, so
-        // this read skips the pacer's gap (it still waits for one in flight)
-        refreshTree(slug, { urgent: true }); refreshOrgs(); return r
-      })
-      // `quiet`: the caller reports this failure itself (OpOptions)
-      .catch((e: Error) => { if (!opts?.quiet) toast([`error: ${e.message}`]); throw e }),
-    [slug, toast, refreshTree, refreshOrgs])
+  const op = useCallback((body: OpRequest, opts?: OpOptions) => windowOp(body, opts, {
+    run: (b) => runOp(slug!, b),
+    renamed: (r) => {
+      if ((r as { renamed?: unknown }).renamed) {
+        emitRename(slug!, r as unknown as {
+          was?: unknown; node?: unknown; renamed?: unknown
+        })
+      }
+    },
+    warnings: (r) => { const lines = formatOpWarnings(r); if (lines.length) toast(lines) },
+    // urgent: the user just changed something and is looking for it, so
+    // this read skips the pacer's gap (it still waits for one in flight)
+    refresh: () => { refreshTree(slug, { urgent: true }); refreshOrgs() },
+    failed: (message) => toast([`error: ${message}`]),
+  }), [slug, toast, refreshTree, refreshOrgs])
   // one Quick chat, placed in the header or the footer by `quickAt`
   const quickChat = tree && slug
     ? <QuickChat slug={slug} tree={tree} op={op} toast={toast}

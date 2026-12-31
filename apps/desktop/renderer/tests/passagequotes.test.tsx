@@ -173,7 +173,7 @@ test('a transcript passage takes its author from the loaded message, and what is
 
 test('the remove control is the same small × on normal replies and quotes; the text links are links', () => {
   const css = readFileSync(path.join(__SRC_DIR__, 'styles.css'), 'utf8')
-  const rule = (selector: string) => { const at = css.indexOf(selector); return at < 0 ? '' : css.slice(at).match(/\{([^}]*)\}/)?.[1] ?? '' }
+  const rule = (selector: string) => { const at = css.search(new RegExp('^' + selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'm')); return at < 0 ? '' : css.slice(at).match(/\{([^}]*)\}/)?.[1] ?? '' }
   const remove = rule('.reply-preview.reply-preview > .reply-preview-head > button[aria-label="Remove reply"]')
   assert.match(remove, /border:\s*0/); assert.match(remove, /background:\s*transparent/); assert.match(remove, /min-height:\s*0/)
   const link = rule('button.reply-disclosure.reply-disclosure.reply-disclosure')

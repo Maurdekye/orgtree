@@ -1688,7 +1688,11 @@ export interface MailEvent { from: string; to: string; t: number }
 export type { ActivityInfo } from '../types'
 /** `quiet`: the caller reports the failure itself (the bulk cheap-compaction
  *  summary), so the shared wrapper must not also toast "error: …" for it. */
-export interface OpOptions { quiet?: boolean }
+export interface OpOptions {
+  quiet?: boolean
+  /** it only reads: the shared wrapper does not read the tree and the organization list again after it */
+  read?: boolean
+}
 export type OpFn = (body: OpRequest, opts?: OpOptions) => Promise<OpResult>
 /** a chat chip's mail pointer — routed to whichever box holds the mail */
 export type MailLinkFn = (

@@ -5,8 +5,9 @@
 // WHAT THIS FILE HOLDS THE CODE TO:
 //   §1 the project desk's Dead letters tab: only while the project holds open
 //      dead letters, with their count; one row per letter (sender, job,
-//      attempts, last holder, final reason); a row opens to the whole mail and
-//      the attempt history read with the letter's id;
+//      attempts, last holder, final reason as one sentence); the whole job
+//      text folds like a transcript card's, and "Details" opens the attempts
+//      like its "Context" (USER 2026-12-31); no tool names, no details button;
 //   §2 retry sends one dead_letter_retry for that letter;
 //   §3 drop asks for a reason first and sends dead_letter_drop with it;
 //   §4 "show dropped" re-reads the list with include_dropped and a dropped
@@ -19,6 +20,8 @@ import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { FakeServer, flush, inAct, installFetch, mountView } from './harness'
 import { ProjectDesk } from '../src/canvas/projectdesk'
+import { DeadLettersView } from '../src/canvas/deaddesk'
+import { windowOp } from '../src/orgop'
 import type { CanvasNode, OpRequest, OpResult } from '../src/canvas/shared'
 import type { TreePayload } from '../src/types'
 
@@ -95,22 +98,119 @@ test('§1 no Dead letters tab without dead letters', async (t) => {
   assert.equal(tabButton(view.el) === null, true, 'no tab')
 })
 
-test('§1 the tab shows the count; a row names the sender, job, attempts, last holder and reason; details read the mail and the history', async (t) => {
+test('§1 the tab shows the count; a row says who sent the job, what it is and why it was given up', async (t) => {
   const { view, ops } = await desk(t, project(1))
   assert.match(tabButton(view.el)?.textContent ?? '', /^dead letters\s*1$/)
   const panel = await openTab(view)
   assert.ok(panel, 'the panel')
-  assert.deepEqual(ops.filter((o) => o.op === 'dead_letters'), [{ op: 'dead_letters', node: 'dl', include_dropped: false }])
+  assert.deepEqual(ops.filter((o) => o.op === 'dead_letters' && !o.id), [{ op: 'dead_letters', node: 'dl', include_dropped: false }])
   const row = panel.querySelector<HTMLElement>('[data-dead="m111"]')!
   assert.ok(row, 'one row for the letter')
-  const text = row.textContent ?? ''
-  assert.match(text, /@user/); assert.match(text, /Doomed task/); assert.match(text, /2 attempts/)
-  assert.match(text, /last held by.*dz/); assert.match(text, /was halted/)
-  await inAct(async () => { row.querySelector<HTMLButtonElement>('button[data-action="open"]')!.click(); await flush(3) })
+  assert.match(row.textContent ?? '', /@user/)
+  assert.match(row.querySelector('.dead-why')?.textContent ?? '', /^Given up .+ ago after 2 attempts: .*dz was halted$/)
+  assert.deepEqual([...row.querySelectorAll('.dead-summary button[data-action]')].map((b) => b.textContent), ['retry', 'drop'], 'no details button')
+  assert.doesNotMatch(panel.textContent ?? '', /orgtree_project|project\.dead_letter|ack queue/, 'no tool names')
+  assert.match(panel.textContent ?? '', /Jobs that no agent finished\. Each one stays here until you retry or drop it\./)
+})
+
+test('§1 the whole job text is read once, shown once and folds as on a transcript card', async (t) => {
+  const { view, ops } = await desk(t, project(1))
+  const panel = await openTab(view)
+  const row = panel.querySelector<HTMLElement>('[data-dead="m111"]')!
   assert.deepEqual(ops.filter((o) => o.id), [{ op: 'dead_letters', node: 'dl', id: 'm111' }])
-  const open = row.querySelector('.dead-detail')?.textContent ?? ''
-  assert.match(open, /please build the thing/)
-  assert.match(open, /#1.*released: was halted/); assert.match(open, /#2.*timed_out: did not ack it after 3 reminders/)
+  assert.ok(row.querySelector('.turn-mail-preview .turn-mail-body'), 'the fold of a transcript card')
+  assert.equal((row.textContent ?? '').split('Doomed task').length - 1, 1, 'the text appears once')
+  assert.match(row.textContent ?? '', /please build the thing/)
+})
+
+test('§1 Details opens in place under the reason, as Context does on a transcript card, with a line per attempt', async (t) => {
+  const { view } = await desk(t, project(1))
+  const row = (await openTab(view)).querySelector<HTMLElement>('[data-dead="m111"]')!
+  const fold = row.querySelector<HTMLDetailsElement>('details.event-context')!
+  assert.equal(fold.open, false)
+  assert.equal(fold.querySelector(':scope > summary')?.textContent, 'Details')
+  const lines = [...fold.querySelectorAll('.dead-attempt')].map((e) => e.textContent ?? '')
+  assert.equal(lines.length, 2)
+  assert.match(lines[0]!, /^Attempt 1.*dz.*was halted.*started .+ ago$/)
+  assert.match(lines[1]!, /^Attempt 2.*dz.*did not acknowledge it after 3 reminders/)
+  assert.doesNotMatch(row.textContent ?? '', /timed_out|released:/)
+})
+
+test('§1 a long list reads only the jobs in view, once each, and a read refreshes nothing', async (t) => {
+  serve(t)
+  const watched = new Map<Element, () => void>()
+  const had = (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver
+  class Seen {
+    mine: Element[] = []
+    constructor(private tell: (e: { isIntersecting: boolean }[]) => void) {}
+    observe(el: Element) { this.mine.push(el); watched.set(el, () => this.tell([{ isIntersecting: true }])) }
+    disconnect() { for (const el of this.mine) watched.delete(el) }
+    unobserve() {}
+  }
+  ;(globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = Seen
+  t.after(() => { (globalThis as { IntersectionObserver?: unknown }).IntersectionObserver = had })
+  const letters = Array.from({ length: 50 }, (_, i) => ({ ...letter, id: `m${i}`, preview: `Job ${i}` }))
+  const ops: [OpRequest, { read?: boolean } | undefined][] = []
+  const op = (b: OpRequest, o?: { read?: boolean }) => { ops.push([b, o])
+    return Promise.resolve((b.id ? { ...detail, id: b.id, body: `Whole ${b.id}` } : { project: 'dl', total: 180, dropped: 7, letters }) as unknown as OpResult) }
+  const show = (dead: number) => <DeadLettersView node={project(dead)} map={new Map()} toast={noop} op={op} />
+  const view = await mountView(show(50), (el) => el)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(3) })
+  assert.equal(view.el.querySelectorAll('.dead-row').length, 50)
+  assert.equal(ops.filter(([b]) => b.id).length, 0, 'nothing in view yet')
+  assert.match(view.el.textContent ?? '', /Showing the newest 50 of 180\./)
+  const see = (id: string) => inAct(async () => { watched.get(view.el.querySelector(`[data-dead="${id}"] .dead-text`)!)?.(); await flush(3) })
+  await see('m0'); await see('m1'); await see('m1')
+  assert.deepEqual(ops.filter(([b]) => b.id).map(([b]) => b.id), ['m0', 'm1'])
+  assert.match(view.el.querySelector('[data-dead="m1"]')?.textContent ?? '', /Whole m1/)
+  await view.render(show(49)); await inAct(async () => { await flush(3) })
+  assert.equal(ops.filter(([b]) => !b.id).length, 2, 'the list is read again when the count moves')
+  await see('m0')
+  assert.equal(ops.filter(([b]) => b.id).length, 2, 'a job already read is not read again')
+  assert.ok(ops.every(([, o]) => o?.read), 'reads say so, and the window refreshes no tree after them')
+  await inAct(async () => { view.el.querySelector<HTMLButtonElement>('[data-dead="m0"] [data-action="retry"]')!.click(); await flush(2) })
+  assert.deepEqual(ops.filter(([b]) => b.op === 'dead_letter_retry').map(([, o]) => o?.read), [undefined], 'a retry is no read')
+})
+
+test('a window operation refreshes the tree and the organizations; a read does not, and a quiet failure says nothing', async () => {
+  const seen: string[] = []
+  const on = { run: (b: OpRequest) => b.op === 'bad' ? Promise.reject(Error('no')) : Promise.resolve({} as OpResult), renamed: noop, warnings: noop,
+    refresh: () => { seen.push('refresh') }, failed: (m: string) => { seen.push(m) } }
+  await windowOp({ op: 'dead_letters' }, { read: true }, on)
+  assert.deepEqual(seen, [])
+  await windowOp({ op: 'dead_letter_retry' }, undefined, on)
+  assert.deepEqual(seen, ['refresh'])
+  await windowOp({ op: 'bad' }, { quiet: true }, on).catch(noop)
+  await windowOp({ op: 'bad' }, undefined, on).catch(noop)
+  assert.deepEqual(seen, ['refresh', 'no'])
+})
+
+test('§1 a job that cannot be read says so and can be tried again', async (t) => {
+  serve(t)
+  let refuse = true
+  const op = (b: OpRequest) => b.id && refuse ? Promise.reject(Error('no')) : Promise.resolve((b.id ? detail
+    : { project: 'dl', total: 1, dropped: 0, letters: [letter] }) as unknown as OpResult)
+  const view = await mountView(<DeadLettersView node={project(1)} map={new Map()} toast={noop} op={op} />, (el) => el)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(3) })
+  const fold = view.el.querySelector<HTMLDetailsElement>('details.event-context')!
+  assert.match(view.el.querySelector('.dead-unread')?.textContent ?? '', /^Couldn’t read the whole job\. Try again$/)
+  assert.doesNotMatch(fold.textContent ?? '', /reading/)
+  assert.match(view.el.textContent ?? '', /Doomed task/, 'the short text stays')
+  refuse = false
+  await inAct(async () => { view.el.querySelector<HTMLButtonElement>('[data-action="read-again"]')!.click(); await flush(3) })
+  assert.equal(view.el.querySelector('.dead-unread'), null)
+  assert.equal(fold.querySelectorAll('.dead-attempt').length, 2)
+})
+
+test('§1 without open jobs a sentence says so', async (t) => {
+  serve(t)
+  const view = await mountView(<DeadLettersView node={project(0)} map={new Map()} toast={noop}
+    op={() => Promise.resolve({ project: 'dl', total: 0, dropped: 1, letters: [] } as unknown as OpResult)} />, (el) => el)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(3) })
+  assert.match(view.el.textContent ?? '', /No open jobs here\. Tick Show dropped to see the dropped ones\./)
 })
 
 test('§2 retry sends one dead_letter_retry for the letter', async (t) => {
@@ -143,6 +243,7 @@ test('§4 show dropped re-reads with include_dropped; a dropped letter offers no
   assert.ok(ops.some((o) => o.op === 'dead_letters' && !o.id && o.include_dropped === true), 're-read including dropped')
   const row = panel.querySelector<HTMLElement>('[data-dead="m222"]')!
   assert.ok(row, 'the dropped letter is listed')
-  assert.match(row.textContent ?? '', /dropped by boss: obsolete/)
+  assert.match(row.textContent ?? '', /Dropped .+ ago by boss: obsolete/)
+  assert.ok(row.querySelector('details.event-context'), 'its details open the same way')
   assert.equal(row.querySelector('button[data-action="retry"]') === null && row.querySelector('button[data-action="drop"]') === null, true)
 })

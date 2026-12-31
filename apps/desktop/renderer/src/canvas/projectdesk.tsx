@@ -903,7 +903,7 @@ export function ProjectDesk({ node, slug, tree, map, op, toast, refs, bare, focu
       </div>}
       {shown === 'slots' && <SlotsView node={node} state={slots} map={map} onJump={onJump} op={op} toast={toast} refs={refs}
         actions={<PanelCorner kind="project-slots" slug={slug} nid={node.id} />} />}
-      {shown === 'dead' && <DeadLettersView node={node} map={map} onJump={onJump} op={op} toast={toast} />}
+      {shown === 'dead' && <DeadLettersView node={node} map={map} onJump={onJump} op={op} toast={toast} refs={refs} />}
       {shown === 'listeners' && <ListenersView node={node} dogs={tree.watchdogs ?? []} map={map} onJump={onJump} op={op} toast={toast} refs={refs}
         actions={<PanelCorner kind="project-listeners" slug={slug} nid={node.id} />} />}
       {/* the members' jump cards under every tab, above the message box, as
