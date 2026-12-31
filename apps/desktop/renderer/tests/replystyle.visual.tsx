@@ -6,7 +6,7 @@
 //   transcript-urgent  a reply quoting an urgent user mail (no second edge inside)
 //   reader             the mail reader pane (.mailer-read.event-surface) with its quote
 //   composer           a reply being written (the × remove control)
-//   selection          a selection reply with its nearby context
+//   selection          a reply to a selected passage
 //   presentation       a reply to a presentation (title link)
 // Build the SAME file at the base and at the tip for the before/after pair:
 // at the base the components exist unchanged, only their styles differ.
@@ -17,7 +17,7 @@ import { createRoot } from 'react-dom/client'
 import { MailMessage } from '../src/events/segments'
 import { MailReplyPreview } from '../src/canvas/mailreply'
 import { ReplyPreview } from '../src/canvas/replypreview'
-import { SelectionReplyPreview } from '../src/canvas/selectionpreview'
+import { PassageQuotes } from '../src/canvas/selectionpreview'
 import { applyTheme } from '../src/themes'
 import { applyContrast } from '../src/contrast'
 import { AT, BODY, QAT, QUOTE, linkedEv, org, world } from './replystyle.scenes'
@@ -46,9 +46,9 @@ const SURFACES: Record<string, () => ReactNode> = {
   </div>,
   composer: () => <div className="composer-wrap"><ReplyPreview reply={{ org, agent: 'coordinator-opus', generation: 1, eventId: 'e1', quote: QUOTE }}
     available onLocate={() => {}} onRemove={() => {}} /></div>,
-  selection: () => <SelectionReplyPreview target={{ kind: 'mail', org, id: 'm-old' }}
-    snapshot={{ version: 1, excerpt: 'finish the muse work', prefix: 'verbatim: "', suffix: ' on appropriate claude and codex agents',
-      selector: { part: 'mail.body' } } as never} />,
+  selection: () => <PassageQuotes quotes={[{ target: { kind: 'mail', org, id: 'm-old' }, sender: 'liaison-opus',
+    snapshot: { version: 1, excerpt: 'finish the muse work', prefix: 'verbatim: "', suffix: ' on appropriate claude and codex agents',
+      selector: { part: 'mail.body' } } as never }]} />,
   presentation: () => <MailReplyPreview row={{ reply_to: { kind: 'document', id: 'doc-plan', from: 'attract-mode-opus', at: QAT, gist: 'One app-wide toggle; each org window cycles on its own.' } }}
     org={org} world={world} onOpen={() => {}} />,
 }

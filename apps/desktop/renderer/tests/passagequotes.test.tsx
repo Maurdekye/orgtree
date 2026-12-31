@@ -113,6 +113,26 @@ test('a click checks the source; a line appears only when the passage cannot be 
   assert.equal(el.querySelector('[role="status"]')?.textContent, 'This text has changed since it was quoted.')
 })
 
+test('a check that fails says so, not that the original is gone; a missing original does', async t => {
+  server(t, 'unavailable')
+  const el = await mount(t, <SelectionDrafts selections={[draft(doc, 'document.body', 'one')]} onRemove={() => {}} onClear={() => {}} />)
+  const check = () => inAct(async () => { el.querySelector<HTMLElement>('.reply-preview')!.click(); await flush(8) })
+  await check()
+  assert.equal(el.querySelector('[role="status"]')?.textContent, 'The original is no longer available.')
+  const answering = globalThis.fetch
+  globalThis.fetch = (async () => { throw new TypeError('no engine') }) as typeof fetch
+  await check()
+  assert.equal(el.querySelector('[role="status"]')?.textContent, 'Couldn’t check the original. Try again.')
+  globalThis.fetch = answering
+})
+
+test('a quoted code block and an opened list show their own lines, not "[code]" or one long line', async t => {
+  server(t)
+  const text = 'Do both:\n\n- first\n- second\n\n```\nnpm test\n```'
+  const el = await mount(t, <SelectionDrafts selections={[draft(doc, 'document.body', text)]} onRemove={() => {}} onClear={() => {}} />)
+  assert.equal(el.querySelector('.selection-excerpt')?.textContent, 'Do both:\n\n• first\n• second\n\nnpm test')
+})
+
 test('a passage found where it was opens, with no line', async t => {
   server(t)
   let opened = 0

@@ -1,6 +1,6 @@
 import { createRoot } from 'react-dom/client'
 import { CurrentOrg } from '../src/popout'
-import { SelectionDrafts, SelectionReplyPreview } from '../src/canvas/selectionpreview'
+import { PassageQuotes, SelectionDrafts } from '../src/canvas/selectionpreview'
 import { MailReplyBox } from '../src/canvas/mail'
 import type { SelectionDraft } from '../src/replySelection'
 
@@ -16,6 +16,6 @@ createRoot(document.getElementById('root')!).render(<CurrentOrg.Provider value="
       <MailReplyBox slug="demo" target="writer" placeholder="Explain what you want changed…" onSend={()=>{}} />
     </section>
     <h3>A reply whose source changed</h3>
-    <SelectionReplyPreview target={draft.target} snapshot={draft.snapshot} />
+    <PassageQuotes quotes={[draft]} />
   </main>
 </CurrentOrg.Provider>)

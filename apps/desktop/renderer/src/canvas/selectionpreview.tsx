@@ -7,7 +7,7 @@ import { requestSelectionLocation } from './selectionlocation'
 import { readReplySource } from '../api'
 import type { SelectionDraft, SourceIdentity, SelectionSnapshot } from '../replySelection'
 import { ReplyPreviewFrame, replyFoldAt } from './replypreview'
-import { plainMd } from './markdownmath'
+import { passageLine, passageText } from './passagetext'
 import { usePresentationTitle } from './presentationtitle'
 import { useRefNames } from './refnames'
 import { isUserName } from './usermention'
@@ -58,7 +58,7 @@ function usePassageCheck({ target, snapshot, onLocate }: PassageQuote): { open?:
         requestSelectionLocation(surfaceDocument, target, part, current.sha256, at.start, at.end)
         onLocate?.()
       }
-    }).catch(() => setNote('The original is no longer available.')).finally(() => { checking.current = false })
+    }).catch(() => setNote('Couldn’t check the original. Try again.')).finally(() => { checking.current = false })
   } }
 }
 
@@ -83,7 +83,7 @@ function OnePassage({ quote }: { quote: PassageQuote }) {
   return <ReplyPreviewFrame label={quote.onRemove ? 'Replying to a passage' : 'Quoted passage'} onRemove={quote.onRemove}
     onActivate={open} actionTitle={open ? OPEN : undefined}
     action={<><ReplyIcon fontSize="inherit" aria-hidden="true" /><span className="passage-from" title={from}>Quoted from <b>{from}</b></span></>}>
-    <blockquote ref={text} className={'selection-excerpt' + (whole ? ' whole' : '')}>{plainMd(quote.snapshot.excerpt)}</blockquote>
+    <blockquote ref={text} className={'selection-excerpt' + (whole ? ' whole' : '')}>{passageText(quote.snapshot)}</blockquote>
     {(long || whole) && <button type="button" className="link reply-disclosure" aria-expanded={whole} onClick={() => setWhole(!whole)}>
       {whole ? 'Show less' : 'Show all'}</button>}
     <span className="dim passage-note" role="status">{note}</span>
@@ -95,7 +95,7 @@ function PassageRow({ quote, named }: { quote: PassageQuote; named: boolean }) {
   const { open, note } = usePassageCheck(quote)
   const words = <>
     {named && <><b className="passage-source" title={from}>{from}</b>{': '}</>}
-    <span className="selection-excerpt">{plainMd(quote.snapshot.excerpt)}</span>
+    <span className="selection-excerpt">{passageLine(quote.snapshot)}</span>
   </>
   return <div className="passage-row">
     {open ? <button type="button" className="passage-text" title={OPEN} onClick={open}>{words}</button> : <span className="passage-text">{words}</span>}
