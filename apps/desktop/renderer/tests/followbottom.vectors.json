@@ -1,5 +1,5 @@
 {
- "spec": 4,
+ "spec": 5,
  "about": "Shared vectors of followbottom.ts: the same file in Hubchat and Orgtree. Each runs with fractional and with whole-pixel positions unless `only` says otherwise. `writes` is the complete series of scroll writes, as [why, resulting top].",
  "vectors": [
   {
@@ -1772,6 +1772,61 @@
     {"wait":320,"expect":{"mode":"following","top":"end"}}
    ],
    "writes": [["pin",674]]
+  },
+  {
+   "name": "held: a page of older rows landing under a pressed button leaves the rows under the pointer where they are, and the release writes nothing more",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"press":0},
+    {"layout":{"at":"start","add":[["o1",1900],["o2",85]]},"expect":{"mode":"following","top":2609,"off":["r20",522]}},
+    {"wait":90},
+    {"unpress":1,"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["row",2609]]
+  },
+  {
+   "name": "held: the same page under a finger that rests",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"touch":"start","y":300},
+    {"layout":{"at":"start","add":[["o1",1985]]},"expect":{"mode":"following","top":2609,"off":["r20",522]}},
+    {"touch":"end","expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["row",2609]]
+  },
+  {
+   "name": "held: the same page under an open menu",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"hold":"menu"},
+    {"layout":{"at":"start","add":[["o1",1985]]},"expect":{"mode":"following","top":2609,"off":["r20",522]}},
+    {"unhold":"menu","expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["row",2609]]
+  },
+  {
+   "name": "held: an older page and a new row in one press: the page is put right at once, the new row waits for the release",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"press":0},
+    {"layout":{"at":"start","add":[["o1",1985]]}},
+    {"layout":{"add":[["n1",60]]},"expect":{"mode":"following","top":2609,"off":["r20",522]}},
+    {"unpress":1,"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["row",2609],["pin",2669]]
+  },
+  {
+   "name": "held: a second press holds the rows of its own time, not those of the first",
+   "feed": {"client":600,"padTop":6,"padBottom":18,"rows":{"count":20,"h":60}},
+   "steps": [
+    {"press":0},
+    {"unpress":1},
+    {"layout":{"add":[["n1",60]]},"expect":{"top":"end"}},
+    {"press":0},
+    {"layout":{"at":"start","add":[["o1",500]]},"expect":{"mode":"following","top":1184,"off":["n1",522]}},
+    {"unpress":1,"expect":{"mode":"following","top":"end"}}
+   ],
+   "writes": [["pin",684],["row",1184]]
   }
  ]
 }
