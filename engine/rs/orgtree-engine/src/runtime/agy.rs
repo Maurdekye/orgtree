@@ -2123,42 +2123,61 @@ mod guarded_lines_tests {
 
     #[tokio::test]
     async fn runtime_auth_stops_plain_auth_error_without_writing_prompted_latch() {
-        let root = TempRoot::new("runtime-auth-plain");
-        let engine = Engine::for_tests(root.0.clone());
         let stamp = crate::providers::agy_auth::Stamp((1 << 63) | 955);
-        crate::providers::agy_auth::catalog_test_metadata(&engine, Ok(Some(stamp)));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let auth = RuntimeAuth {
-            engine: engine.clone(),
-            stamp,
-            login: crate::providers::agy_auth::Login::Primary,
-            job: None,
-            actor: tx,
-            process: uuid::Uuid::new_v4(),
-            rejected: CancellationToken::new(),
-        };
-        assert!(!auth.inspect(b"Authentication required"));
-        assert!(auth.rejected.is_cancelled(), "plain auth error must still stop process immediately");
-        assert!(rx.try_recv().is_ok());
-        assert!(
-            !root.0.join("diagnostics").join("agy-auth-latch.json").exists(),
-            "plain 'Authentication required' on login-status login must not write prompted:true latch"
-        );
 
-        // Control: real OAuth prompt still writes prompted:true latch.
-        let (tx2, _rx2) = mpsc::unbounded_channel();
-        let auth2 = RuntimeAuth {
-            engine: engine.clone(),
-            stamp,
-            login: crate::providers::agy_auth::Login::Primary,
-            job: None,
-            actor: tx2,
-            process: uuid::Uuid::new_v4(),
-            rejected: CancellationToken::new(),
-        };
-        assert!(!auth2.inspect(b"Starting OAuth process"));
-        let latch_bytes = std::fs::read_to_string(root.0.join("diagnostics").join("agy-auth-latch.json")).unwrap();
-        assert!(latch_bytes.contains(r#""prompted":true"#), "real OAuth start must persist prompted:true: {latch_bytes}");
+        // Plain non-prompt errors stop the process immediately without writing a latch.
+        for (tag, line) in [
+            ("plain-req", &b"Authentication required"[..]),
+            ("plain-session", &b"Authentication required (auth_required)"[..]),
+            ("plain-models", &b"Error: Please sign in to view available models. Launch the CLI without arguments to sign in."[..]),
+        ] {
+            let root = TempRoot::new(tag);
+            let engine = Engine::for_tests(root.0.clone());
+            crate::providers::agy_auth::catalog_test_metadata(&engine, Ok(Some(stamp)));
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let auth = RuntimeAuth {
+                engine: engine.clone(),
+                stamp,
+                login: crate::providers::agy_auth::Login::Primary,
+                job: None,
+                actor: tx,
+                process: uuid::Uuid::new_v4(),
+                rejected: CancellationToken::new(),
+            };
+            assert!(!auth.inspect(line), "{tag}: must stop process immediately");
+            assert!(auth.rejected.is_cancelled());
+            assert!(rx.try_recv().is_ok());
+            assert!(
+                !root.0.join("diagnostics").join("agy-auth-latch.json").exists(),
+                "{tag}: plain auth error on login-status login must not write latch"
+            );
+        }
+
+        // Real fakecli/1.6.7 OAuth prompt lines arriving line-by-line each hold with prompted:true.
+        for (tag, line) in [
+            ("fakecli-url", &b"Authentication required. Please visit the URL to log in:"[..]),
+            ("fakecli-paste", &b"Or, paste the authorization code here and press Enter:"[..]),
+            ("oauth-start", &b"Starting OAuth process"[..]),
+        ] {
+            let root = TempRoot::new(tag);
+            let engine = Engine::for_tests(root.0.clone());
+            crate::providers::agy_auth::catalog_test_metadata(&engine, Ok(Some(stamp)));
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let auth = RuntimeAuth {
+                engine: engine.clone(),
+                stamp,
+                login: crate::providers::agy_auth::Login::Primary,
+                job: None,
+                actor: tx,
+                process: uuid::Uuid::new_v4(),
+                rejected: CancellationToken::new(),
+            };
+            assert!(!auth.inspect(line), "{tag}: must stop process immediately");
+            assert!(auth.rejected.is_cancelled());
+            assert!(rx.try_recv().is_ok());
+            let latch_bytes = std::fs::read_to_string(root.0.join("diagnostics").join("agy-auth-latch.json")).unwrap();
+            assert!(latch_bytes.contains(r#""prompted":true"#), "{tag}: real OAuth prompt must persist prompted:true: {latch_bytes}");
+        }
     }
 
     #[test]

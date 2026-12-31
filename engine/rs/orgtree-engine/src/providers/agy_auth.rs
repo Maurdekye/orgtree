@@ -951,24 +951,52 @@ fn auth_error_text(bytes: &[u8]) -> Option<String> {
     }
 }
 
+/// Measured interactive OAuth/sign-in start markers from `agy.exe 1.6.7` and
+/// `tools/rig/fakecli/src/agy.rs`. Shared by `interactive_oauth_prompt`,
+/// `auth_prompt`, and `login_status_prompt` so they cannot drift apart.
+const INTERACTIVE_OAUTH_MARKERS: &[&str] = &[
+    "starting oauth",
+    "starting unified google sign-in",
+    "opening your browser to sign in",
+    "opening browser for google sign-in",
+    "opening browser for acp sign-in",
+    "opening browser to authenticate",
+    "visit the url",
+    "open the following url",
+    "open this url in a browser",
+    "open this url in your local browser",
+    "paste the authorization code",
+    "enter the authorization code",
+    "enter authorization code",
+    "enter the code",
+    "accounts.google.com/o/oauth",
+    "oauth2/auth",
+    "oauth2/v2/auth",
+    "waiting for authentication",
+    "waiting for you to sign in in your browser",
+];
+
+/// Plain non-interactive auth error wording that stops a command immediately
+/// without by itself proving an interactive OAuth sign-in started.
+const PLAIN_AUTH_ERROR_MARKERS: &[&str] = &[
+    "authentication required",
+    "not authenticated",
+    "please sign in",
+    "please log in",
+];
+
+#[nolog]
+fn has_interactive_oauth_marker(lower: &str) -> bool {
+    INTERACTIVE_OAUTH_MARKERS.iter().any(|p| lower.contains(p))
+}
+
 /// Whether CLI output shows an interactive OAuth/sign-in flow actually
 /// starting (as opposed to a plain error line such as "please sign in" or
 /// "authentication required"). Only these set `prompted: true`.
 #[nolog]
 pub fn interactive_oauth_prompt(bytes: &[u8]) -> bool {
     let Some(text) = auth_error_text(bytes) else { return false };
-    let lower = text.to_lowercase();
-    [
-        "starting oauth",
-        "enter the authorization code",
-        "enter authorization code",
-        "enter the code",
-        "accounts.google.com/o/oauth",
-        "oauth2/auth",
-        "waiting for authentication",
-    ]
-    .iter()
-    .any(|p| lower.contains(p))
+    has_interactive_oauth_marker(&text.to_lowercase())
 }
 
 /// Defense in depth only: OAuth may start BEFORE the CLI prints its prompt.
@@ -978,21 +1006,8 @@ pub fn interactive_oauth_prompt(bytes: &[u8]) -> bool {
 pub fn auth_prompt(bytes: &[u8]) -> bool {
     let Some(text) = auth_error_text(bytes) else { return false };
     let lower = text.to_lowercase();
-    [
-        "authentication required",
-        "not authenticated",
-        "starting oauth",
-        "enter the authorization code",
-        "enter authorization code",
-        "enter the code",
-        "accounts.google.com/o/oauth",
-        "oauth2/auth",
-        "please sign in",
-        "please log in",
-        "waiting for authentication",
-    ]
-    .iter()
-    .any(|p| lower.contains(p))
+    has_interactive_oauth_marker(&lower)
+        || PLAIN_AUTH_ERROR_MARKERS.iter().any(|p| lower.contains(p))
 }
 
 /// Record an auth stop observed on a secondary or runtime command (`agy models`,
@@ -1095,8 +1110,10 @@ async fn capture_inner(mut cmd: Command, timeout: Duration, prompt: fn(&[u8]) ->
             if n == 0 { return Ok(all); }
             all.extend_from_slice(&buf[..n]);
             // Scan each line (including an unfinished prompt with no newline).
-            if let Some(matched) = all.split(|b| *b == b'\n').find(|line| prompt(line)) {
-                return Err(if interactive_oauth_prompt(matched) {
+            // Once any line triggers `prompt`, judge ALL output read so far so
+            // a plain first line followed by an OAuth URL still counts as prompted.
+            if all.split(|b| *b == b'\n').any(prompt) {
+                return Err(if all.split(|b| *b == b'\n').any(interactive_oauth_prompt) {
                     CaptureFailure::InteractivePrompt
                 } else {
                     CaptureFailure::AuthText
@@ -1315,22 +1332,13 @@ fn login_status_command(exe: &Path, login: &Login) -> Command {
 }
 
 /// Interactive OAuth prompt detector for `agy login --status`: kills any
-/// unexpected OAuth prompt immediately, while allowing clean status lines like
-/// `"Not authenticated"` or `"Not signed in"` to reach `login_status_verdict`.
+/// unexpected OAuth prompt immediately using the shared `INTERACTIVE_OAUTH_MARKERS`
+/// list, while allowing clean status lines like `"Not authenticated"` or
+/// `"Not signed in"` to reach `login_status_verdict`.
 #[nolog]
 fn login_status_prompt(line: &[u8]) -> bool {
     let lower = String::from_utf8_lossy(line).to_lowercase();
-    [
-        "starting oauth",
-        "enter the authorization code",
-        "enter authorization code",
-        "enter the code",
-        "accounts.google.com/o/oauth",
-        "oauth2/auth",
-        "waiting for authentication",
-    ]
-    .iter()
-    .any(|p| lower.contains(p))
+    has_interactive_oauth_marker(&lower)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2825,6 +2833,126 @@ mod tests {
             "cooldown error must tell the user to try again in 30 seconds, got: {second}"
         );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    fn write_case_fake_agy(dir: &Path, name: &str, cmd_body: &str) -> PathBuf {
+        let p = dir.join(format!("{name}.cmd"));
+        std::fs::write(&p, cmd_body).unwrap();
+        p
+    }
+
+    #[cfg(not(windows))]
+    fn write_case_fake_agy(dir: &Path, name: &str, sh_body: &str) -> PathBuf {
+        use std::os::unix::fs::PermissionsExt;
+        let p = dir.join(format!("{name}.sh"));
+        std::fs::write(&p, sh_body).unwrap();
+        let mut perms = std::fs::metadata(&p).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&p, perms).unwrap();
+        p
+    }
+
+    #[tokio::test]
+    async fn agy_fakecli_prompt_lines_and_multiline_oauth_url_hold_prompted_while_plain_errors_do_not() {
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-oauth-lines-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let unified_stamp = Stamp((1 << 63) | 970);
+
+        // Shared list check: login_status_prompt and interactive_oauth_prompt agree on fakecli/1.6.7 prompts.
+        for prompt_line in [
+            "Authentication required. Please visit the URL to log in:",
+            "Or, paste the authorization code here and press Enter:",
+            "Opening your browser to sign in with Google...",
+            "Open the following URL in your local browser to authenticate:",
+            "https://accounts.google.com/o/oauth2/v2/auth?client_id=synthetic",
+        ] {
+            assert!(interactive_oauth_prompt(prompt_line.as_bytes()), "interactive_oauth_prompt must match: {prompt_line}");
+            assert!(login_status_prompt(prompt_line.as_bytes()), "login_status_prompt must match: {prompt_line}");
+        }
+        for plain_line in [
+            "Authentication required",
+            "Authentication required (auth_required)",
+            "Error: Please sign in to view available models. Launch the CLI without arguments to sign in.",
+        ] {
+            assert!(auth_prompt(plain_line.as_bytes()), "auth_prompt must still stop command: {plain_line}");
+            assert!(!interactive_oauth_prompt(plain_line.as_bytes()), "plain error must NOT count as interactive OAuth: {plain_line}");
+            assert!(!login_status_prompt(plain_line.as_bytes()), "plain error must NOT trigger login_status_prompt: {plain_line}");
+        }
+
+        // Helper: run `checked_output` after a passing preflight, then inspect latch state.
+        // Uses `type`/`cat` on a prewritten payload file so multiline output arrives in one write.
+        let run_case = |tag: &str, models_lines: &[&str]| {
+            let dir = dir.clone();
+            let tag = tag.to_string();
+            let payload = format!("{}\n", models_lines.join("\n"));
+            async move {
+                let sub = dir.join(&tag);
+                std::fs::create_dir_all(&sub).unwrap();
+                let payload_path = sub.join("models-out.txt");
+                std::fs::write(&payload_path, &payload).unwrap();
+                #[cfg(windows)]
+                let fake_agy = {
+                    let body = format!(
+                        "@echo off\r\nif \"%1\"==\"login\" goto :status\r\ntype \"{}\"\r\nexit /b 1\r\n\
+                         :status\r\necho Signed in as user@example.invalid (Google OAuth).\r\nexit /b 0\r\n",
+                        payload_path.display()
+                    );
+                    write_case_fake_agy(&sub, "fake-agy", &body)
+                };
+                #[cfg(not(windows))]
+                let fake_agy = {
+                    let body = format!(
+                        "#!/bin/sh\nif [ \"$1\" = \"login\" ]; then echo 'Signed in as user@example.invalid (Google OAuth).'; exit 0; fi\n\
+                         cat \"{}\"\nexit 1\n",
+                        payload_path.display()
+                    );
+                    write_case_fake_agy(&sub, "fake-agy", &body)
+                };
+                let engine = Engine::for_tests(sub.join("data"));
+                catalog_test_metadata(&engine, Ok(Some(unified_stamp)));
+                assert_eq!(preflight(&engine, &fake_agy).await.unwrap(), unified_stamp);
+                let mut cmd = Command::new(&fake_agy);
+                cmd.arg("models");
+                let res = checked_output(&engine, &fake_agy, cmd, Duration::from_secs(5)).await;
+                let latch = latch_of(&engine, &Login::Primary, unified_stamp).map(|(k, p, _)| (k, p));
+                (res, latch)
+            }
+        };
+
+        // 1. Fake CLI line 1 alone -> held with prompted:true.
+        let (r1, l1) = run_case("fakecli-line1", &["Authentication required. Please visit the URL to log in:"]).await;
+        assert!(matches!(r1, Err(Failure::SignedOut)));
+        assert_eq!(l1, Some((Refusal::Untrusted, true)), "fakecli line 1 must hold prompted:true");
+
+        // 2. Fake CLI line 2 alone -> held with prompted:true.
+        let (r2, l2) = run_case("fakecli-line2", &["Or, paste the authorization code here and press Enter:"]).await;
+        assert!(matches!(r2, Err(Failure::SignedOut)));
+        assert_eq!(l2, Some((Refusal::Untrusted, true)), "fakecli line 2 must hold prompted:true");
+
+        // 3. Plain first line followed by a Google sign-in URL in the same output -> held with prompted:true.
+        let (r3, l3) = run_case(
+            "plain-then-url",
+            &[
+                "Authentication required",
+                "https://accounts.google.com/o/oauth2/v2/auth?client_id=synthetic",
+            ],
+        ).await;
+        assert!(matches!(r3, Err(Failure::SignedOut)));
+        assert_eq!(l3, Some((Refusal::Untrusted, true)), "plain line + OAuth URL in same output must hold prompted:true");
+
+        // 4. Three plain non-prompt errors -> stopped immediately, NOT held.
+        for (tag, line) in [
+            ("plain-auth-req", "Authentication required"),
+            ("plain-session-auth-req", "Authentication required (auth_required)"),
+            ("plain-models-signin", "Error: Please sign in to view available models. Launch the CLI without arguments to sign in."),
+        ] {
+            let (res, latch) = run_case(tag, &[line]).await;
+            assert!(matches!(res, Err(Failure::Unavailable)), "{tag}: plain error must return Unavailable after dropping pass, got {res:?}");
+            assert_eq!(latch, None, "{tag}: plain error must not hold account");
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
