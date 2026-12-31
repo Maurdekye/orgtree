@@ -39,3 +39,32 @@ test('nothing is lost: names with underscores, HTML, link addresses of their own
     assert.equal(passageText(snap('text', source)), shown)
   }
 })
+
+// A passage may start or end inside a mark: picking from the first bold word on starts after its "**" (found in the real app,
+// 2026-12-31: "Board density:** Should starter puzzles…"). The saved text around it says so.
+for (const mark of ['**', '__', '*', '_', '~~', '`']) test(`no half of ${mark} is left when a passage starts or ends inside it`, () => {
+  const line = `Before ${mark}Board density:${mark} should it be ${mark}easy or hard${mark} at first.`
+  const pick = (from: string, to: string) => {
+    const start = line.indexOf(from), end = line.indexOf(to) + to.length
+    return passageText(snap('text', line.slice(start, end), 'Intro.\n\n' + line.slice(0, start), line.slice(end) + '\n\nNext part.'))
+  }
+  assert.equal(pick('Board density:', 'should it be'), 'Board density: should it be', 'starts inside')
+  assert.equal(pick('should it be', 'easy or'), 'should it be easy or', 'ends inside')
+  assert.equal(pick('density:', 'easy'), 'density: should it be easy', 'both, inside two different ones')
+  assert.equal(pick('density', 'density'), 'density', 'wholly inside one')
+})
+
+test('marks that were picked whole, or are no marks at all, are treated as before', () => {
+  assert.equal(passageText(snap('text', '**Board:** yes', 'Is it ', ' then?')), 'Board: yes')
+  assert.equal(passageText(snap('text', '**"Quoted"**', 'He said ', ' twice.')), '"Quoted"')
+  assert.equal(passageText(snap('text', 'see __init__.py', 'Please ', ' first.')), 'see __init__.py')
+  assert.equal(passageText(snap('text', '__init__.py', 'Please see ', ' first.')), '__init__.py')
+  assert.equal(passageText(snap('text', 'src/*', 'Look in ', ' for it.')), 'src/*')
+  assert.equal(passageText(snap('text', '* 3 = 6', 'And 2 ', ' is right.')), '* 3 = 6')
+  assert.equal(passageText(snap('text', 'a_b_c', 'The name ', ' stays.')), 'a_b_c')
+})
+
+test('a passage that starts inside bold text of a list item keeps the items after it', () => {
+  assert.equal(passageText(snap('document.body', 'Scope:** trim it\n- **Sound:** later', '1. x\n\n- **', ' on')), 'Scope: trim it\n• Sound: later')
+  assert.equal(passageText(snap('document.body', '- one\n- **two', 'List:\n\n', '** more\n- three')), '• one\n• two')
+})
