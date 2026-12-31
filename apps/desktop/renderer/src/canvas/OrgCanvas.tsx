@@ -140,6 +140,7 @@ import type { ContextMenuHandle, MenuEntry } from './contextmenu'
 import { AgentRetireConfirm, agentMenuEntries, continueFrozenOnAccount } from './agentmenu'
 import { isProject, ProjectSquare } from './projectcard'
 import { ProjectDesk, projectDeskTabs, ProjectDeskModal, ProjectInboxModal } from './projectdesk'
+import { PROJECT_DESK_PRESS } from './deskpress'
 import type { ProjectDeskTab } from './projectdesk'
 import { PROJECT_DRAFT, ProjectDraftNode, projectDraftSteps } from './newproject'
 import { scratchFolderAction } from '../scratch-folder'
@@ -3466,7 +3467,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
     const project = target.closest('.sq.project.desk')
     const projectId = project?.getAttribute('data-copy-agent-name')
     projectPressRef.current = e.button === 0 && !isMobile && projectId
-      && !target.closest('button, input, textarea, select, a, label, [role="button"], [contenteditable="true"], .mailrow, .project-description-md')
+      && !target.closest(PROJECT_DESK_PRESS)
       ? { id: projectId, doc: target.ownerDocument } : null
     panRef.current = { sx: e.clientX, sy: e.clientY, lx: e.clientX, ly: e.clientY,
       ox: viewRef.current.x, oy: viewRef.current.y, moved: false }
