@@ -79,8 +79,9 @@ selection**. The shared menu also offers **Copy** and **Select All**, with
 platform shortcut hints. Copy uses the selected text; Select All selects text
 in the current document without editing it. The passage stages
 beside the owning reply box without sending, replacing its text, or changing
-the recipient. Several passages can be staged; remove one, **Cancel all
-selections**, or Escape in the composer clears them. Explicit whole-message
+the recipient. Several passages can be staged; they share one
+block with a line each. A line's × removes one; **Clear all** (from two passages
+on) or Escape in the composer clears them. Explicit whole-message
 reply targets can accompany selected passages. A refused selected reply returns
 to an empty composer. If you started a newer draft, its text, attachments and
 selections stay intact; the refused reply appears separately as **Reply not
@@ -93,10 +94,13 @@ the refused reply under its original recipient; return there to restore it.
 Recovery is local to this open reply box, not a persisted draft archive.
 
 Quotes retain exact source text (including Markdown syntax inside the selected
-range), nearby context and a source version. **Nearby context** expands the
-snapshot. Activating the quote checks current source text, opens only a verified
-source, and reports **Source unchanged**, **Passage relocated**, **Source changed**
-or **Source unavailable**. The saved excerpt remains readable in every case.
+range), nearby context and a source version. On screen the quote names its source
+("Quoted from" and a presentation's title, "design's message", a ticket's title)
+and shows the passage without Markdown marks, three lines and **Show all**; the
+nearby context is sent but not shown. Clicking the quote checks the current
+source and opens a verified passage in its place. Only when that fails does a
+line appear: "This text has changed since it was quoted." or "The original is no
+longer available." The saved excerpt remains readable in every case.
 
 One gesture must stay within one source part; a rendering/source mismatch
 disables the reply action with a reason. Ref chips and rendered math map to

@@ -226,8 +226,10 @@ way, unless the page styles its dropdowns itself.
 
 In a live mail reply context, highlight text, right-click **Reply to selection**,
 then enter your feedback in the existing reply box. Nothing sends until you
-press Send. Add several passages, remove one, or use **Cancel all selections**
-or Escape to clear the staged passages. Your draft text and recipient stay in
+press Send. The quote above the box names where it comes from, for example
+"Quoted from" and the presentation's title or "design's message". Several
+passages share one block with a line each. Remove one with its ×, or use
+**Clear all** (from two passages on) or Escape. Your draft text and recipient stay in
 place. A refused selected reply returns to an empty composer. If you have
 started a newer draft, that draft stays intact and the refused reply appears
 separately as **Reply not sent**. Expand it to read its original text,
@@ -243,8 +245,10 @@ across mail, transcripts, Markdown presentations and docket fields. A longer
 passage must be shortened; the engine refuses oversized selections rather than
 silently cutting the quote.
 
-The quote's **Nearby context** expands the saved surroundings. Activate the quote
-to check its current source; changed/unavailable sources keep the saved excerpt.
+A long passage shows three lines; **Show all** opens it. The text around the
+passage is sent with it but not shown. Click the quote to go to the passage in
+its place. If the text has changed since, or is gone, a line says so and the
+quote keeps its saved words.
 Selections across source boundaries do not offer the action. Display-only text
 that cannot be mapped exactly shows a disabled action with an explanation. Normal Copy and editable-field menus remain available.
 
@@ -441,7 +445,7 @@ Continue with [Settings and usage](settings-and-usage.md) for shortcuts, notific
 
 Highlight retained prose, an open thought, or text in expanded tool details and choose **Reply to selection**. In structured tool JSON, each key and scalar value is a separate source part. Your current desk draft stays in place. The quote includes the exact excerpt and nearby context; you can stage several passages before sending through that desk's normal reply box.
 
-The running turn must finish before its text can be quoted this way. Hidden context, sealed thoughts and reconstructed truncated JSON are excluded. If a source changes before sending, the send refuses and your draft is restored. After delivery, the captured excerpt remains readable; opening it checks for the original passage or a unique verified relocation. Otherwise it shows **Source changed** or **Source unavailable**.
+The running turn must finish before its text can be quoted this way. Hidden context, sealed thoughts and reconstructed truncated JSON are excluded. If a source changes before sending, the send refuses and your draft is restored. After delivery, the captured excerpt remains readable; opening it checks for the original passage or a unique verified relocation. Otherwise a line under the quote says that the text has changed or is no longer available.
 
 ### Reply to part of a presentation or docket item
 

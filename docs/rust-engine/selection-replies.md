@@ -5,6 +5,14 @@ settled transcript prose/tool inputs/results/displayed thoughts, Markdown
 presentations and docket fields. Keep plain replies; exclude interactive HTML
 and persistent comment threads. All supported desktop surfaces use the same engine contract.
 
+## On screen
+
+One component draws every quoted passage, before and after sending: `PassageQuotes` (`canvas/selectionpreview.tsx`), in the
+normal reply's frame. It names the source in plain words (never `selector.part`), shows the passage only (the captured
+context is sent, not drawn), and puts several passages in one block with a line each and "Clear all". `SelectionDraft.sender`
+is the author's name for that heading and is never sent. Several quotes are listed apart from replies to whole messages.
+[decided: user 2026-12-31 "Build it as shown"; verified: `tests/passagequotes.test.tsx`]
+
 ## Identity, validation and storage
 
 Legacy reply strings and typed identities keep their meaning. A new reply target
