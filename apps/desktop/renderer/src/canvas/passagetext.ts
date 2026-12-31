@@ -3,6 +3,7 @@
 // plain-text parts stay as saved, and Markdown parts lose only their marks and keep their lines and their code.
 import type { Token, Tokens } from 'marked'
 import { mathMarkdown } from './markdownmath'
+import { CONTEXT_BYTES, utf8Size } from '../replySelection'
 import type { SelectionSnapshot } from '../replySelection'
 
 /** the parts picked as plain text (`format: 'plain'` where they are drawn: tool details, titles) */
@@ -23,11 +24,21 @@ const START = '\uE000', END = '\uE001'
 const LAST_FENCE = /(?:^|\n) {0,3}(?:`{3,}|~{3,}) *$/   // a closed code block ends the passage: nothing on that line to complete
 const RUN = '[*_~`]+'
 interface Edges { source: string; open: string; close: string }
+const LIST_ITEM = /^ *(?:[-*+]|\d+[.)]) /m
+/** The indentation to take off the passage's block. Read without the list item above it, a paragraph or inner list indented by
+ *  four spaces would count as a code block and keep all its marks. It is one only when the saved text reaches far enough up
+ *  to show that no list item stands there. */
+function indentation(prefix: string, blockStart: number): number {
+  const lead = prefix.slice(blockStart).match(/^ */)![0].length, all = utf8Size(prefix) < CONTEXT_BYTES - 3
+  return lead < 4 || (all && !LIST_ITEM.test(prefix.slice(0, blockStart))) ? 0 : lead
+}
 /** A PASSAGE MAY START OR END INSIDE A MARK: picking from the first bold word on starts after its `**`, and the closing one
  *  would be left over. So it is read together with the saved text around it, the rest of its own block, and cut out again
  *  between two edge characters. A run of marks at an edge stays outside the edge character, so that it still counts as one. */
-function inContext(excerpt: string, prefix: string, suffix: string): Edges {
-  const before = prefix.slice(prefix.lastIndexOf('\n\n') + 1), after = suffix.split('\n\n', 1)[0]!
+function inContext(passage: string, prefix: string, suffix: string): Edges {
+  const block = prefix.lastIndexOf('\n\n') + 2, blockStart = block < 2 ? 0 : block
+  const lead = indentation(prefix, blockStart), dedent = (text: string) => lead ? text.replace(new RegExp(`\n {1,${lead}}`, 'g'), '\n') : text
+  const before = dedent(prefix.slice(blockStart + lead)), excerpt = dedent(passage), after = dedent(suffix.split('\n\n', 1)[0]!)
   // at a line's start or end there is nothing to complete, and an edge character would hide a list's dash or a code fence
   const joinStart = before !== '' && !before.endsWith('\n'), joinEnd = after !== '' && !after.startsWith('\n') && !excerpt.endsWith('\n') && !LAST_FENCE.test(excerpt)
   const open = joinStart ? excerpt.match(new RegExp('^' + RUN))?.[0] ?? '' : '', close = joinEnd ? excerpt.slice(open.length).match(new RegExp(RUN + '$'))?.[0] ?? '' : ''
