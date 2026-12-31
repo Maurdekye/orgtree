@@ -1,5 +1,6 @@
 // passagetext.test.ts — a quote never hides or changes the words somebody picked (review of the passage quotes, 2026-12-31:
 // a quoted code block read "[code]", `__init__.py` read "init.py", an opened list ran together in one line).
+import './testguard.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { passageLine, passageText } from '../src/canvas/passagetext'
