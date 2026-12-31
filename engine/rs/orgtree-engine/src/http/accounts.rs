@@ -976,10 +976,16 @@ fn classify_agy_profile_identity(
         Err(f @ crate::providers::agy_auth::Failure::UnsupportedVersion) => {
             Ok((false, None, Some((f.to_string(), "unsupported_version"))))
         }
-        // not asked yet, so the account keeps the state it has
-        Err(f) if f.waits_for_sign_in() => Err(ApiError::conflict(f.to_string())),
-        // transient reachability failure: keep stored auth standing, return 503
-        Err(f) if f.transient() => Err(ApiError::unavailable(f.to_string())),
+        // not asked yet, or blocked behind a held default Google account:
+        // keep stored auth standing, return 409 naming the reason
+        Err(f) if f.waits_for_sign_in() || matches!(f, crate::providers::agy_auth::Failure::DefaultHeld) => {
+            Err(ApiError::conflict(f.to_string()))
+        }
+        // transient reachability failure or 30s Refresh cooldown:
+        // keep stored auth standing, return 503
+        Err(f) if f.transient() || matches!(f, crate::providers::agy_auth::Failure::Cooldown) => {
+            Err(ApiError::unavailable(f.to_string()))
+        }
         Err(_) => Ok((false, None, None)),
     }
 }
@@ -1036,11 +1042,11 @@ mod google_import_tests {
         use crate::providers::agy_auth::Failure;
         let (signed_in, email, refused) = classify_agy_profile_identity(Ok(Some("acct2@example.invalid".into()))).unwrap();
         assert!(signed_in && email.as_deref() == Some("acct2@example.invalid") && refused.is_none());
-        for transient in [Failure::Unavailable, Failure::Timeout] {
+        for transient in [Failure::Unavailable, Failure::Timeout, Failure::Cooldown] {
             let err = classify_agy_profile_identity(Err(transient)).unwrap_err();
             assert_eq!(err.status, StatusCode::SERVICE_UNAVAILABLE, "{transient:?} must return 503");
         }
-        for wait in [Failure::BeforeSignIn, Failure::SignInUnknown] {
+        for wait in [Failure::BeforeSignIn, Failure::SignInUnknown, Failure::DefaultHeld] {
             let err = classify_agy_profile_identity(Err(wait)).unwrap_err();
             assert_eq!(err.status, StatusCode::CONFLICT, "{wait:?} must return 409");
         }
@@ -1050,5 +1056,77 @@ mod google_import_tests {
         assert!(!signed_in && refused.as_ref().map(|(_, flag)| *flag) == Some("not_isolated"));
         let (signed_in, _, refused) = classify_agy_profile_identity(Err(Failure::UnsupportedVersion)).unwrap();
         assert!(!signed_in && refused.as_ref().map(|(_, flag)| *flag) == Some("unsupported_version"));
+    }
+
+    #[tokio::test]
+    async fn agy_profile_rapid_refresh_and_default_held_keep_stored_auth_unchanged() {
+        use axum::http::StatusCode;
+        use crate::providers::agy_auth::{self, Login, Refusal, Stamp};
+        let dir = std::env::temp_dir().join(format!("orgtree-http-agy-revfix-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(windows)]
+        let fake_agy = {
+            let p = dir.join("fake-agy.cmd");
+            std::fs::write(&p, "@echo off\r\necho Error: could not verify saved credentials: dial tcp: no such host 1>&2\r\nexit /b 1\r\n").unwrap();
+            p
+        };
+        #[cfg(not(windows))]
+        let fake_agy = {
+            use std::os::unix::fs::PermissionsExt;
+            let p = dir.join("fake-agy.sh");
+            std::fs::write(&p, "#!/bin/sh\necho 'Error: could not verify saved credentials: dial tcp: no such host' >&2\nexit 1\n").unwrap();
+            let mut perms = std::fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&p, perms).unwrap();
+            p
+        };
+
+        let prof_home = dir.join("google-1-home");
+        let tok_dir = prof_home.join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&tok_dir).unwrap();
+        std::fs::write(tok_dir.join("antigravity-oauth-token"), b"synthetic-token").unwrap();
+        let prof_login = Login::Profile { id: "google-1".into(), home: prof_home.clone() };
+        let engine = Engine::for_tests(dir.join("data"));
+        let primary_stamp = Stamp((1 << 63) | 930);
+        agy_auth::catalog_test_metadata(&engine, Ok(Some(primary_stamp)));
+        agy_auth::set_test_version(&engine, &fake_agy, "1.6.7");
+
+        // Write untrusted latches for both default and secondary.
+        agy_auth::refuse_for(&engine, &Login::Primary, primary_stamp, Refusal::Untrusted);
+        let prof_stamp = {
+            let m = std::fs::metadata(tok_dir.join("antigravity-oauth-token")).unwrap();
+            let t = m.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos() as u64;
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in t.to_le_bytes().into_iter().chain(m.len().to_le_bytes()) { h ^= b as u64; h = h.wrapping_mul(0x0100_0000_01b3); }
+            Stamp(h | 1)
+        };
+        agy_auth::refuse_for(&engine, &prof_login, prof_stamp, Refusal::Untrusted);
+
+        // 1. Secondary refresh while default is held returns 409/503 naming the default account,
+        //    never Ok((false, ...)) that would mark auth unauthenticated.
+        let held_res = classify_agy_profile_identity(agy_auth::user_identity_for(&engine, &fake_agy, &prof_login).await);
+        let held_err = held_res.expect_err("default-held secondary refresh must not overwrite auth");
+        assert!(matches!(held_err.status, StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE));
+        assert!(
+            held_err.detail.to_lowercase().contains("refresh the default google account first"),
+            "expected default-first hint, got: {}", held_err.detail
+        );
+
+        // 2. Two rapid refreshes of held secondary (with default cleared) both return Err (503/409)
+        //    and leave stored auth untouched.
+        agy_auth::catalog_test_metadata(&engine, Ok(None));
+        let first_err = classify_agy_profile_identity(agy_auth::user_identity_for(&engine, &fake_agy, &prof_login).await)
+            .expect_err("first transient refresh must leave auth unchanged");
+        assert_eq!(first_err.status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let second_err = classify_agy_profile_identity(agy_auth::user_identity_for(&engine, &fake_agy, &prof_login).await)
+            .expect_err("second rapid refresh within 30s must NOT mark registered account unauthenticated");
+        assert!(matches!(second_err.status, StatusCode::SERVICE_UNAVAILABLE | StatusCode::CONFLICT));
+        assert!(
+            second_err.detail.to_lowercase().contains("30 seconds"),
+            "cooldown error must mention 30 seconds, got: {}", second_err.detail
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -40,13 +40,22 @@ survives engine restart; its file time is when it was written.
   would change its timestamp.
 - `untrusted`: output the check is not known to produce, or an OAuth/code
   prompt. No background CLI runs again until the credential timestamp changes.
-  When the latch was triggered by an actual OAuth/sign-in prompt, the file
-  keeps `kind: "untrusted"` (so older Orgtree versions still honor the hold)
-  and sets `"prompted": true`, which blocks even manual Refresh until the
-  credential changes. For an existing or non-prompted `untrusted` latch on a
-  login verified by read-only `agy login --status` (unified Windows primary or
-  a registered profile), an explicit user Refresh may run one rate-limited
-  `agy login --status` check to recover without a new sign-in; legacy no-arg
+  When the latch was triggered by an actual interactive OAuth/sign-in start
+  (`interactive_oauth_prompt`), the file keeps `kind: "untrusted"` (so older
+  Orgtree versions still honor the hold) and sets `"prompted": true`, which
+  blocks even manual Refresh until the credential changes. Plain non-prompt
+  auth errors from secondary or runtime commands (`agy models`, `/usage`,
+  `agy acp`, `agy -p=`) still stop the command immediately, drop the cached
+  passing check on `agy login --status` logins so the next status check decides
+  authoritatively (without writing `prompted: true`), or write `refused` where
+  `agy login --status` is not used. For an existing or non-prompted `untrusted`
+  latch on a login verified by read-only `agy login --status` (unified Windows
+  primary or a registered profile), an explicit user Refresh may run one
+  rate-limited `agy login --status` check to recover without a new sign-in
+  (repeating within 30 s returns `Failure::Cooldown` / HTTP 503 without
+  overwriting `ot.accounts.auth`, and refreshing a secondary profile while the
+  default account is held returns `Failure::DefaultHeld` / HTTP 409 telling the
+  user to refresh the default Google account first); legacy no-arg
   `AGY_CLI_CDE_AUTH_ACTION=check` and Linux `agy models` never recheck
   `untrusted`.
 - Network, DNS, certificate and upstream verification failures from

@@ -137,7 +137,11 @@ agents on either the default sign-in or a secondary account are woken once. An
 unexpected non-prompt reply holds the account from automatic background checks,
 and **Refresh** (on the default Google row in **App settings → Providers**, the
 page's Providers Refresh, or Usage Refresh) runs one read-only `agy login --status`
-check to recover without a new sign-in. An actual sign-in/OAuth prompt still
+check to recover without a new sign-in. When both the default Google account and
+a secondary Google account are held, **Refresh** the default Google account first
+so Orgtree can verify the secondary account is separate; repeating Refresh within
+30 seconds returns a short wait message without marking the account signed out.
+An actual sign-in/OAuth prompt still
 holds the account until a new sign-in changes the stored credential.
 
 On Linux with a file sign-in (`agy models`), a refused certificate still looks

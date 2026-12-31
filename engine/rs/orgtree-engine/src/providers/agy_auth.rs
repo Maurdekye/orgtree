@@ -351,12 +351,23 @@ pub(super) fn catalog_identity(engine: &Engine) -> Option<CatalogIdentity> {
 }
 
 #[cfg(test)]
-pub(super) fn catalog_test_metadata(engine: &Engine, stamp: Result<Option<Stamp>, Failure>) {
+pub(crate) fn catalog_test_metadata(engine: &Engine, stamp: Result<Option<Stamp>, Failure>) {
     *engine.providers.agy_auth.catalog_test_metadata.lock().unwrap() = Some(stamp);
 }
 
-#[derive(Debug, Clone, Copy)]
+#[cfg(test)]
+pub(crate) fn set_test_version(engine: &Engine, exe: &Path, ver: &str) {
+    if let Some(vk) = version_key(exe) {
+        engine.providers.agy_auth.version_cache.lock().unwrap().insert(vk, ver.to_string());
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure { SignedOut, Unavailable, Timeout, OutputLimit, NotIsolated, UnsupportedVersion,
+    /// explicit Refresh on a held account was repeated inside the 30 s cooldown
+    Cooldown,
+    /// a secondary profile cannot verify isolation while the default Google account is held
+    DefaultHeld,
     /// the user has not signed in to Windows since the engine started (`vault_gate`)
     BeforeSignIn,
     /// the same, while Windows cannot say whether the user is signed in
@@ -372,6 +383,8 @@ impl std::fmt::Display for Failure {
             Self::NotIsolated => "this Antigravity account is signed in as the same Google account as the default Antigravity sign-in: \
                 Antigravity did not keep the two sign-ins apart, so Orgtree will not run it; sign this account in again in its own terminal",
             Self::UnsupportedVersion => "secondary Antigravity accounts require Antigravity CLI 1.5.30 or newer; update the Antigravity CLI or use an API key",
+            Self::Cooldown => "Checked a moment ago. Try again in 30 seconds.",
+            Self::DefaultHeld => "Refresh the default Google account first so Orgtree can verify this account is separate.",
             // one text: at a real boot Windows often cannot say yet whether anyone is signed in
             Self::BeforeSignIn | Self::SignInUnknown => "Waiting for you to sign in to Windows: Google agents start by themselves then. If you are signed in already, open the Orgtree app.",
         })
@@ -657,21 +670,25 @@ fn uses_login_status(login: &Login, stamp: Stamp, use_file_token: bool) -> bool 
     !use_file_token && (*login != Login::Primary || unified_primary(stamp))
 }
 
-/// Whether an explicit user Refresh may run one read-only `agy login --status`
-/// check against an existing non-prompted `Untrusted` latch on this login.
+/// Whether an explicit user Refresh may pass through to `preflight_core_with`
+/// for an existing non-prompted `Untrusted` latch on this login (where
+/// default-held and 30 s cooldown checks run without launching a CLI).
 #[nolog]
 pub(crate) fn can_user_recheck_untrusted(engine: &Engine, login: &Login) -> bool {
     let Ok(Some(stamp)) = metadata_for(engine, login) else { return false };
     if !uses_login_status(login, stamp, uses_file_token(login)) {
         return false;
     }
-    let Some((Refusal::Untrusted, false, _)) = latch_of(engine, login, stamp) else {
-        return false;
-    };
-    let key = login_cache_key(login);
-    engine.providers.agy_auth.untrusted_rechecked.lock().unwrap_or_else(|p| p.into_inner())
-        .get(key)
-        .is_none_or(|t| t.elapsed() >= FORCED_RECHECK)
+    matches!(latch_of(engine, login, stamp), Some((Refusal::Untrusted, false, _)))
+}
+
+/// Whether the default Google sign-in has a non-`Refused` hold (`Untrusted` or
+/// `NotIsolated`) that prevents `default_identity` from verifying isolation for
+/// a secondary profile.
+#[nolog]
+fn primary_held_for_isolation(engine: &Engine) -> bool {
+    let Ok(Some(stamp)) = metadata(engine) else { return false };
+    matches!(holding(engine, &PRIMARY, stamp), Some(Refusal::Untrusted | Refusal::NotIsolated))
 }
 
 #[nolog]
@@ -919,22 +936,97 @@ fn same_account(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
+#[nolog]
+fn auth_error_text(bytes: &[u8]) -> Option<String> {
+    let raw = String::from_utf8_lossy(bytes);
+    if raw.trim_start().starts_with('{') {
+        let v = serde_json::from_str::<Value>(&raw).ok()?;
+        let r = v.get("result").unwrap_or(&v);
+        if r["status"] != "ERROR" && r["is_error"] != true {
+            return None;
+        }
+        Some(r["error"].as_str().unwrap_or("").to_owned())
+    } else {
+        Some(raw.into_owned())
+    }
+}
+
+/// Whether CLI output shows an interactive OAuth/sign-in flow actually
+/// starting (as opposed to a plain error line such as "please sign in" or
+/// "authentication required"). Only these set `prompted: true`.
+#[nolog]
+pub fn interactive_oauth_prompt(bytes: &[u8]) -> bool {
+    let Some(text) = auth_error_text(bytes) else { return false };
+    let lower = text.to_lowercase();
+    [
+        "starting oauth",
+        "enter the authorization code",
+        "enter authorization code",
+        "enter the code",
+        "accounts.google.com/o/oauth",
+        "oauth2/auth",
+        "waiting for authentication",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+}
+
 /// Defense in depth only: OAuth may start BEFORE the CLI prints its prompt.
 /// Ignore ordinary model JSON; inspect only actual error results or plain CLI
 /// output, so an assistant discussing authentication is not a sign-out signal.
 #[nolog]
 pub fn auth_prompt(bytes: &[u8]) -> bool {
-    let raw = String::from_utf8_lossy(bytes);
-    let text = if raw.trim_start().starts_with('{') {
-        let Ok(v) = serde_json::from_str::<Value>(&raw) else { return false };
-        let r = v.get("result").unwrap_or(&v);
-        if r["status"] != "ERROR" && r["is_error"] != true { return false; }
-        r["error"].as_str().unwrap_or("").to_owned()
-    } else { raw.into_owned() };
+    let Some(text) = auth_error_text(bytes) else { return false };
     let lower = text.to_lowercase();
-    ["authentication required", "not authenticated", "starting oauth", "enter the authorization code",
-     "enter authorization code", "enter the code", "accounts.google.com/o/oauth", "oauth2/auth",
-     "please sign in", "please log in", "waiting for authentication"].iter().any(|p| lower.contains(p))
+    [
+        "authentication required",
+        "not authenticated",
+        "starting oauth",
+        "enter the authorization code",
+        "enter authorization code",
+        "enter the code",
+        "accounts.google.com/o/oauth",
+        "oauth2/auth",
+        "please sign in",
+        "please log in",
+        "waiting for authentication",
+    ]
+    .iter()
+    .any(|p| lower.contains(p))
+}
+
+/// Record an auth stop observed on a secondary or runtime command (`agy models`,
+/// `/usage`, `agy acp`, `agy -p=`).
+/// - Actual interactive OAuth starts write `kind: "untrusted", prompted: true`.
+/// - Plain auth text ("please sign in", "authentication required", etc.) on a
+///   login verified by `agy login --status` invalidates the cached passing
+///   check and marks the login unhealthy so the next status check decides
+///   authoritatively instead of writing `prompted: true`.
+/// - On logins without `agy login --status`, plain auth text writes `Refused`
+///   (rechecked on the five-minute cadence) instead of `prompted: true`.
+#[nolog]
+fn record_command_auth_stop(engine: &Engine, login: &Login, stamp: Stamp, interactive_prompt: bool) -> Failure {
+    if interactive_prompt {
+        refuse_prompted_for(engine, login, stamp);
+        return Failure::SignedOut;
+    }
+    engine.providers.agy_auth.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).remove(login_cache_key(login));
+    if uses_login_status(login, stamp, uses_file_token(login)) {
+        note_unhealthy(engine, login);
+        Failure::Unavailable
+    } else {
+        refuse_for(engine, login, stamp, Refusal::Refused);
+        Failure::SignedOut
+    }
+}
+
+/// Runtime output/error handler for `agy -p=` and `agy acp`: stops the process
+/// as before, sets `prompted: true` only for real interactive OAuth starts,
+/// and otherwise drops the cached pass for `agy login --status` logins (or
+/// writes `Refused` where `agy login --status` is not used).
+#[nolog]
+pub fn handle_runtime_auth_output(engine: &Engine, login: &Login, stamp: Stamp, bytes: &[u8]) -> Failure {
+    record_command_auth_stop(engine, login, stamp, interactive_oauth_prompt(bytes))
 }
 
 #[nolog]
@@ -946,15 +1038,37 @@ pub fn configure(cmd: &mut Command) {
     crate::winproc::own_group(cmd);
 }
 
+#[derive(Debug, Clone, Copy)]
+enum CaptureFailure {
+    InteractivePrompt,
+    AuthText,
+    Other(Failure),
+}
+
+impl CaptureFailure {
+    #[nolog]
+    fn into_failure(self) -> Failure {
+        match self {
+            Self::InteractivePrompt | Self::AuthText => Failure::SignedOut,
+            Self::Other(f) => f,
+        }
+    }
+}
+
 #[nolog]
 fn capture(cmd: Command, timeout: Duration) -> BoxFuture<'static, Result<Output, Failure>> {
-    Box::pin(capture_inner(cmd, timeout, auth_prompt))
+    Box::pin(async move { capture_inner(cmd, timeout, auth_prompt).await.map_err(CaptureFailure::into_failure) })
 }
 
 /// `capture` with its own prompt test (the file validation's `agy models`
 /// prints a known signed-out line that the generic test reads as a prompt).
 #[nolog]
 fn capture_with(cmd: Command, timeout: Duration, prompt: fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, Failure>> {
+    Box::pin(async move { capture_inner(cmd, timeout, prompt).await.map_err(CaptureFailure::into_failure) })
+}
+
+#[nolog]
+fn capture_raw(cmd: Command, timeout: Duration, prompt: fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, CaptureFailure>> {
     Box::pin(capture_inner(cmd, timeout, prompt))
 }
 
@@ -967,30 +1081,36 @@ fn check_failure(stage: &'static str, failure: Failure) -> Failure {
 }
 
 #[nolog]
-async fn capture_inner(mut cmd: Command, timeout: Duration, prompt: fn(&[u8]) -> bool) -> Result<Output, Failure> {
-    let mut child = cmd.spawn().map_err(|_| check_failure("spawn", Failure::Unavailable))?;
+async fn capture_inner(mut cmd: Command, timeout: Duration, prompt: fn(&[u8]) -> bool) -> Result<Output, CaptureFailure> {
+    let mut child = cmd.spawn().map_err(|_| CaptureFailure::Other(check_failure("spawn", Failure::Unavailable)))?;
     let job = crate::winproc::child_job(&child);
     drop(child.stdin.take());
-    let stdout = child.stdout.take().ok_or_else(|| check_failure("stdout_pipe", Failure::Unavailable))?;
-    let stderr = child.stderr.take().ok_or_else(|| check_failure("stderr_pipe", Failure::Unavailable))?;
-    async fn read(mut stream: impl tokio::io::AsyncRead + Unpin, stage: &'static str, prompt: fn(&[u8]) -> bool) -> Result<Vec<u8>, Failure> {
+    let stdout = child.stdout.take().ok_or_else(|| CaptureFailure::Other(check_failure("stdout_pipe", Failure::Unavailable)))?;
+    let stderr = child.stderr.take().ok_or_else(|| CaptureFailure::Other(check_failure("stderr_pipe", Failure::Unavailable)))?;
+    async fn read(mut stream: impl tokio::io::AsyncRead + Unpin, stage: &'static str, prompt: fn(&[u8]) -> bool) -> Result<Vec<u8>, CaptureFailure> {
         let mut all = Vec::new();
         let mut buf = vec![0u8; 4096];
         loop {
-            let n = stream.read(&mut buf).await.map_err(|_| check_failure(stage, Failure::Unavailable))?;
+            let n = stream.read(&mut buf).await.map_err(|_| CaptureFailure::Other(check_failure(stage, Failure::Unavailable)))?;
             if n == 0 { return Ok(all); }
             all.extend_from_slice(&buf[..n]);
             // Scan each line (including an unfinished prompt with no newline).
-            if all.split(|b| *b == b'\n').any(prompt) { return Err(Failure::SignedOut); }
-            if all.len() > 4 * 1024 * 1024 { return Err(Failure::OutputLimit); }
+            if let Some(matched) = all.split(|b| *b == b'\n').find(|line| prompt(line)) {
+                return Err(if interactive_oauth_prompt(matched) {
+                    CaptureFailure::InteractivePrompt
+                } else {
+                    CaptureFailure::AuthText
+                });
+            }
+            if all.len() > 4 * 1024 * 1024 { return Err(CaptureFailure::Other(Failure::OutputLimit)); }
         }
     }
     let result = tokio::time::timeout(timeout, async {
         let (stdout, stderr, status) = tokio::try_join!(read(stdout, "stdout_read", prompt), read(stderr, "stderr_read", prompt), async {
-            child.wait().await.map_err(|_| check_failure("wait_exit", Failure::Unavailable))
+            child.wait().await.map_err(|_| CaptureFailure::Other(check_failure("wait_exit", Failure::Unavailable)))
         })?;
         Ok(Output { status, stdout, stderr })
-    }).await.unwrap_or_else(|_| Err(check_failure("capture_timeout", Failure::Timeout)));
+    }).await.unwrap_or_else(|_| Err(CaptureFailure::Other(check_failure("capture_timeout", Failure::Timeout))));
     if result.is_err() {
         if let Some(job) = &job { job.terminate(); }
         let _ = child.kill().await;
@@ -1425,16 +1545,17 @@ fn pass_fresh(cached: Option<(Stamp, std::time::Instant)>, stamp: Stamp, now: st
 async fn file_preflight(engine: &Engine, exe: &Path, login: &Login, stamp: Stamp) -> Result<(Stamp, Option<String>), Failure> {
     let who = Some(FILE_PRINCIPAL.to_string());
     if !file_pass_fresh(engine, stamp) {
-        let output = capture_with(models_check_command(engine, exe, login), Duration::from_secs(20), models_prompt).await;
+        let output = capture_raw(models_check_command(engine, exe, login), Duration::from_secs(20), models_prompt).await;
         match output.as_ref().map(models_verdict) {
             Ok(Verdict::Pass) => {}
             // The measured signed-out reply: safe to ask again silently later.
             Ok(Verdict::SignedOut) => { refuse_for(engine, login, stamp, Refusal::Refused); return Err(Failure::SignedOut) }
-            // An auth prompt (the capture stopped it) records prompted:true;
-            // an unknown non-prompt reply records untrusted without prompted.
+            // An unknown non-prompt reply records untrusted without prompted.
             Ok(Verdict::Untrusted) => { refuse_for(engine, login, stamp, Refusal::Untrusted); return Err(Failure::SignedOut) }
-            Err(Failure::SignedOut) => { refuse_prompted_for(engine, login, stamp); return Err(Failure::SignedOut) }
-            Err(e) => return Err(*e),
+            // Only an actual interactive OAuth start records prompted:true.
+            Err(CaptureFailure::InteractivePrompt) => { refuse_prompted_for(engine, login, stamp); return Err(Failure::SignedOut) }
+            Err(CaptureFailure::AuthText) => { refuse_for(engine, login, stamp, Refusal::Refused); return Err(Failure::SignedOut) }
+            Err(CaptureFailure::Other(e)) => return Err(*e),
         }
         if metadata_for(engine, login).map_err(|e| check_failure("metadata_after_check", e))? != Some(stamp) {
             return Err(check_failure("metadata_changed_during_check", Failure::Unavailable));
@@ -1486,6 +1607,9 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
     if let Some(kind) = holding(engine, login, stamp) {
         if kind == Refusal::Untrusted && allow_untrusted_recheck && uses_login_status(login, stamp, use_file_token) {
             if let Some((Refusal::Untrusted, false, latch_at)) = latch_of(engine, login, stamp) {
+                if *login != Login::Primary && primary_held_for_isolation(engine) {
+                    return Err(Failure::DefaultHeld);
+                }
                 let key = login_cache_key(login);
                 let cooled = {
                     let mut map = engine.providers.agy_auth.untrusted_rechecked.lock().unwrap_or_else(|p| p.into_inner());
@@ -1498,7 +1622,7 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
                 if cooled {
                     rechecking_untrusted = Some(latch_at);
                 } else {
-                    return Err(Failure::SignedOut);
+                    return Err(Failure::Cooldown);
                 }
             } else {
                 return Err(Failure::SignedOut);
@@ -1552,13 +1676,16 @@ where R: FnMut(Command, fn(&[u8]) -> bool) -> BoxFuture<'static, Result<Output, 
                             _ => {}
                         }
                     }
-                    if *login != Login::Primary && default_identity(engine, exe)
-                        .await
-                        .map_err(|e| check_failure("default_identity_check", e))?
-                        .is_some_and(|d| same_account(&d, &me))
-                    {
-                        refuse_for(engine, login, stamp, Refusal::NotIsolated);
-                        return Err(Failure::NotIsolated);
+                    if *login != Login::Primary {
+                        match default_identity(engine, exe).await {
+                            Ok(Some(d)) if same_account(&d, &me) => {
+                                refuse_for(engine, login, stamp, Refusal::NotIsolated);
+                                return Err(Failure::NotIsolated);
+                            }
+                            Ok(_) => {}
+                            Err(Failure::DefaultHeld) => return Err(Failure::DefaultHeld),
+                            Err(e) => return Err(check_failure("default_identity_check", e)),
+                        }
                     }
                     let primary_after = if *login == Login::Primary { Some(stamp) } else { metadata(engine).ok().flatten() };
                     engine.providers.agy_auth.preflight_pass.lock().unwrap_or_else(|p| p.into_inner()).insert(
@@ -1636,7 +1763,7 @@ async fn default_identity(engine: &Engine, exe: &Path) -> Result<Option<String>,
     let Some(stamp) = metadata(engine)? else { return Ok(None) };
     match holding(engine, &PRIMARY, stamp) {
         Some(Refusal::Refused) => return Ok(None),
-        Some(_) => return Err(Failure::Unavailable),
+        Some(_) => return Err(Failure::DefaultHeld),
         None => {}
     }
     if !uses_file_token(&PRIMARY) && !unified_primary(stamp) {
@@ -1694,9 +1821,16 @@ async fn checked_output_inner(engine: &Engine, exe: &Path, mut cmd: Command, tim
     // observed auth failure while this caller was awaiting its silent check.
     if metadata_for(engine, login)? != Some(stamp) { return Err(Failure::Unavailable); }
     if latched(engine, login, stamp) { return Err(Failure::SignedOut); }
-    let result = capture(cmd, timeout).await;
-    if matches!(result, Err(Failure::SignedOut)) { refuse_prompted_for(engine, login, stamp); }
-    result.map(|out| (out, identity))
+    match capture_raw(cmd, timeout, auth_prompt).await {
+        Ok(out) => Ok((out, identity)),
+        Err(CaptureFailure::InteractivePrompt) => {
+            Err(record_command_auth_stop(engine, login, stamp, true))
+        }
+        Err(CaptureFailure::AuthText) => {
+            Err(record_command_auth_stop(engine, login, stamp, false))
+        }
+        Err(CaptureFailure::Other(e)) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -2401,7 +2535,7 @@ mod tests {
             calls.fetch_add(1, Ordering::SeqCst);
             Box::pin(async { Ok(output(0, b"Signed in as user@example.invalid (Google OAuth).\n", b"")) })
         }).await;
-        assert!(matches!(rapid, Err(Failure::SignedOut)), "immediate repeat Refresh within FORCED_RECHECK is rate-limited");
+        assert!(matches!(rapid, Err(Failure::Cooldown)), "immediate repeat Refresh within FORCED_RECHECK returns Cooldown, got {rapid:?}");
         assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         // Background check after Refresh STILL runs zero CLIs.
@@ -2523,6 +2657,174 @@ mod tests {
         note_unhealthy(&engine, &profile);
         assert!(take_recovery_wake_at(&engine, &profile, t0 + Duration::from_secs(10), true));
         assert!(!take_recovery_wake_at(&engine, &profile, t0 + Duration::from_secs(11), false), "usage tick right after forced Refresh must not wake twice");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(windows)]
+    fn write_stateful_fake_agy(dir: &Path) -> (PathBuf, PathBuf) {
+        let state_file = dir.join("fake-agy-state.txt");
+        let script = dir.join("fake-agy.cmd");
+        let body = format!(
+            "@echo off\r\nsetlocal\r\nset /p STATE=<\"{}\"\r\n\
+             if \"%STATE%\"==\"status_ok\" goto :status_ok\r\n\
+             if \"%STATE%\"==\"status_tls_err\" goto :status_tls_err\r\n\
+             if \"%STATE%\"==\"models_please_sign_in\" goto :models_please_sign_in\r\n\
+             if \"%STATE%\"==\"models_oauth_start\" goto :models_oauth_start\r\n\
+             exit /b 1\r\n\
+             :status_ok\r\necho Signed in as user@example.invalid (Google OAuth).\r\nexit /b 0\r\n\
+             :status_tls_err\r\necho Error: could not verify saved credentials: Post \"https://oauth2.googleapis.com/token\": tls: failed to verify certificate: x509: certificate has expired or is not yet valid 1>&2\r\nexit /b 1\r\n\
+             :models_please_sign_in\r\necho Error: Please sign in to view available models. Launch the CLI without arguments to sign in. 1>&2\r\nexit /b 1\r\n\
+             :models_oauth_start\r\necho Starting OAuth process\r\necho https://accounts.google.com/o/oauth/auth\r\nexit /b 1\r\n",
+            state_file.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        (script, state_file)
+    }
+
+    #[cfg(not(windows))]
+    fn write_stateful_fake_agy(dir: &Path) -> (PathBuf, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let state_file = dir.join("fake-agy-state.txt");
+        let script = dir.join("fake-agy.sh");
+        let body = format!(
+            "#!/bin/sh\nSTATE=$(cat \"{}\")\n\
+             case \"$STATE\" in\n\
+             status_ok) echo 'Signed in as user@example.invalid (Google OAuth).'; exit 0;;\n\
+             status_tls_err) echo 'Error: could not verify saved credentials: Post \"https://oauth2.googleapis.com/token\": tls: failed to verify certificate: x509: certificate has expired or is not yet valid' >&2; exit 1;;\n\
+             models_please_sign_in) echo 'Error: Please sign in to view available models. Launch the CLI without arguments to sign in.' >&2; exit 1;;\n\
+             models_oauth_start) echo 'Starting OAuth process'; echo 'https://accounts.google.com/o/oauth/auth'; exit 1;;\n\
+             esac\nexit 1\n",
+            state_file.display()
+        );
+        std::fs::write(&script, body).unwrap();
+        let mut perms = std::fs::metadata(&script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&script, perms).unwrap();
+        (script, state_file)
+    }
+
+    #[tokio::test]
+    async fn agy_models_plain_please_sign_in_does_not_hold_prompted_and_recovers_after_status_check() {
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-models-rec-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (fake_agy, state_file) = write_stateful_fake_agy(&dir);
+        let engine = Engine::for_tests(dir.join("data"));
+        let unified_stamp = Stamp((1 << 63) | 915);
+        catalog_test_metadata(&engine, Ok(Some(unified_stamp)));
+
+        // 1. Initial status check passes and caches the passing preflight.
+        std::fs::write(&state_file, "status_ok").unwrap();
+        assert_eq!(preflight(&engine, &fake_agy).await.unwrap(), unified_stamp);
+
+        // 2. Next command (`agy models`) prints plain "Please sign in to view available models..."
+        //    under a flapping connection -> command is stopped at once, cached pass is dropped,
+        //    and NO prompted/untrusted latch holds the account.
+        std::fs::write(&state_file, "models_please_sign_in").unwrap();
+        let mut models_cmd = Command::new(&fake_agy);
+        models_cmd.arg("models");
+        let models_res = checked_output(&engine, &fake_agy, models_cmd, Duration::from_secs(5)).await;
+        assert!(models_res.is_err(), "agy models error must still stop immediately");
+        assert_ne!(
+            latch_of(&engine, &Login::Primary, unified_stamp).map(|(k, p, _)| (k, p)),
+            Some((Refusal::Untrusted, true)),
+            "plain 'please sign in' from agy models must never write prompted:true"
+        );
+
+        // 3. Subsequent status check cannot reach Google -> Unavailable, no latch.
+        std::fs::write(&state_file, "status_tls_err").unwrap();
+        let status_unavail = preflight(&engine, &fake_agy).await;
+        assert!(
+            matches!(status_unavail, Err(Failure::Unavailable)),
+            "status check after models error must run and return Unavailable, got {status_unavail:?}"
+        );
+
+        // 4. Status check passes when Google is reachable -> recovers without a new sign-in.
+        std::fs::write(&state_file, "status_ok").unwrap();
+        assert_eq!(
+            preflight(&engine, &fake_agy).await.unwrap(),
+            unified_stamp,
+            "account must come back without a new sign-in"
+        );
+
+        // 5. Control: a real OAuth start in `agy models` still holds the account with prompted:true.
+        std::fs::write(&state_file, "models_oauth_start").unwrap();
+        let mut oauth_cmd = Command::new(&fake_agy);
+        oauth_cmd.arg("models");
+        let oauth_res = checked_output(&engine, &fake_agy, oauth_cmd, Duration::from_secs(5)).await;
+        assert!(matches!(oauth_res, Err(Failure::SignedOut)));
+        assert_eq!(
+            latch_of(&engine, &Login::Primary, unified_stamp).map(|(k, p, _)| (k, p)),
+            Some((Refusal::Untrusted, true)),
+            "real OAuth start in agy models must still hold with prompted:true"
+        );
+        std::fs::write(&state_file, "status_ok").unwrap();
+        assert!(
+            matches!(user_preflight(&engine, &fake_agy).await, Err(Failure::SignedOut)),
+            "real OAuth start must remain held even on manual Refresh"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn agy_untrusted_rapid_refresh_returns_cooldown_and_default_held_names_default() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = std::env::temp_dir().join(format!("orgtree-agy-revfix-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("fake-agy.exe");
+        std::fs::write(&exe, b"agy").unwrap();
+
+        let prof_home = dir.join("google-1-home");
+        let prof_tok = file_token_path(&prof_home);
+        std::fs::create_dir_all(prof_tok.parent().unwrap()).unwrap();
+        std::fs::write(&prof_tok, b"synthetic-profile-token").unwrap();
+        let prof_stamp = profile_stamp(&prof_home).unwrap().unwrap();
+        let prof_login = Login::Profile { id: "google-1".into(), home: prof_home };
+
+        let engine = Engine::for_tests(dir.join("data"));
+        let primary_stamp = Stamp((1 << 63) | 920);
+        catalog_test_metadata(&engine, Ok(Some(primary_stamp)));
+        set_test_version(&engine, &exe, "1.6.7");
+
+        // Hold both primary and secondary as non-prompted untrusted.
+        refuse_for(&engine, &Login::Primary, primary_stamp, Refusal::Untrusted);
+        refuse_for(&engine, &prof_login, prof_stamp, Refusal::Untrusted);
+
+        // 1. Refreshing secondary while default is held names the default account first
+        //    and does not spend the secondary account's 30s cooldown.
+        let calls = AtomicUsize::new(0);
+        let err_default = preflight_core_with(&engine, &exe, &prof_login, false, true, |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(0, b"Signed in as acct2@example.invalid (Google OAuth).\n", b"")) })
+        }).await.unwrap_err();
+        assert!(
+            err_default.to_string().to_lowercase().contains("refresh the default google account first"),
+            "expected default-first message, got: {err_default}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "default-held refusal must not run profile check or burn cooldown");
+
+        // 2. Once default is clear (simulated signed-out/absent so isolation check needs no primary CLI),
+        //    a failed Refresh followed immediately by a second Refresh within 30s returns a cooldown error,
+        //    NOT Failure::SignedOut.
+        catalog_test_metadata(&engine, Ok(None));
+        let first = preflight_core_with(&engine, &exe, &prof_login, false, true, |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(1, b"", b"Error: could not verify saved credentials: dial tcp: no such host\n")) })
+        }).await.unwrap_err();
+        assert!(matches!(first, Failure::Unavailable));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        let second = preflight_core_with(&engine, &exe, &prof_login, false, true, |_, _| {
+            calls.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Ok(output(0, b"Signed in as acct2@example.invalid (Google OAuth).\n", b"")) })
+        }).await.unwrap_err();
+        assert!(!matches!(second, Failure::SignedOut), "cooldown repeat must never return SignedOut, got {second:?}");
+        assert!(
+            second.to_string().to_lowercase().contains("30 seconds"),
+            "cooldown error must tell the user to try again in 30 seconds, got: {second}"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
