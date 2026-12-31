@@ -90,6 +90,23 @@ test('Download comes first in the menu of what it is in, and is there without on
   assert.deepEqual(asked, Array(2).fill(`HEAD /api/orgs/synthetic/nodes/agent/file?path=${NOTE}`))
 })
 
+function LateRow() {
+  const menu = useContextMenu()
+  return <div onContextMenu={e => {
+    const id = menu.open(e, [{ label: 'Reply', onSelect: () => {} }])!
+    setTimeout(() => menu.replace([{ label: 'Reply', onSelect: () => {} }, { label: 'View', onSelect: () => {} }], id), 5)
+    setTimeout(() => menu.append({ label: 'Last', onSelect: () => {} }, id), 10)
+  }}>{note()}{menu.node}</div>
+}
+test('Download stays first when the menu gets other entries later', async t => {
+  media(t)
+  const v = await mountView(<LateRow />, el => el)
+  t.after(() => v.unmount())
+  await rightClick(wave(v.el))
+  await inAct(() => new Promise<void>(r => setTimeout(r, 40)))
+  assert.deepEqual(items(), ['Download', 'Reply', 'View', 'Last'])
+})
+
 test('playing one pauses the other', async t => {
   media(t)
   const v = await mountView(<>{note()}{note()}</>, el => el)

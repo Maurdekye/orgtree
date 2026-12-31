@@ -48,11 +48,11 @@ async function rightClick(el: Element): Promise<boolean> {
 const slowMail = { ms: 0 }
 
 /** The real desk of `writer` holding one received mail, with (or without) the window's mail-link menu host. */
-async function desk(t: TestContext, host: boolean) {
+async function desk(t: TestContext, host: boolean, attachments?: { name: string; path: string; bytes: number }[]) {
   localStorage.clear(); resetConvos()
   const server = new FakeServer()
   server.messages = [{ role: 'user', event_id: 'ev-mail', seq: 1, ts: MAIL.at, text: MAIL.body,
-    segments: [{ kind: 'mail', rows: [{ id: MAIL.id, from: MAIL.from, kind: MAIL.kind, body: MAIL.body, at: MAIL.at }] }] as Segment[] }] as ChatMessage[]
+    segments: [{ kind: 'mail', rows: [{ id: MAIL.id, from: MAIL.from, kind: MAIL.kind, body: MAIL.body, at: MAIL.at, ...(attachments ? { attachments } : {}) }] }] as Segment[] }] as ChatMessage[]
   installFetch(server)
   const inner = g.fetch
   g.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -90,6 +90,18 @@ test('§1 a mail card in a transcript offers the mail link\'s View in entries an
   assert.ok(have.includes('Copy reference'), 'the reference a mail link copies')
   assert.ok(!have.includes('Copy message text'), 'the copy entry is offered once (Copy contents)')
   assert.equal(new Set(have).size, have.length, `no entry twice: ${JSON.stringify(have)}`)
+})
+
+test('§1 on a voice note in the mail, Download stays first when the entries of its link arrive', async (t) => {
+  const name = 'voice-note-1766484000000.m4a'
+  t.mock.method(W.HTMLMediaElement.prototype, 'canPlayType', () => 'probably'); t.mock.method(W.HTMLMediaElement.prototype, 'load', () => {}); t.mock.method(W.HTMLMediaElement.prototype, 'pause', () => {})
+  const { card } = await desk(t, true, [{ name, path: name, bytes: 9 }])
+  const note = card.closest('[data-reply-mail]')!.querySelector('.voice-wave')
+  assert.ok(note, 'fixture: the mail shows its voice note')
+  await rightClick(note!)
+  const have = labels()
+  assert.deepEqual(have.slice(0, 3), ['Download', 'Reply', 'Copy contents'], JSON.stringify(have))
+  assert.ok(have.includes('Copy reference'), 'and the entries of its link have arrived')
 })
 
 test('§2 an added entry acts as the link\'s does', async (t) => {
