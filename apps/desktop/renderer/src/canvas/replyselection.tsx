@@ -1,5 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useRef } from 'react'
 import type { ReactNode } from 'react'
+import { useSurfaceDocument } from '../popout'
 import { TranscriptSelectionContext, listenSelectionLocation } from './selectionlocation'
 import { verifySelectionProjection } from './selectionprojection'
 import { selectionSnapshot, utf8Size } from '../replySelection'
@@ -24,8 +25,10 @@ export function ReplySelectionText({text,children}:{text:string;children:ReactNo
 export function ReplySelectionSurface({ source, children }: { source: SelectionSource; children: ReactNode }) {
   const menu = useContextMenu(); const feedback = useCopyFeedback()
   const root=useRef<HTMLDivElement>(null)
-  const desk=useContext(TranscriptSelectionContext)
-  useLayoutEffect(()=>root.current ? listenSelectionLocation(root.current,source,desk) : undefined,[source,desk])
+  // the document too: a desk that is popped out or docked keeps its nodes, and the listener must follow them, or a
+  // click on a quote there reaches the message and not the passage
+  const desk=useContext(TranscriptSelectionContext),doc=useSurfaceDocument()
+  useLayoutEffect(()=>root.current ? listenSelectionLocation(root.current,source,desk) : undefined,[source,desk,doc])
   return <SelectionTextContext.Provider value={source}><div ref={root} className="selection-source" data-selection-source="" style={{ display: 'contents' }} onContextMenuCapture={event => {
     const anchor = event.currentTarget
     if ((event.target as Element)?.closest?.('input,textarea,select,[contenteditable="true"]')) return

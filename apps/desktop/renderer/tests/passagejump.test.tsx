@@ -6,7 +6,9 @@
 import { FakeServer, flush, inAct, installFetch, mountView } from './harness'
 import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
+import { JSDOM } from 'jsdom'
 import { useLayoutEffect } from 'react'
+import { SurfaceDocumentOwner } from '../src/popout'
 import { useSurfaceFeed } from '../src/lib/surfacefeed'
 import type { Feed } from '../src/lib/usefollowbottom'
 import { ReplySelectionSurface, type SelectionSource } from '../src/canvas/replyselection'
@@ -43,13 +45,20 @@ async function setup(t: TestContext, scale = 1) {
   patch(proto, 'scrollTop', { get() { return isHost(this) ? top : 0 }, set(v: number) { if (isHost(this)) top = Math.max(0, Math.min(v, all - VIEW)) } })
   const prior = globalThis.fetch; installFetch(new FakeServer()); const fallback = globalThis.fetch, sha256 = await sourceDigest(source.text)
   globalThis.fetch = (async (input, init) => String(input).includes('/reply-source') ? new Response(JSON.stringify({ text: source.text, revision: 1, sha256, projection: 'source-v1', unit: 'unicode-scalar', offset: 0, next_offset: null, total_scalars: source.text.length })) : fallback(input, init)) as typeof fetch
-  const view = await mountView(<Probe />, () => null)
+  let doc = document
+  const drawn = () => <SurfaceDocumentOwner owner={doc}><Probe /></SurfaceDocumentOwner>, view = await mountView(drawn(), () => null)
   t.after(async () => { await view.unmount(); undo.forEach(u => u()); globalThis.fetch = prior })
-  const host = view.el.querySelector<HTMLElement>('.probe')!, scrolled = () => host.dispatchEvent(new window.Event('scroll'))
+  const host = view.el.querySelector<HTMLElement>('.probe')!, scrolled = () => host.dispatchEvent(new (doc.defaultView as unknown as typeof globalThis).Event('scroll'))
   return { host, top: () => top, passage: before('tall') + DOWN - (VIEW - LINE) / 2,
     jump: async (target: SelectionSource['target'] = source.target, desk: SelectionDesk | null = here) => {
       await inAct(async () => { feed.reveal('tall', { block: 'start', offset: 0 }); scrolled(); await flush(2) })
-      await inAct(async () => { requestSelectionLocation(document, target, source.part, sha256, 7, 18, desk); for (let i = 0; i < 20; i++) { await new Promise(r => setTimeout(r, 5)); await flush(1) } scrolled(); await flush(2) })
+      await inAct(async () => { requestSelectionLocation(doc, target, source.part, sha256, 7, 18, desk); for (let i = 0; i < 20; i++) { await new Promise(r => setTimeout(r, 5)); await flush(1) } scrolled(); await flush(2) })
+    },
+    /** the desk goes to a window of its own: the same nodes, in another document */
+    popOut: async () => {
+      const w = new JSDOM('<body></body>').window as unknown as Window & typeof globalThis; doc = w.document
+      Object.defineProperty(w.Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => box(before('tall') + DOWN - top, LINE) })
+      doc.body.append(view.el); await view.render(drawn()); await inAct(() => flush(2)); assert.equal(host.ownerDocument === doc, true, 'POSITIVE CONTROL: moved')
     },
     press: async () => { await inAct(async () => { host.dispatchEvent(new window.MouseEvent('mousedown', { bubbles: true, button: 2 })); feed.changed(); document.dispatchEvent(new window.MouseEvent('mouseup', { bubbles: true })); feed.changed(); await flush(2) }) },
     wheelUp: async (by: number) => { await inAct(async () => { host.dispatchEvent(new window.WheelEvent('wheel', { bubbles: true, deltaY: -by })); host.scrollTop = top - by; scrolled(); await flush(2) }) } }
@@ -105,4 +114,10 @@ test('a click in another desk of the same agent belongs to that desk: this copy 
   assert.equal(f.top(), 300, 'left alone')
   await f.jump(source.target, { ...here, agent: 'b' })
   assert.equal(f.top(), f.passage, 'a quote in the desk of another agent may lead here')
+})
+test('in a desk that was popped out the click still reaches the passage', async t => {
+  const f = await setup(t)
+  await f.popOut()
+  await f.jump()
+  assert.equal(f.top(), f.passage)
 })
