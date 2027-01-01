@@ -9516,10 +9516,13 @@ label.set-row { cursor: pointer; }
    header, whose drag region took the click on its X (measured in 4.20.0).
    Its own box only; the header beside it still moves the window. What is
    inside goes back to `initial`, so scrolled-away rows don't count (see
-   `.canvas-stage > .viewport *`); `:where` keeps every other rule stronger. */
-.overlay:not(.overlay-pinned):not(.overlay-detached) > *,
-.phone-scrim > *, .sk-scrim > * { -webkit-app-region: no-drag; }
-:where(.overlay:not(.overlay-pinned):not(.overlay-detached) > *, .phone-scrim > *, .sk-scrim > *) * { -webkit-app-region: initial; }
+   `.canvas-stage > .viewport *`, which the two-class selectors must beat);
+   `:where` keeps every other rule stronger. A popped-out window's own panel
+   (.modalpin-detached) keeps its bar; a centred app's wrappers have no box. */
+.overlay:not(.overlay-pinned) > :not(.modalpin-detached):not(.movable-anchor),
+.overlay.custom-app-centered .custom-app-window,
+.phone-scrim > .phone-panel, .sk-scrim > .sk-modal { -webkit-app-region: no-drag; }
+:where(.overlay:not(.overlay-pinned) > :not(.modalpin-detached), .phone-scrim > .phone-panel, .sk-scrim > .sk-modal) * { -webkit-app-region: initial; }
 .modalpin-bar .spacer { flex: 1; }
 .modalpin-actions {
   display: flex; align-items: center; flex: none;
