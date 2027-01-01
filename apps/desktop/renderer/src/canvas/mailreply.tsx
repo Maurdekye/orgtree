@@ -10,6 +10,7 @@ import { eventReference } from '../events/card'
 import { fmtFull } from '../timefmt'
 import { ReplyIcon } from '../icons'
 import { useAgentNavRegistry } from './agentnav'
+import { filesLine } from './attachonly'
 import { copyToClipboard, useCopyFeedback } from './contextmenu'
 import type { ContextMenuHandle, MenuEntry } from './contextmenu'
 import { MAIL_COPY_FAILED, fetchMailRowForCopy, resolveFullMailCopyText } from './copytext'
@@ -247,7 +248,7 @@ function textlessQuote(org: string, ref: TypedRef | null | undefined, target: Re
   if (ref?.kind !== 'mail' || !target || target.outcome === 'absent') return gone
   const row = refNames.row(ref.org || org, 'mail', refTarget(ref)) as { attachments?: { name?: string }[] } | undefined
   const files = row?.attachments ?? []
-  return files.length ? (files.length === 1 ? files[0]!.name || 'a file' : `${files.length} files`) : 'A message with no text.'
+  return filesLine(files) || 'A message with no text.'
 }
 
 function PresentationReply({reply,target,world,onOpen}:{reply:NonNullable<ReturnType<typeof recordedMailReply>>;target:ResolvedRef;world:RefWorld;onOpen?: (ref:ResolvedRef)=>void}){

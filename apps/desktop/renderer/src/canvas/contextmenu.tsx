@@ -104,6 +104,7 @@ import { OBJECT_NAV_ATTR, OBJECT_ID_ATTR, OBJECT_ORG_ATTR, objectNavElementAt, u
 import { useEsc } from './shared'
 import type { ToastFn } from '../types'
 import { localFileLinkAt, localFileMenu } from './localfile'
+import { voiceNoteAt, voiceNoteEntry } from './voicenote'
 import { isMacPlatform, keyCaps } from '../shortcuts'
 import { AddIcon } from '../icons'
 
@@ -247,7 +248,7 @@ export function textSelectionMenuEntries(anchor: Element, text: string, toast?: 
 export function openFallbackObjectMenu(e: ReactMouseEvent, menu: ContextMenuHandle): void {
   const object = copyObjectAt(e.target)
   const nav = objectNavElementAt(e.target) ?? agentNavElementAt(e.target)
-  const anchor = localFileLinkAt(e.target) ?? (nav && (!object || nav.contains(object)) ? nav : object)
+  const anchor = localFileLinkAt(e.target) ?? (nav && (!object || nav.contains(object)) ? nav : object) ?? voiceNoteAt(e.target)
   if (anchor) menu.open(e, [], anchor)
 }
 
@@ -279,7 +280,8 @@ export function ObjectMenuBoundary({ children, toast, onContextMenu, ...props }:
 /** gap kept between the menu and the viewport edge, px */
 const EDGE_GAP = 4
 
-const EDITABLE = 'input, textarea, select, [contenteditable=""], [contenteditable="true"]'
+/** (a slider is an input with nothing to edit: a voice note's track) */
+const EDITABLE = 'input:not([type="range"]), textarea, select, [contenteditable=""], [contenteditable="true"]'
 
 /** Where the browser's own menu is the right one (proposal: "keep the browser
  *  menu for editable fields, selected text, ordinary links"). The object's
@@ -327,6 +329,9 @@ interface MenuState {
   x: number
   y: number
   entries: MenuEntry[]
+  /** What the pressed voice note adds in front, however often the entries change while the menu is open: its Download is
+   *  nowhere else. */
+  lead?: MenuItem
   /** where focus was when the menu opened — restored on close */
   restore: Element | null
   /** raised without a usable pointer (keyboard): focus lands on the first
@@ -490,8 +495,10 @@ export function useContextMenu(toast?: ToastFn): ContextMenuHandle {
       : (navEl && navId
           ? agentLinkMenuEntries(navEl, navId, [...navEntries, ...surfaceEntries], feedback)
           : objectList.length ? objectList : entriesList)
+    // a voice note has no card with a download link: every menu opened on it offers that first
+    const voice = localFile ? null : voiceNoteAt(e.target, el)
     // nothing to offer is not a menu: the browser's own stands
-    if (!list.some((x) => x !== 'sep')) return
+    if (!voice && !list.some((x) => x !== 'sep')) return
     e.preventDefault()
     e.stopPropagation()
     // Transparent boundaries still own identity/link lookup and dismissal,
@@ -513,6 +520,7 @@ export function useContextMenu(toast?: ToastFn): ContextMenuHandle {
       x: inside ? e.clientX : r.left,
       y: inside ? e.clientY : r.bottom,
       entries: list,
+      lead: voice ? voiceNoteEntry(voice, feedback) : undefined,
       restore: doc.activeElement,
       keyboard: !inside,
       doc,
@@ -743,7 +751,7 @@ function ContextMenu({ state, anchorRef, close }:
       onPointerDown={stop} onPointerUp={stop} onPointerMove={stop}
       onMouseDown={stop} onMouseUp={stop} onClick={stop} onDoubleClick={stop}
       onContextMenu={(e) => { e.preventDefault(); e.stopPropagation() }}>
-      <MenuEntries entries={state.entries} close={close} within={state.doc} />
+      <MenuEntries entries={!state.lead ? state.entries : state.entries.some(x => x !== 'sep') ? [state.lead, 'sep', ...state.entries] : [state.lead]} close={close} within={state.doc} />
     </div>
   )
 }
