@@ -201,14 +201,14 @@ key, an encrypted backup cannot be opened on another host or after losing
 | `set [--at HH:MM] [--nightly on\|off] [--daily N] [--weekly N] [--without <org>]... [--all-orgs]` | Updates nightly schedule (default on at `04:00`), retention (default `7` daily, `4` weekly; prunes oldest below 10% free space while always keeping the last 2 complete backups) or org file exclusions. |
 | `check <backup>` | Reads back all stored data and test-starts the saved database (runs at full speed; can take hours on large backups). |
 | `files <backup> <path>... --to <empty folder>` | Copies named paths (relative to `ORGTREE_DATA`) into a new or empty folder without touching live data. |
-| `database <backup>` | Restores and verifies only the database into `<data>/pg/restored-<id>` and stages `pg/swap.json` for the next start; files stay untouched, the previous database is set aside in `pg/replaced` for 30 days, and all organizations start stopped. |
+| `database <backup>` | Restores and verifies only the database into `<data>/pg/restored-<id>` and stages `pg/swap.json` for the next start; files stay untouched, the previous database is set aside in `pg/replaced` for 30 days (only the newest replaced database is kept), and all organizations start stopped. |
 
 ### With the engine stopped
 
 | Command | Behavior |
 | --- | --- |
 | `restore --from <folder> [<backup>]` | Restores everything (newest backup if `<backup>` is omitted) into an empty `ORGTREE_DATA`, verifies the restored database and stores the recovery key. Resumes an interrupted restore when rerun into the same folder. Runs at full speed, so with a lot of data it can take hours and keep the host busy meanwhile. Every organization starts stopped on first start. |
-| `go-back [--yes]` | Restores the pre-update database copy from `<data>/pg/before-update` and keeps the replaced database in `pg/replaced` for 30 days; refuses without `--yes` when the built-in mail hub would stay off (versions older than 4.20.0). |
+| `go-back [--yes]` | Restores the pre-update database copy from `<data>/pg/before-update` and sets the replaced database aside in `pg/replaced` for 30 days (only the newest replaced database is kept); refuses without `--yes` when the built-in mail hub would stay off (versions older than 4.20.0). |
 | `go-back --prepare` | Prepares the pre-update copy without touching the live database and prints `{"version","at","hub_off"}` JSON. |
 | `go-back --ready` | Swaps in the copy already prepared by `--prepare` (or the desktop settings) without prompting. |
 
