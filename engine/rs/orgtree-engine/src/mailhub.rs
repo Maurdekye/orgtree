@@ -192,6 +192,10 @@ async fn ensure_database(cluster: &crate::pg::Cluster) -> anyhow::Result<HubDb> 
                 p
             }
         };
+        // closed for an older version that could not have gone on with it (backup/restore.rs, `hub_for_old`)
+        if client.query_opt("SELECT 1 FROM pg_database WHERE datname = $1 AND NOT datallowconn", &[&HUB_DB]).await?.is_some() {
+            client.batch_execute(&format!("ALTER DATABASE {HUB_DB} ALLOW_CONNECTIONS true")).await?;
+        }
         if client.query_opt("SELECT 1 FROM pg_database WHERE datname = $1", &[&HUB_DB]).await?.is_none() {
             client
                 .batch_execute(&format!(
@@ -515,7 +519,7 @@ pub fn store_translate_key(engine: &Engine, key: Option<&str>) -> Result<(), Str
 /// (`resources/engine/orgtree-mailhub.exe`), or the pinned submodule's own
 /// release build in development (`engine/mailhub/target/release`).
 #[logged]
-fn hub_binary() -> Result<PathBuf, String> {
+pub(crate) fn hub_binary() -> Result<PathBuf, String> {
     let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(Path::to_path_buf));
     let up = |d: &PathBuf| d.join("..").join("..").join("..");
     std::env::var_os("ORGTREE_HUB_BIN")
@@ -671,6 +675,7 @@ async fn start_now(engine: &Arc<Engine>) {
         .env("HUB_DATABASE_URL", &db.url)
         .env("HUB_DATABASE_PASSWORD", &db.password)
         .env("HUB_DB_POOL", HUB_DB_POOL)
+        .envs(crate::backup::restore::hub_id(&engine.cfg).map(|id| ("HUB_RESTORED", id)))
         // mail is kept until its owners delete it unless the user chose a
         // number of days, and an idle address stays listed (rulings 8 October)
         .env_remove("HUB_RETENTION_DAYS")

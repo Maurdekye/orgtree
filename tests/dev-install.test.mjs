@@ -105,6 +105,7 @@ test('packaging preflight still demands the standalone inputs', () => {
     'engine/rs/target/release/orgtree-engine.exe',
     'engine/rs/target/release/orgtree-credential-broker.exe',
     'engine/rs/target/release/orgtree-installer-relaunch.exe',
+    'engine/rs/target/release/orgtree-backup.exe',
     'engine/mailhub/target/release/orgtree-mailhub.exe',
     'engine/postgres-runtime-manifest.json',
     'dist/renderer/index.html',

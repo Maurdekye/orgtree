@@ -1935,6 +1935,7 @@
     "tool-unhalt",
     "tool-thaw",
     "tool-cheap-compact",
+    "tool-backup",
     "tool-compact",
     "standalone-engine",
     "turns-and-wakes",
@@ -2277,6 +2278,33 @@
    ]
   },
   {
+   "path": "orgtree-working/runtime/tool-backup",
+   "name": "orgtree-tool-backup",
+   "level": 3,
+   "kind": "tool",
+   "covers": [
+    "orgtree_backup"
+   ],
+   "tool_group": "orgmod",
+   "purpose": "Start a backup of the whole installation, or read how it goes.",
+   "must_cover": [
+    "when to use it",
+    "both actions and their answers",
+    "what only the user can do",
+    "a minimal correct example call"
+   ],
+   "sources": [
+    "engine/rs/orgtree-engine/src/tools/backup.rs",
+    "engine/rs/orgtree-engine/src/backup/service.rs brief()"
+   ],
+   "writer": "data-move-opus",
+   "status": "fixed",
+   "registered": false,
+   "see_also": [
+    "app-backups"
+   ]
+  },
+  {
    "path": "orgtree-working/runtime/standalone-engine",
    "name": "orgtree-standalone-engine",
    "level": 3,
@@ -2531,6 +2559,7 @@
     "tool-context-inspect",
     "tool-read-transcript",
     "tool-read-scratch",
+    "tool-storage",
     "visibility",
     "reading-reports",
     "tool-files",
@@ -2749,6 +2778,35 @@
    "see_also": [
     "visibility",
     "reading-reports"
+   ]
+  },
+  {
+   "path": "orgtree-working/inspection/tool-storage",
+   "name": "orgtree-tool-storage",
+   "level": 3,
+   "kind": "tool",
+   "covers": [
+    "orgtree_storage"
+   ],
+   "tool_group": "inspection",
+   "purpose": "Sizes of working folders, and emptying temp folders.",
+   "must_cover": [
+    "both actions and their scopes",
+    "that large folders are measured in the background",
+    "who may see and who may empty what",
+    "a minimal correct example call"
+   ],
+   "sources": [
+    "engine/rs/orgtree-engine/src/tools/storage.rs",
+    "engine/rs/orgtree-engine/src/storage.rs",
+    "engine/rs/orgtree-engine/src/temp_folders.rs"
+   ],
+   "writer": "data-move-opus",
+   "status": "fixed",
+   "registered": false,
+   "see_also": [
+    "scratch-folder",
+    "visibility"
    ]
   },
   {
@@ -3085,6 +3143,7 @@
     "what the folder is and who can read it",
     "standing notes delivered each session",
     "identity files not to edit",
+    "the temp folder: what belongs there and what happens to it",
     "native personal/team/shared folder actions and distinct creation rules"
    ],
    "sources": [
@@ -4494,6 +4553,7 @@
     "app-display-desk-and-chart",
     "app-display-input-and-startup",
     "app-default-org-settings",
+    "app-backups",
     "app-remote-access",
     "app-invite-files",
     "app-other-programs",
@@ -5743,6 +5803,106 @@
    ]
   },
   {
+   "path": "orgtree-app/app-settings/app-backups",
+   "name": "orgtree-app-backups",
+   "level": 3,
+   "kind": "setting",
+   "registered": false,
+   "covers": [
+    "api:desktop/backups"
+   ],
+   "purpose": "Backups: where they go, what is in them, restoring everything, the database or single files, and going back after an update.",
+   "must_cover": [
+    "choosing a place and the recovery key",
+    "what is not in a backup",
+    "every organization starts stopped after a restore",
+    "going back after an update"
+   ],
+   "sources": [
+    "apps/desktop/renderer/src/canvas/backups.tsx",
+    "apps/desktop/renderer/src/backups.ts",
+    "docs/rust-engine/backups.md"
+   ],
+   "see_also": [
+    "app-runtime-desktop",
+    "tool-backup",
+    "standalone-engine"
+   ],
+   "writer": "data-move-opus",
+   "status": "fixed",
+   "ui_labels": [
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Place"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Last backup"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Not in a backup"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Check"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Single files and folders"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Everything"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "The database alone"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Delete"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Back up every night"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Organizations"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Keep"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Recovery key"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Earlier keys"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "Copy the database before an update changes it"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/backups.tsx",
+     "label": "The version before the update"
+    }
+   ],
+   "key_sources": [
+    {
+     "key": "api:desktop/backups",
+     "file": "apps/desktop/renderer/src/backups.ts",
+     "needles": [
+      "/api/desktop/backups"
+     ]
+    }
+   ]
+  },
+  {
    "path": "orgtree-app/app-settings/app-invite-files",
    "name": "orgtree-app-invite-files",
    "level": 3,
@@ -6308,7 +6468,8 @@
    "must_cover": [
     "each field",
     "one save vs immediate tabs",
-    "shared scratch folder button independent of Save"
+    "shared scratch folder button independent of Save",
+    "Storage: sizes, both Empty buttons, Measure again"
    ],
    "sources": [
     "apps/desktop/renderer/src/App.tsx:3127-3155",
@@ -6323,10 +6484,21 @@
    "components": [
     "apps/desktop/renderer/src/App.tsx#SettingsPanel"
    ],
+   "ui_dynamic_labels": [
+    {
+     "file": "apps/desktop/renderer/src/canvas/storageblock.tsx",
+     "component": "StorageBlock",
+     "label": "r === 'all' && kind === 'agent' && now.all.agents < 2 ? 'With its shared folder' : w[r]"
+    }
+   ],
    "ui_labels": [
     {
      "file": "apps/desktop/renderer/src/App.tsx",
      "label": "Organization folder"
+    },
+    {
+     "file": "apps/desktop/renderer/src/canvas/storageblock.tsx",
+     "label": "Last measured"
     },
     {
      "file": "apps/desktop/renderer/src/App.tsx",

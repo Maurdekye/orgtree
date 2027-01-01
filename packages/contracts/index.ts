@@ -221,6 +221,8 @@ export interface DataLocationPreflight {
   resolvedRoot: string
   usedSubfolder: boolean
   sourceBytes: number
+  /** in temp folders, which stay in the old folder; not part of `sourceBytes` */
+  tempBytes?: number
   requiredBytes: number
   freeBytes: number
   activeAgents: number
@@ -246,6 +248,8 @@ export interface DataLocationMoveOptions {
   targetPath: string
   deletePrevious: boolean
   skipUnreadablePaths?: string[]
+  /** `targetPath` holds a finished restore of a backup: Orgtree switches to it and copies nothing */
+  restored?: boolean
 }
 export interface DataLocationMoveResult {
   ok: boolean
@@ -317,6 +321,9 @@ export interface DesktopBridge {
   // Domain transport stays relative HTTP/WebSocket; no arbitrary path IPC.
   showMainWindow(): Promise<void>
   quit(): Promise<void>
+  /** Quits, and then the database from before the last update takes its place (the engine readied it). Declined, the
+   *  quit leaves everything as it was. `version`: which one the user goes back to. */
+  goBackAndQuit?(version: string | null): Promise<void>
   minimizeWindow(): Promise<void>
   toggleMaximizeWindow(): Promise<void>
   closeWindow(): Promise<void>
@@ -379,6 +386,8 @@ export interface DesktopBridge {
   chooseDataLocation?(defaultPath?: string | null, popoutName?: string | null): Promise<string | null>
   preflightDataLocation?(targetPath: string): Promise<DataLocationPreflight>
   cancelDataLocationPreflight?(): Promise<{ ok: boolean }>
+  /** Check a folder for a restore and get it ready, before the long part */
+  prepareRestoreFolder?(pickedPath: string): Promise<{ ok: boolean; folder: string; error?: string }>
   moveDataLocation?(options: DataLocationMoveOptions): Promise<DataLocationMoveResult>
   cancelDataLocationMove?(): Promise<{ ok: boolean }>
   deletePreviousDataLocation?(): Promise<DataLocationDeletePreviousResult>

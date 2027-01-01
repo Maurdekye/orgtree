@@ -63,6 +63,9 @@ test('2. only a database-convert phase is a conversion, and the message says so 
   const p = JSON.stringify({ type: 'startup-progress', protocol: 1, pid: 1, dataRootId: temp, sequence: 3, phase: 'database-convert: copying acme (1 of 4)' })
   assert.equal(policy.progressPhase(p), 'database-convert: copying acme (1 of 4)')
   assert.equal(policy.isConversionPhase(policy.progressPhase(p)), true)
+  const copy = 'database-copy-before-update: 3.2 of 9.6 GB'
+  assert.equal(policy.isConversionPhase(copy), true, 'a copy before an update gets the long window')
+  assert.match(policy.conversionMessage(copy), /^Orgtree is copying its database before the update[^\n]*\n\n3\.2 of 9\.6 GB$/)
   for (const phase of ['database-up', 'api-loaded', '', null, undefined, 'converting']) assert.equal(policy.isConversionPhase(phase), false, String(phase))
   assert.match(policy.conversionMessage('database-convert: copying acme (1 of 4)'), /^Orgtree is converting your data to the new storage\. This happens once[^\n]*\n\ncopying acme \(1 of 4\)$/)
   const page = policy.conversionPage('database-convert: <script>alert(1)</script> & "q"')

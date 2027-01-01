@@ -3527,6 +3527,9 @@ impl Actor {
             .get::<_, Option<String>>(13)
             .map(PathBuf::from)
             .unwrap_or_else(|| self.engine.cfg.scratch_root(&slug).join(&name));
+        if r.get::<_, &str>(9) == "live" {
+            crate::temp_folders::make(&self.engine.cfg.data_root, &scratch);
+        }
         let org_md = std::fs::read_to_string(self.engine.cfg.workspace_dir(&slug).join("org.md")).ok();
         let app_md = Some(self.engine.app_instructions.get().text.clone()).filter(|t| !t.trim().is_empty());
         // every agent of the org holds its shared notes folder, without a stored grant

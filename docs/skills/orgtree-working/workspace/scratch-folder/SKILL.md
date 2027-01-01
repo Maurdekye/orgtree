@@ -13,6 +13,32 @@ Keep new standing memories in `AGENTS.md` in that folder. Existing `CLAUDE.md` n
 
 Keep standing notes short: stable decisions, important paths, current ownership and where to resume. Put the changing narrative in [breadcrumbs](../breadcrumbs/SKILL.md). Editing startup notes can change the delivered prompt prefix on a later session; a resumed local process does not guarantee provider cache reuse.
 
+## The `temp` folder
+
+Your working folder, each team's and project's shared folder and the org's shared folder have a `temp` folder. Orgtree makes it when it is missing. The name and the place alone decide: a folder called `temp` directly in one of these folders is always the temp folder, whoever made it. A `temp` further down, for example inside a project, is an ordinary folder.
+
+**What belongs there:** anything whose loss would not harm the work. For example:
+
+- build caches
+- logs of short program runs
+- screenshots taken only to look at something
+- downloads and unpacked archives that can be fetched again
+- test databases, test installations and browser profiles
+- in-between files for pictures, video and sound
+- one-off scripts and their output
+- long tool output saved only to search it
+- trial builds nobody else gets
+
+**What doesn't:**
+
+- notes, `AGENTS.md` and breadcrumbs
+- work that is not saved in Git yet
+- finished results
+- files you sent to the user or to another agent. A local agent gets the path of an attachment, not a copy, so it would lose the file
+- pictures or logs that a ticket refers to
+
+**What happens to it.** Backups, exports, copies of an agent or org, and a move of the data folder leave it out. Your own is deleted when you are retired, also when you retire yourself; a rehire starts with an empty one. The shared ones stay until somebody empties them. The user can empty any of them in the settings, and may ask you to empty yours. [orgtree-tool-storage](../../inspection/tool-storage/SKILL.md) shows the sizes and empties your own and those of the agents below you.
+
 ## Generated files are not standing notes
 
 Claude launch setup writes `.orgtree-identity.md`, `.orgtree-settings.json` and `.orgtree-mcp.json` into scratch. Leave these engine-generated identity/configuration files alone: the engine writes them again for launch. Use `AGENTS.md` for memories and the authorized configuration route for an actual scope or charter change.

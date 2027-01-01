@@ -69,7 +69,8 @@ import { STALL_LOG, StallLog, shouldRecordRendererLoaf } from './stall-log'
 import { StallTracer, TRACE_DIR, processTrace } from './stall-trace'
 import { startShaderWarmup } from './shader-warmup-window'
 import { followSoftwareDrawing } from './software-drawing'
-import { recordStartupFailure, reportStartupFailure } from './startup-failure'
+import { GoBack, goBackCommand } from './go-back'
+import { copyBeforeUpdate, recordStartupFailure, reportStartupFailure } from './startup-failure'
 import { GpuSampler, IpcTracker, LazyStackWorker, MainLagProbe, MainStackStore, PingWatchdog, stallSwitches, stallWatchEnabled, trackIpc, withStackPolicy } from './stall-probe'
 import type { IpcLike } from './stall-probe'
 import { MAIN_STACK_WORKER_SOURCE } from './stall-worker-source'
@@ -320,10 +321,46 @@ else {
    *  and every deadline, for both routes alike. macOS's own app-menu Quit is Electron's `quit` role, which is
    *  app.quit() too. Never give either route a shutdown of its own. */
   const quitOrgtree = () => app.quit()
+  /** asked for with a quit, and forgotten when that quit does not happen (go-back.ts) */
+  const goBack = new GoBack()
   let trayMenu: rawMenu | undefined
   // set when start-up failed (main/startup-failure.ts): the tray says so and can show the error again
   let startupFailure: string | undefined
-  const showStartupFailure = (detail: string) => dialog.showMessageBox({ type: 'error', message: 'Orgtree could not start its engine.', detail })
+  const showStartupFailure = async (detail: string) => {
+    const root = engineRestartOptions?.dataRoot
+    const copy = root ? copyBeforeUpdate(root, app.getVersion()) : null
+    const { response } = await dialog.showMessageBox({ type: 'error', message: 'Orgtree could not start its engine.', noLink: true, defaultId: 0, cancelId: 0,
+      buttons: ['OK', ...(copy ? [`Go back to Orgtree ${copy.version}…`] : [])],
+      detail: copy ? `${detail}
+
+The database from before the last update is still there (${new Date(copy.at).toLocaleString()}).` : detail })
+    if (response === 1 && copy && root) await goBackAfterFailedStart(root, copy.version)
+  }
+  /** No engine runs, so its command does it on the stopped database; it refuses while one does. */
+  const goBackAfterFailedStart = async (root: string, version: string) => {
+    const page = `https://github.com/Maurdekye/orgtree/releases/tag/v${version}`
+    const binary = engineRestartOptions?.binary
+    if (!binary) return
+    // --prepare changes nothing in use: what it answers belongs into the question
+    const run = (args: string[]) => goBackCommand(execFile, binary, root, args)
+    const refused = (detail: string) => dialog.showMessageBox({ type: 'error', message: 'The database was not changed.', detail })
+    const ready = await run(['--prepare'])
+    if (ready.failed) { await refused(ready.failed); return }
+    let hubOff: unknown = null
+    try { hubOff = (JSON.parse(ready.told.trim().split(/\r?\n/).at(-1) ?? '') as { hub_off?: unknown }).hub_off } catch { /* the question goes without it */ }
+    const { response } = await dialog.showMessageBox({ type: 'question', noLink: true, buttons: ['Go back and quit', 'Cancel'], defaultId: 0, cancelId: 1,
+      message: `Go back to Orgtree ${version}?`,
+      detail: `Orgtree puts the database from before the update back, opens the download page of ${version} and quits. Install that version before you open Orgtree again.
+
+What happened since the update is missing then. All organizations start stopped. The database that is in use now is kept beside it for 30 days.${typeof hubOff === 'string' ? `
+
+The mail hub on this computer stays off in that version: ${hubOff}. Otherwise, apps connected to it could lose newer messages. Its mail is safe, and the hub starts again by itself when you install a newer version of Orgtree.` : ''}` })
+    if (response !== 0) return
+    const { failed } = await run(['--yes'])
+    if (failed) { await refused(failed); return }
+    await shell.openExternal(page).catch(() => {})
+    quitOrgtree()
+  }
   let trayMenuOpen = false
   let quitting = false, quitComplete = false, downloaded = false, updateApplying = false
   /** The discard confirmation has been answered for this shutdown, or a
@@ -2304,10 +2341,10 @@ else {
       quitPrompting = true
       void confirmDiscardBeforeQuit().then(proceed => {
         quitPrompting = false
-        if (!proceed) return
+        if (!proceed) { goBack.forget(); return }
         quitConfirmed = true
         app.quit()
-      }).catch(() => { quitPrompting = false })
+      }).catch(() => { quitPrompting = false; goBack.forget() })
       return
     }
     // Establish the durable no-recovery barrier before any teardown. If it
@@ -2318,7 +2355,7 @@ else {
       void coreLifecycle.cancelRecovery().then(() => {
         coreQuitPrepared = true; quitPrompting = false; app.quit()
       }).catch(async () => {
-        engine.allowLaunches(); quitPrompting = false
+        engine.allowLaunches(); quitPrompting = false; goBack.forget()
         await dialog.showMessageBox({type: 'error', message: 'Orgtree could not safely cancel recovery before quitting.',
           detail: 'No shutdown was started. Try Quit Orgtree again.'})
       })
@@ -2359,6 +2396,15 @@ else {
     void bounded(saveWindowLayout(), UPDATE_LAYOUT_MS)
       .then(() => bounded(engine.stopForQuit(QUIT_STOP_BUDGET_MS), QUIT_ENGINE_TOTAL_MS))
       .finally(() => loginsStopped)
+      .finally(() => goBack.finish({
+        swap: async () => {
+          const { binary, dataRoot } = engineRestartOptions ?? {}
+          return binary && dataRoot ? (await goBackCommand(execFile, binary, dataRoot, ['--ready'])).failed : 'the engine program was not found'
+        },
+        say: (version, why) => dialog.showMessageBox({ type: 'error', message: 'Orgtree did not go back. The database was not changed.',
+          detail: `${why}\n\nDon't install ${version ? `Orgtree ${version}` : 'the version before'} now: it can't use this database. Open Orgtree again and try Go back once more.` }),
+        wait: ms => new Promise(resolve => setTimeout(resolve, ms)),
+      }))
       .finally(() => { quitComplete = true; tray?.destroy(); app.quit() })
   })
   app.whenReady().then(async () => {
@@ -2576,6 +2622,7 @@ else {
     handleApp('desktop:set-frame-theme', value => artifactThemes.set(value))
     handle('desktop:show', caller => revealWindow(caller))
     handleApp('desktop:quit', () => { quitOrgtree() })
+    handleApp('desktop:go-back-and-quit', version => { goBack.ask(version); quitOrgtree() })
     handleApp('desktop:harnesses', () => harnessCache.fresh())
     handleOwner('desktop:notify', value => {
       if (!Notification.isSupported()) return false
@@ -3328,12 +3375,27 @@ else {
           return { ok: false, error: err instanceof Error ? err.message : String(err) }
         }
       })
+      // Before a restore starts: a folder that Orgtree could not use later is refused now.
+      handleApp('desktop:data-location-restore-folder', async (picked: unknown) => {
+        const checked = await preflightDataLocation({
+          pickedPath: typeof picked === 'string' ? picked : '',
+          currentRoot: engineOptions.dataRoot,
+          userData: app.getPath('userData'),
+          forbiddenRoot: engineOptions.forbiddenRoot,
+          installDirectory: app.isPackaged ? installDirectory() : undefined,
+          envOverride: isDataRootFromEnv(),
+          forRestore: 'before',
+        })
+        return { ok: checked.ok, folder: checked.resolvedRoot, ...(checked.error ? { error: checked.error } : {}) }
+      })
       handleApp('desktop:data-location-move', async (rawOptions: unknown) => {
         const opts = (rawOptions && typeof rawOptions === 'object' ? rawOptions : {}) as {
           targetPath?: unknown
           deletePrevious?: unknown
           skipUnreadablePaths?: unknown
+          restored?: unknown
         }
+        const restored = opts.restored === true
         if (typeof opts.targetPath !== 'string' || !opts.targetPath.trim() || typeof opts.deletePrevious !== 'boolean') {
           return { ok: false, error: 'Invalid data location move options.' }
         }
@@ -3370,6 +3432,7 @@ else {
               targetPath: opts.targetPath,
               deletePrevious: opts.deletePrevious,
               ...(skipUnreadablePaths ? { skipUnreadablePaths } : {}),
+              ...(restored ? { restored } : {}),
             },
             currentRoot: engineOptions.dataRoot,
             userData: app.getPath('userData'),
@@ -3560,8 +3623,8 @@ else {
                   buttons: ['OK', 'Open move log'],
                   defaultId: 0,
                   cancelId: 0,
-                  message: 'Orgtree could not move its data folder.',
-                  detail: `${outcome.error}\n\nYour original data folder was not changed.`,
+                  message: restored ? 'Orgtree could not switch to the restored data.' : 'Orgtree could not move its data folder.',
+                  detail: `${outcome.error}\n\n${restored ? 'Orgtree goes on with the data it had. The restored folder is still there.' : 'Your original data folder was not changed.'}`,
                 }).then(res => {
                   if (res.response === 1) {
                     void openDataLocationMoveLogFile(app.getPath('userData'), openMoveLogWithFallback).catch(() => {})

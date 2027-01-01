@@ -24,12 +24,14 @@ import { ownsNotifications, useWindowIdentity } from './shell/identity'
 import { restoredWindows, restoreWindowKind } from './windowlayout'
 import { desktop } from './desktop'
 import { activeAgentsOnlyForOrg, activeAgentsPreferencePatch, mergeActiveAgentsPreference } from './activeagentprefs'
+import { StorageBlock } from './canvas/storageblock'
 import { scratchFolderAction } from './scratch-folder'
 import { RemoteFilesPanel } from './canvas/remotefiles'
 import { PortablePanel } from './canvas/portable'
 import type { NativeDesktop } from './desktop'
 import { WindowControls } from './window-controls'
 import { UpdateNotice } from './update-notice'
+import { CopyFailureNotice } from './copyfailurenotice'
 import { Connections as NetTab } from './canvas/connections'
 import { OrgPictureEditor } from './canvas/orgpicture'
 import { sendLinkedReply } from './events/reply'
@@ -194,9 +196,10 @@ import { mailRefTarget, refToken, resolveRef, useRefRoutes } from './canvas/refl
 import { useLinkedReference } from './canvas/openreference'
 import type { TypedRef } from './canvas/workrefs'
 import {
-  OPEN_APP_SETTINGS_EVENT, SetBlock, SetGroup, SetRow, SettingsTabPanel,
+  OPEN_APP_SETTINGS_EVENT, askedTab, SetBlock, SetGroup, SetRow, SettingsTabPanel,
   SettingsTabs, SetToggle, useSettingsAsk, useSettingsTarget, useVisitedTabs,
   openSettingsAt,
+  type AskedTab,
 } from './canvas/settingskit'
 import type { SettingsTab, SettingsTarget } from './canvas/settingskit'
 import { SettingsSearch, settingsSearchEscape } from './canvas/settingssearch'
@@ -622,16 +625,14 @@ export default function App() {
   // the section a banner asked Application settings to open at (the queued-
   // for-a-turn-slot banner points at Runtime); the panel follows later asks
   // itself while it is open
-  const [appSettingsTab, setAppSettingsTab] = useState<'runtime' | 'display' | 'harnesses' | undefined>(undefined)
+  const [appSettingsTab, setAppSettingsTab] = useState<AskedTab | undefined>(undefined)
   // …and the row it asked for (the turn-slot banner's "Open settings" names
   // `max_concurrent_turns`): the panel lands on it, `seq` making each ask new
   const [appSettingsTarget, setAppSettingsTarget] = useState<SettingsTarget | null>(null)
   useEffect(() => {
     const open = (e: Event) => {
       const detail = (e as CustomEvent<{ tab?: string; focus?: string }>).detail
-      const tab = detail?.tab
-      const to = tab === 'general' || tab === 'display' ? 'display'
-        : tab === 'runtime' ? 'runtime' : tab === 'harnesses' ? 'harnesses' : undefined
+      const to = askedTab(detail?.tab)
       setAppSettingsTab(to)
       if (to && detail?.focus) setAppSettingsTarget((t) => ({ tab: to, field: detail.focus!, seq: (t?.seq ?? 0) + 1 }))
       // opens it, or raises it where it is pinned (behind another window) or
@@ -1991,6 +1992,7 @@ export default function App() {
       <UsageSideReadouts store={usageStore} />
       <NativeNotificationBridge owner={notifyOwner} onOpen={handleNativeNotice} />
       <RestartNotice />
+      {desktop() && <CopyFailureNotice />}
       {/* Developer › engine debug view: off by default; while off nothing polls */}
       {engineDebug && <EngineDebugPanel onClose={() => setEngineDebugOn(false)} />}
       {orgTransitionPrompt}
@@ -2521,7 +2523,7 @@ export default function App() {
       )}
       {doomedOrg && (
         <ConfirmModal title={`permanently delete ${doomedOrg.name}?`}
-          body={`Erases the organization and its ${doomedOrg.nodes} node(s) — ledger, mail, lineage, audiences. Workspace and scratch folders remain on disk. This cannot be undone.`}
+          body={`Erases the organization and its ${doomedOrg.nodes} node(s) — ledger, mail, lineage, audiences. Its temp folders are deleted; its other files stay on disk. This cannot be undone.`}
           confirmLabel="delete organization"
           onConfirm={() => deleteOrg(doomedOrg.slug)
             .then(() => { if (slug === doomedOrg.slug) setSlug(null); refreshOrgs() })
@@ -3980,6 +3982,7 @@ export function SettingsPanel({ tree, toast, close, initialTab, target }: {
             </button>
           </SetRow>
         </SetGroup>}
+        <StorageBlock slug={tree.slug} kind="org" active={tab === 'basic'} />
         <SetGroup title="Credits">
           <SetRow label="Top-level grant cap"
             hint="The largest grant any top-level agent may hold">

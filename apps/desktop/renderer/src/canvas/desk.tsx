@@ -4309,14 +4309,14 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
       )}
       {asking === 'dissolve' && (
         <ConfirmModal title={`dissolve ${node.id}?`}
-          body="Its entire suborganization is retired with it. Context is kept; rehire brings nodes back."
+          body="Its entire suborganization is retired with it. Context is kept; rehire brings nodes back. Their temp folders are deleted."
           confirmLabel="dissolve"
           onConfirm={() => op({ op: 'dissolve', node: node.id })}
           close={() => setAsking(null)} />
       )}
       {asking === 'retire' && (
         <ConfirmModal title={`retire ${node.id}?`}
-          body={`It stops working and frees ${fmtCredits((node.seat ?? 0) + (node.grant ?? 0))} credit(s) back to its superior. Its context is KEPT — rehire brings it back exactly as it was.`
+          body={`It stops working and frees ${fmtCredits((node.seat ?? 0) + (node.grant ?? 0))} credit(s) back to its superior. Its context is KEPT — rehire brings it back as it was, without its temp folder, which is deleted.`
             + (node.busy || chat?.busy
               ? ' ⚠ It is mid-turn right now; that turn is cut off.' : '')}
           confirmLabel="retire"

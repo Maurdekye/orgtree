@@ -727,6 +727,10 @@ export function DataLocationSetting({ onDialogChange }: {
             <span className="dim">Data to copy</span>
             <span>{formatDataBytes(preflight.sourceBytes) || '0 B'}</span>
           </div>
+          {!!preflight.tempBytes && <div className="dataloc-kv">
+            <span className="dim">Temp folders</span>
+            <span>{formatDataBytes(preflight.tempBytes)} stay in the old folder</span>
+          </div>}
           <div className="dataloc-kv">
             <span className="dim">Available on destination</span>
             <span>{formatDataBytes(preflight.freeBytes) || 'Unknown'}</span>

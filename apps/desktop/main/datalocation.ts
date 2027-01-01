@@ -55,6 +55,10 @@ export function customDataFolderError(dataRoot: string, platform: NodeJS.Platfor
     ? `custom data folder must be a local drive-letter path: ${dataRoot}`
     : `custom data folder must be an absolute local folder path: ${dataRoot}`
 }
+/** The engine's own files (backup/restore.rs): in a folder whose restore has not finished, in one that has, and in
+ *  one that Orgtree has started on since. */
+const RESTORING_FILE = '.restoring.json'
+const RESTORED_FILES = ['.backup-restored.json', 'backup-restored.json']
 export const DATA_LOCATION_MOVED_STAMP = '.data-location-moved.json'
 export const DATA_MOVE_LOG_FILE = 'data-location-move.log'
 export const DATA_MOVE_LOG_PREV_FILE = 'data-location-move.previous.log'
@@ -75,6 +79,18 @@ const EPHEMERAL_ROOT_FILES = new Set([
   'core-manual-quit.json',
   DATA_LOCATION_MOVED_STAMP,
 ])
+
+/** The top-level `temp` folder of an agent, a team or project, or an organization's shared folder, or something in
+ *  it (engine: temp_folders.rs), and what is being deleted of them. A move leaves them behind: they hold build
+ *  caches and the like, which can be large and can be made again. */
+export function isTempFolderPath(relPosix: string, windows = process.platform === 'win32'): boolean {
+  const parts = relPosix.split('/')
+  if (parts[0] === 'temp-trash') return true
+  if (parts[0] !== 'scratch') return false
+  const name = parts[2] === '_teams' ? parts[4] : parts[3]
+  if (name === '.orgtree-temp-trash') return true
+  return name !== undefined && (windows ? name.toLowerCase() : name) === 'temp'
+}
 
 function isEphemeralEntry(relPosix: string, fileName: string): boolean {
   if (!relPosix.includes('/')) {
@@ -464,6 +480,8 @@ export interface MeasureDirectoryOptions {
 
 export interface MeasureDirectoryResult {
   totalBytes: number
+  /** of `totalBytes`: in temp folders, which a move leaves behind */
+  tempBytes?: number
   totalFiles: number
   unreadableEntries: DataLocationUnreadableEntry[]
 }
@@ -471,7 +489,7 @@ export interface MeasureDirectoryResult {
 export type MeasureDirectoryFn = (
   root: string,
   options?: MeasureDirectoryOptions,
-) => Promise<{ totalBytes: number; totalFiles: number; unreadableEntries?: DataLocationUnreadableEntry[] }>
+) => Promise<{ totalBytes: number; tempBytes?: number; totalFiles: number; unreadableEntries?: DataLocationUnreadableEntry[] }>
 
 function errnoCode(err: unknown): string | undefined {
   const code = (err as NodeJS.ErrnoException | null | undefined)?.code
@@ -490,9 +508,11 @@ export async function measureDirectoryBytes(
   if (!root || !fs.existsSync(root)) return { totalBytes: 0, totalFiles: 0, unreadableEntries: [] }
 
   let totalBytes = 0
+  let tempBytes = 0
   let totalFiles = 0
   let lastProgressMs = 0
-  const unreadableEntries: DataLocationUnreadableEntry[] = []
+  // what a move does not read is nothing to ask about
+  const unreadableEntries = { list: [] as DataLocationUnreadableEntry[], push(entry: DataLocationUnreadableEntry) { if (!isTempFolderPath(entry.relativePath)) this.list.push(entry) } }
 
   const maybeEmitProgress = (force = false) => {
     if (!onProgress) return
@@ -559,6 +579,7 @@ export async function measureDirectoryBytes(
               return
             }
             totalBytes += st.size
+            if (isTempFolderPath(path.posix.dirname(item.relPosix))) tempBytes += st.size
             totalFiles += 1
             maybeEmitProgress(false)
           }
@@ -596,6 +617,7 @@ export async function measureDirectoryBytes(
               return
             }
             totalBytes += st.size
+            if (isTempFolderPath(path.posix.dirname(item.relPosix))) tempBytes += st.size
             totalFiles += 1
             maybeEmitProgress(false)
           }
@@ -622,9 +644,9 @@ export async function measureDirectoryBytes(
   }
 
   await walk(root, '')
-  unreadableEntries.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
+  unreadableEntries.list.sort((a, b) => a.relativePath.localeCompare(b.relativePath))
   maybeEmitProgress(true)
-  return { totalBytes, totalFiles, unreadableEntries }
+  return { totalBytes, tempBytes, totalFiles, unreadableEntries: unreadableEntries.list }
 }
 
 async function reprobeCachedUnreadableEntries(entries: readonly DataLocationUnreadableEntry[]): Promise<boolean> {
@@ -744,6 +766,7 @@ export class DataLocationSizeCache {
           const res: MeasureDirectoryResult = {
             totalBytes: raw.totalBytes,
             totalFiles: raw.totalFiles,
+            ...(raw.tempBytes ? { tempBytes: raw.tempBytes } : {}),
             unreadableEntries: raw.unreadableEntries ? [...raw.unreadableEntries] : [],
           }
           if (this.inFlight.get(key) === created) {
@@ -1467,6 +1490,9 @@ export async function preflightDataLocation(params: {
   measureDirectory?: MeasureDirectoryFn
   signal?: AbortSignal
   onScanProgress?: (info: { totalBytes: number; totalFiles: number }) => void
+  /** A folder for restored data. `before` the restore: empty, or an interrupted restore that goes on; the folder is
+   *  made and stays owner-only, so that a wrong place is refused before hours of work. `after` it: a finished one. */
+  forRestore?: 'before' | 'after'
 }): Promise<DataLocationPreflight> {
   const activeAgents = params.activeAgents ?? 0
   const baseFail = (pickedPath: string, resolvedRoot: string, usedSubfolder: boolean, error: string): DataLocationPreflight => ({
@@ -1520,6 +1546,11 @@ export async function preflightDataLocation(params: {
 
   let resolvedRoot = pickedPath
   let usedSubfolder = false
+  const holds = (names: string[]) => names.some(name => fs.existsSync(path.join(pickedPath, name)))
+  const filled = params.forRestore === 'after' ? holds(RESTORED_FILES) : params.forRestore === 'before' && holds([RESTORING_FILE])
+  if (params.forRestore === 'after' && (!filled || holds([RESTORING_FILE]))) {
+    return baseFail(pickedPath, pickedPath, false, `${pickedPath} does not hold a finished restore.`)
+  }
 
   if (fs.existsSync(pickedPath)) {
     let st: fs.Stats
@@ -1540,7 +1571,7 @@ export async function preflightDataLocation(params: {
     } catch (err) {
       return baseFail(pickedPath, pickedPath, false, `Could not read ${pickedPath}: ${(err as Error).message}`)
     }
-    if (entries.length > 0) {
+    if (entries.length > 0 && !filled) {
       if (canonicalPath(pickedPath) === canonicalPath(defaultRoot)) {
         const isPrev = cfg?.previousRoot && canonicalPath(cfg.previousRoot) === canonicalPath(defaultRoot)
         return baseFail(
@@ -1646,8 +1677,10 @@ export async function preflightDataLocation(params: {
   }
 
   let sourceBytes = 0
+  let tempBytes = 0
   let unreadableEntries: DataLocationUnreadableEntry[] = []
-  try {
+  // a restore reads nothing from the current folder; the engine checks the room it needs
+  if (!params.forRestore) try {
     const cache = params.sizeCache ?? defaultDataLocationSizeCache
     let measured = await cache.measure(currentRoot, {
       signal: params.signal,
@@ -1664,7 +1697,8 @@ export async function preflightDataLocation(params: {
         })
       }
     }
-    sourceBytes = measured.totalBytes
+    tempBytes = measured.tempBytes ?? 0
+    sourceBytes = measured.totalBytes - tempBytes
     unreadableEntries = measured.unreadableEntries
   } catch (err) {
     if (params.signal?.aborted || isAbortError(err)) {
@@ -1687,7 +1721,7 @@ export async function preflightDataLocation(params: {
       `Could not measure current data folder (${currentRoot}): ${(err as Error).message}`,
     )
   }
-  const requiredBytes = requiredTargetBytes(sourceBytes)
+  const requiredBytes = params.forRestore ? 0 : requiredTargetBytes(sourceBytes)
   let freeBytes = 0
   try {
     freeBytes = availableVolumeBytes(resolvedRoot)
@@ -1741,14 +1775,16 @@ export async function preflightDataLocation(params: {
   // Probe directory creation, owner-only NTFS DACL, canonical + typed descriptor trust, and r+ lock write.
   const existedBefore = fs.existsSync(resolvedRoot)
   const createdTop = existedBefore ? null : firstNonExistentAncestor(resolvedRoot)
-  const priorSddl = existedBefore ? await readWindowsAccessSddl(resolvedRoot) : null
+  // owner-only since before it was filled; doing it again would touch every file
+  const priorSddl = existedBefore && !filled ? await readWindowsAccessSddl(resolvedRoot) : null
   const probeName = `.orgtree-trust-probe-${process.pid}-${randomBytes(6).toString('hex')}`
   const probeFile = path.join(resolvedRoot, probeName)
   const trustCheck = params.trustCheck ?? verifyDescriptorTrust
+  let keepReady = false
 
   try {
     fs.mkdirSync(resolvedRoot, { recursive: true })
-    await lockOwnerOnlyAcl(resolvedRoot, true)
+    if (!filled) await lockOwnerOnlyAcl(resolvedRoot, true)
     fs.writeFileSync(probeFile, '0', { encoding: 'utf8', mode: 0o600 })
     await lockOwnerOnlyAcl(probeFile, false)
 
@@ -1794,6 +1830,7 @@ export async function preflightDataLocation(params: {
         }
       }
     }
+    keepReady = params.forRestore === 'before'
   } catch (err) {
     return {
       ok: false,
@@ -1808,7 +1845,9 @@ export async function preflightDataLocation(params: {
     }
   } finally {
     try { fs.unlinkSync(probeFile) } catch { /* best effort */ }
-    if (!existedBefore && createdTop) {
+    if (keepReady) {
+      // the restore fills it as it is now
+    } else if (!existedBefore && createdTop) {
       try { fs.rmSync(createdTop, { recursive: true, force: true }) } catch { /* best effort */ }
     } else if (existedBefore && priorSddl) {
       await restoreWindowsAccessSddl(resolvedRoot, priorSddl)
@@ -1821,6 +1860,7 @@ export async function preflightDataLocation(params: {
     resolvedRoot,
     usedSubfolder,
     sourceBytes,
+    ...(tempBytes > 0 ? { tempBytes } : {}),
     requiredBytes,
     freeBytes,
     activeAgents,
@@ -1928,6 +1968,7 @@ async function scanSourceTree(
       const relPosix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name
       if (isEphemeralEntry(relPosix, entry.name)) continue
       if (entry.isSymbolicLink()) continue
+      if (!entry.isFile() && isTempFolderPath(relPosix)) continue
       const fullSrc = path.join(dir, entry.name)
       if (matchesCanonicalKeySet(fullSrc, skipSet)) {
         scan.skippedPaths.push(path.resolve(fullSrc))
@@ -2032,6 +2073,10 @@ function isTrackedRelPath(sourceRoot: string, relPosix: string, skipSet: Readonl
     const rel = parts.slice(0, i + 1).join('/')
     if (isEphemeralEntry(rel, name)) return false
     full = path.join(full, name)
+    if (isTempFolderPath(rel)) {
+      // a file of that name is an ordinary one
+      try { if (!fs.lstatSync(full).isFile()) return false } catch { return false }
+    }
     if (matchesCanonicalKeySet(full, skipSet)) return false
     if (i < parts.length - 1) {
       try {
@@ -2309,7 +2354,10 @@ export interface ExecuteDataLocationMoveParams {
  *  stamp `.data-location-moved.json` -> switch `data-location.json` ->
  *  start & verify new engine -> optional selective old-folder cleanup (or full rollback on any error/cancel). */
 export async function executeDataLocationMove(params: ExecuteDataLocationMoveParams): Promise<DataLocationMoveResult> {
-  const { options, currentRoot, userData, signal, onProgress } = params
+  const { currentRoot, userData, signal, onProgress } = params
+  const restored = params.options.restored === true
+  // the folder in use is what the user can return to after a restore
+  const options = restored ? { ...params.options, deletePrevious: false } : params.options
   const preflight =
     params.prevalidatedPreflight ??
     (await preflightDataLocation({
@@ -2320,6 +2368,7 @@ export async function executeDataLocationMove(params: ExecuteDataLocationMovePar
       installDirectory: params.installDirectory,
       envOverride: params.envOverride,
       trustCheck: params.trustCheck,
+      ...(restored ? { forRestore: 'after' as const } : {}),
     }))
   if (!preflight.ok) {
     const errText = preflight.error ?? 'Target folder failed preflight validation.'
@@ -2397,7 +2446,7 @@ export async function executeDataLocationMove(params: ExecuteDataLocationMovePar
 
     // Pre-check (R7): a cheap look for files that keep changing although Orgtree's writers are
     // quiet (another program writing into the folder). No rescan, no process is looked for.
-    if ((params.changeWatchMs ?? 0) > 0) {
+    if (!restored && (params.changeWatchMs ?? 0) > 0) {
       const durationMs = params.changeWatchMs!
       const totalSec = Math.max(1, Math.ceil(durationMs / 1000))
       const changing = await watchSourceForChanges(oldRoot, {
@@ -2448,14 +2497,16 @@ export async function executeDataLocationMove(params: ExecuteDataLocationMovePar
       if (signal?.aborted) throw new Error('Data move cancelled')
     }
 
-    const copied = await copyDataRootWithVerify(oldRoot, newRoot, {
-      signal,
-      onProgress,
-      skipUnreadablePaths: options.skipUnreadablePaths,
-    })
+    const copied: Awaited<ReturnType<typeof copyDataRootWithVerify>> = restored
+      ? { filesCopied: 0, bytesCopied: 0, skippedPaths: [], vanishedPaths: [] }
+      : await copyDataRootWithVerify(oldRoot, newRoot, {
+          signal,
+          onProgress,
+          skipUnreadablePaths: options.skipUnreadablePaths,
+        })
     appendDataLocationMoveLog(
       userData,
-      'copy verified',
+      restored ? 'restored data, nothing to copy' : 'copy verified',
       `filesCopied=${copied.filesCopied} bytesCopied=${copied.bytesCopied} skipped=${copied.skippedPaths.length}`,
       copied.skippedPaths,
     )
@@ -2478,7 +2529,8 @@ export async function executeDataLocationMove(params: ExecuteDataLocationMovePar
       totalBytes: copied.bytesCopied,
     })
     const movedAt = new Date().toISOString()
-    stampDataLocationMoved(oldRoot, newRoot, movedAt)
+    // restored data names the folder it was saved from; the engine wrote that stamp
+    if (!restored) stampDataLocationMoved(oldRoot, newRoot, movedAt)
     await writeDataLocationConfig(userData, {
       version: 1,
       dataRoot: newRoot,
@@ -2615,7 +2667,8 @@ export async function executeDataLocationMove(params: ExecuteDataLocationMovePar
       // Clean partial target folder without traversing symlinks/junctions; never touch oldRoot!
       let partialTargetCleaned = false
       try {
-        if (!findReparseAncestor(newRoot)) {
+        // restored data is whole: it stays, and the switch can be tried again
+        if (!restored && !findReparseAncestor(newRoot)) {
           if (!newExistedBefore) {
             removeDirectoryTreeNoFollow(newRoot)
             partialTargetCleaned = !fs.existsSync(newRoot)
@@ -2993,6 +3046,7 @@ export async function orchestrateDesktopDataMove(
     installDirectory: params.installDirectory,
     envOverride: params.envOverride,
     trustCheck: params.trustCheck,
+    ...(params.options.restored ? { forRestore: 'after' as const } : {}),
   })
   if (!preflight.ok) {
     const errText = preflight.error ?? 'Target folder failed preflight validation.'

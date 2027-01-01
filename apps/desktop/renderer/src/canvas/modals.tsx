@@ -1,3 +1,4 @@
+import { StorageBlock } from './storageblock'
 import { agentSuperior, effectiveReports, isTopLevel } from './shared'
 import { watchdogActions } from './objectactions'
 import { WatchdogCountdown } from './watchdogcountdown'
@@ -1489,6 +1490,7 @@ function ProjectConfig({node,map,tree,slug,op,toast,onScratchFolder,refs,onFocus
             set(patch[key])
           }
         }} />
+      <StorageBlock slug={slug} node={node.id} kind="project" active={tab === 'project'} />
     </SettingsTabPanel>
     <SettingsTabPanel id="usage" idBase={tabId} active={tab === 'usage'}
       className="app-settings-panel agent-history-tab">
@@ -1511,7 +1513,7 @@ function ProjectConfig({node,map,tree,slug,op,toast,onScratchFolder,refs,onFocus
         confirmLabel="Retire" onConfirm={() => op({ op: 'retire', node: node.id }).then(close).catch(() => {})}
         close={() => setAsking(null)} />}
       {asking === 'dissolve' && <ConfirmModal title={`Dissolve ${node.id}?`}
-        body="Every agent under it is retired with it. Context is kept; rehire brings each back."
+        body="Every agent under it is retired with it. Context is kept; rehire brings each back. Their temp folders are deleted."
         confirmLabel="Dissolve" onConfirm={() => op({ op: 'dissolve', node: node.id }).then(close).catch(() => {})}
         close={() => setAsking(null)} />}
       {asking === 'delete' && <DeleteNodeConfirm node={node} tree={tree} slug={slug}
@@ -2055,6 +2057,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
           setTeamCharter={setTeamCharter} peerMail={peerMail} setPeerMail={setPeerMail}
           under={{ charter: staleKeys.includes('charter') ? <ChangedUnder value={node.charter ?? ''} /> : undefined,
             teamCharter: staleKeys.includes('teamCharter') ? <ChangedUnder value={node.team_charter ?? ''} /> : undefined }} />
+          <StorageBlock slug={slug} node={node.id} kind="agent" active={tab === 'charter'} />
         </SettingsTabPanel>
         <SettingsTabPanel id="model" idBase={tabId} active={tab === 'model'}>
         <SetRow label="Model" hint="Choose its model; switching providers starts a new conversation."><select className="model-switch" aria-label="Model tier" title={modelChoiceTitle(model, unavailable(model))}
@@ -2320,7 +2323,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
       )}
       {asking === 'retire' && (
         <ConfirmModal title={`Retire ${node.id}?`}
-          body={`It stops working and frees ${fmtCredits((node.seat ?? 0) + (node.grant ?? 0))} credit(s) back to its superior. Its context is KEPT — rehire brings it back exactly as it was.`}
+          body={`It stops working and frees ${fmtCredits((node.seat ?? 0) + (node.grant ?? 0))} credit(s) back to its superior. Its context is KEPT — rehire brings it back as it was, without its temp folder, which is deleted.`}
           confirmLabel="Retire"
           onConfirm={() => op({ op: 'retire', node: node.id })
             .then(r => { if (r.history_entry) toast([`${node.id} retired`], historyUndo(slug, r)); close() }).catch(() => {})}
@@ -2328,7 +2331,7 @@ function AgentConfig({ node, map, tree, slug, op, toast, claudeProvider, codexPr
       )}
       {asking === 'dissolve' && (
         <ConfirmModal title={`Dissolve ${node.id}?`}
-          body="Its entire suborganization is retired with it. Context is kept; rehire brings nodes back."
+          body="Its entire suborganization is retired with it. Context is kept; rehire brings nodes back. Their temp folders are deleted."
           confirmLabel="Dissolve"
           onConfirm={() => op({ op: 'dissolve', node: node.id }).then(close).catch(() => {})}
           close={() => setAsking(null)} />

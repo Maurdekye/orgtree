@@ -4,6 +4,7 @@
 pub mod apps;
 pub mod app_files;
 pub mod accounts;
+pub mod backups;
 pub mod changelog;
 pub mod client_tokens;
 pub mod asks;
@@ -36,6 +37,7 @@ pub mod orgs;
 pub mod pictures;
 pub mod projecticon;
 pub mod settings;
+pub(crate) mod storage;
 pub mod templates;
 pub mod tree;
 pub mod usermcp;
@@ -78,6 +80,15 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/desktop/hub/tokens/{id}", delete(desktop::hub_tokens_revoke))
         .route("/api/desktop/hub/invites", post(desktop::hub_invites_create))
         .route("/api/desktop/hub/invites/{id}", delete(desktop::hub_invites_revoke))
+        .route("/api/desktop/backups", get(backups::get).put(backups::put))
+        .route("/api/desktop/backups/place", axum::routing::put(backups::place))
+        .route("/api/desktop/backups/key", get(backups::recovery_key))
+        .route("/api/desktop/backups/run", post(backups::run))
+        .route("/api/desktop/backups/stop", post(backups::stop))
+        .route("/api/desktop/backups/last", delete(backups::seen))
+        .route("/api/desktop/backups/go-back", post(backups::go_back))
+        .route("/api/desktop/backups/list", get(backups::list))
+        .route("/api/desktop/backups/list/{run}", get(backups::browse).post(backups::act))
         .route("/api/desktop/phone", get(desktop::phone_get))
         .route("/api/desktop/phone/card", get(desktop::phone_card))
         .route("/api/desktop/phone/access", post(desktop::phone_access))
@@ -145,6 +156,9 @@ pub fn router(engine: Arc<Engine>) -> Router {
         .route("/api/orgs/{slug}/retry", post(orgops::retry))
         .route("/api/orgs/{slug}/retired", get(retired::page))
         .route("/api/orgs/{slug}/settings", post(settings::save_org))
+        .route("/api/orgs/{slug}/storage", get(storage::get))
+        .route("/api/orgs/{slug}/storage/measure", post(storage::measure))
+        .route("/api/orgs/{slug}/storage/empty-temp", post(storage::empty))
         .route("/api/orgs/{slug}/profile-picture", get(pictures::get).post(pictures::set).layer(axum::extract::DefaultBodyLimit::max(7*1024*1024)))
         .route("/api/orgs/{slug}/profile-picture/preview", post(pictures::preview).layer(axum::extract::DefaultBodyLimit::max(7*1024*1024)))
         .route("/api/orgs/{slug}/net/profile-picture", get(pictures::mention))
@@ -512,7 +526,8 @@ fn quiet_body(path: &str, headers: &axum::http::HeaderMap) -> bool {
         || path == "/api/remote-access" || path.starts_with("/api/remote-access/")
         // Mail hub invite codes and access tokens: typed, or a whole invite file as one string, in a request; shown once
         // in an answer, also inside a setup or QR address.
-        || ["/api/net/hub-redeem", "/api/net/hub-token", "/api/net/probe", "/api/desktop/hub/invites", "/api/desktop/hub/tokens", "/api/desktop/phone"]
+        // The backups' recovery key: typed in a request, shown in an answer.
+        || ["/api/net/hub-redeem", "/api/net/hub-token", "/api/net/probe", "/api/desktop/hub/invites", "/api/desktop/hub/tokens", "/api/desktop/phone", "/api/desktop/backups"]
             .iter().any(|p| path.strip_prefix(p).is_some_and(|rest| rest.is_empty() || rest.starts_with('/')))
         || path.strip_prefix("/api/orgs/").and_then(|p| p.split_once('/'))
             .map(|(_, rest)| rest == "net/accept-invite" || rest.starts_with("net/accept-invite/")).unwrap_or(false)
@@ -1034,6 +1049,19 @@ mod reply_selection_wire_tests {
         let headers=axum::http::HeaderMap::new();
         for path in ["/api/orgs/demo/reply-source","/api/orgs/demo/reply-source/unknown"] { assert!(quiet_body(path,&headers)); }
         assert!(!quiet_body("/api/orgs/demo/reply-source-extra",&headers));
+    }
+}
+
+#[cfg(test)]
+mod backup_wire_tests {
+    use super::*;
+    #[test]
+    fn the_recovery_key_never_reaches_the_log() {
+        let headers = axum::http::HeaderMap::new();
+        for path in ["/api/desktop/backups", "/api/desktop/backups/place", "/api/desktop/backups/key", "/api/desktop/backups/unknown-child"] {
+            assert!(quiet_body(path, &headers), "{path}");
+        }
+        assert!(!quiet_body("/api/desktop/backups-extra", &headers));
     }
 }
 

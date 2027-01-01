@@ -20,6 +20,7 @@ mod accounts;
 mod agent_usage_history;
 mod app_instructions;
 mod appfeed;
+mod backup;
 mod bridge;
 mod caller;
 mod changelog;
@@ -83,6 +84,8 @@ mod rig;
 mod runtime;
 mod settings;
 mod shared_notes;
+mod storage;
+mod temp_folders;
 #[cfg(windows)]
 mod token_rights;
 mod tools;
@@ -123,6 +126,7 @@ fn main() -> ExitCode {
         Some("mcp-bridge") => bridge::run(&args[2..]),
         Some("agy-hook") => bridge::hook(&args[2..]),
         Some("agy-steer") => bridge::steer(&args[2..]),
+        Some("backup") => backup::cli::run(&args[2..]),
         Some("--version") | Some("version") => {
             println!("orgtree-engine {}{}", env!("CARGO_PKG_VERSION"), if trace::RELEASE_BUILD { "" } else { " (dev)" });
             ExitCode::SUCCESS
@@ -211,7 +215,12 @@ async fn run(cfg: Config) -> Result<()> {
     let listener = launch::bind_port(&cfg.data_root, cfg.bind, cfg.port).context("could not bind the engine port")?;
     let port = listener.local_addr()?.port();
 
+    backup::restore::swap_if_waiting(&cfg)?;
     let mut cluster = pg::Cluster::start_observed(&cfg, &progress, &startup.cancelled).await?;
+    if let Err(e) = backup::before_update::if_owed(&cfg, &mut cluster, &progress, &startup.cancelled).await {
+        cluster.stop().await;
+        return Err(e);
+    }
     let result = run_with_cluster(cfg, &cluster, listener, port, &progress, &mut startup).await;
     progress("engine-stop-database");
     cluster.stop().await;
@@ -242,12 +251,14 @@ async fn run_with_cluster(
         let (mut client, conn) = cluster.connect_config(pg::ENGINE_DB).connect(NoTls).await?;
         let task = tokio::spawn(conn);
         migrate::run(&mut client, progress).await?;
+        backup::before_update::note_version(&cfg, cluster).await?;
         drop(client);
         task.abort();
     }
     let pool = cluster.pool(pg::ENGINE_DB, 48)?;
 
     data_relocate::run_if_needed(&cfg, &pool, progress).await?;
+    backup::restore::first_start(&cfg, &mut *pool.get().await?).await?;
     importer::run_if_needed(&cfg, cluster, &pool, progress).await?;
     // before any watchdog starts, so an imported passive dog never wakes its owner
     import_dogmemo::run_once(&cfg, cluster, &pool).await;
@@ -312,7 +323,9 @@ async fn run_with_cluster(
         remotes: remote::Remotes::open(&cfg.data_root),
         access: remote_access::RemoteAccess::open(&cfg.data_root),
         local_mcp: local_mcp::LocalMcp::open(&cfg.data_root),
+        backups: Default::default(),
     });
+    let _ = engine.backups.cluster.set(cluster.connect_config("postgres"));
 
     progress("engine-load-orgs");
     // before anything with a child of its own (the hosted hub) starts
@@ -409,6 +422,8 @@ async fn run_with_cluster(
     // the user's own registrations left on retired, dissolved or deleted projects go before the watchdog runtime starts
     domain::user_regs::startup_sweep(&engine).await;
     runtime::watchdogs::start(&engine).await;
+    backup::service::start_schedule(&engine);
+    temp_folders::start(&engine);
     // project slots: a holder that went away while the engine was down loses
     // its slot, and free slots go to the line (domain/slots.rs)
     // boxed: its grant/fire/mail chain must not sit in main's own future, on

@@ -15,6 +15,7 @@ import { CharterDocumentsSetting, CharterTemplateDirsSetting } from './charterse
 import { TemplateDocumentsSetting } from './templates'
 import { MailHubSettings } from './hosthub'
 import { RemoteAccessSettings } from './remoteaccess'
+import { BackupsSettings } from './backups'
 import { useRemoteAccess } from '../remoteaccess'
 import { LocalMcpSettings } from './localmcp'
 import { useLocalMcp } from '../localmcp'
@@ -330,7 +331,7 @@ export function UsageBars({ u }: { u: AccountUsage }) {
   )
 }
 
-type AppSettingsTab = 'about' | 'providers' | 'harnesses' | 'runtime' | 'mailhub' | 'remoteaccess' | 'otherprograms'
+type AppSettingsTab = 'about' | 'providers' | 'harnesses' | 'runtime' | 'backups' | 'mailhub' | 'remoteaccess' | 'otherprograms'
   | 'display' | 'streamer' | 'defaults' | 'developer' | 'shortcuts'
 /** The tabs that hold only settings of this app on this computer. In a window of an
  *  organization on a remote engine they carry the badge "this computer"; the others show that
@@ -348,6 +349,9 @@ const APP_TABS: SettingsTab<AppSettingsTab>[] = [
   // opens it
   { id: 'harnesses', label: 'Harnesses' },
   { id: 'runtime', label: 'Runtime' },
+  // the whole data folder, saved every night and brought back; not in a window of a remote engine,
+  // whose backups are its own user's
+  { id: 'backups', label: 'Backups' },
   { id: 'display', label: 'Display' },
   // Streaming (was "Streamer mode"; USER 2026-11-04 m7cc0b182821b): the streamer switch, OBS auto-detect, what it hides per type, and the attract group
   { id: 'streamer', label: 'Streaming' },
@@ -975,7 +979,7 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
   // In a window of an organization on a remote engine the engine's settings here are that
   // engine's (remotehere.ts); the panel says so and marks what is this computer's.
   const appTabs = (remote ? APP_TABS.map(item => LOCAL_APP_TABS.has(item.id) ? { ...item, note: 'this computer' } : item) : APP_TABS)
-    .filter(item => (item.id !== 'remoteaccess' || sharing) && (item.id !== 'otherprograms' || programs))
+    .filter(item => (item.id !== 'remoteaccess' || sharing) && (item.id !== 'otherprograms' || programs) && (item.id !== 'backups' || !remote))
   return <><PinFrame kind="app-settings" title={remote ? `App settings of ${remote.name}` : 'App settings'} panel="settings acct-panel"
     close={close} onEsc={() => addAccount || dataLocationDialogOpen ? undefined : pickerOpen ? setPickerOpen(false)
       : settingsSearchEscape() ? undefined : close()}>
@@ -1224,6 +1228,9 @@ export function AccountsPanel({ toast, close, initialTab, target }: {
           hint="When enabled, agents with a connected GitHub account are encouraged to report bugs or issues you or they find to github.com/Maurdekye/orgtree under that account. They show you a redacted draft and wait for your OK before posting. Applies from their next turn." />
       </SetGroup>
     </SettingsTabPanel>
+    {!remote && <SettingsTabPanel id="backups" idBase="app-settings" active={tab === 'backups'}>
+      <BackupsSettings toast={toast} active={tab === 'backups' || searching} />
+    </SettingsTabPanel>}
     <SettingsTabPanel id="mailhub" idBase="app-settings" active={tab === 'mailhub'}>
       <MailHubSettings active={tab === 'mailhub' || searching} />
     </SettingsTabPanel>

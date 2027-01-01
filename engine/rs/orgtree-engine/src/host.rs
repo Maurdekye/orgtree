@@ -445,7 +445,7 @@ fn once() -> u8 {
                 let Ok(v) = serde_json::from_str::<Value>(line.trim()) else { continue };
                 match v["type"].as_str() {
                     Some("startup-progress") => {
-                        let long = v["phase"].as_str().map(|p| p.starts_with("database-convert") || p.contains("import") || p == "relocating-data").unwrap_or(false);
+                        let long = v["phase"].as_str().is_some_and(long_step);
                         state.long.store(long, Ordering::SeqCst);
                         state.touch();
                     }
@@ -628,6 +628,24 @@ impl Handshake {
 fn since_start() -> Duration {
     static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
     START.get_or_init(Instant::now).elapsed()
+}
+
+/// Steps that may take far longer than a start: whoever waits gives them `LONG_STEP_TIMEOUT`.
+fn long_step(phase: &str) -> bool {
+    phase.starts_with("database-convert") || phase.starts_with("database-copy") || phase.contains("import") || phase == "relocating-data"
+}
+
+#[cfg(test)]
+mod long_step_tests {
+    #[test]
+    fn a_copy_before_an_update_has_time() {
+        for p in ["database-copy-before-update", "database-copy-before-update: 3.2 of 9.6 GB", "database-convert: one", "relocating-data"] {
+            assert!(super::long_step(p), "{p}");
+        }
+        for p in ["database-start", "engine-start", "engine-ready"] {
+            assert!(!super::long_step(p), "{p}");
+        }
+    }
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ export const PACKAGE_INPUT_SOURCES = {
   'engine/rs/target/release/orgtree-engine.exe': 'Build it with ORGTREE_RELEASE_BUILD=1 cargo build --release in engine/rs.',
   'engine/rs/target/release/orgtree-credential-broker.exe': 'cargo build --release in engine/rs builds it with the engine.',
   'engine/rs/target/release/orgtree-installer-relaunch.exe': 'cargo build --release in engine/rs builds it with the engine.',
+  'engine/rs/target/release/orgtree-backup.exe': 'cargo build --release in engine/rs builds it with the engine.',
   'engine/mailhub/target/release/orgtree-mailhub.exe': 'Build it with cargo build --release in engine/mailhub.',
   'engine/postgres-runtime-manifest.json': 'Provision PostgreSQL with npm run postgres:provision.',
   'dist/renderer/index.html': 'Build the UI with npm run build.',

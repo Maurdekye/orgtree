@@ -27,6 +27,9 @@ pub const ORG: &[&str] = &[
     "/api/orgs/{slug}/retry",
     "/api/orgs/{slug}/retired",
     "/api/orgs/{slug}/settings",
+    "/api/orgs/{slug}/storage",
+    "/api/orgs/{slug}/storage/measure",
+    "/api/orgs/{slug}/storage/empty-temp",
     "/api/orgs/{slug}/profile-picture",
     "/api/orgs/{slug}/profile-picture/preview",
     "/api/orgs/{slug}/net/profile-picture",
@@ -216,6 +219,15 @@ pub const REFUSED: &[&str] = &[
     "/api/desktop/hub/tokens/{id}",
     "/api/desktop/hub/invites",
     "/api/desktop/hub/invites/{id}",
+    "/api/desktop/backups",
+    "/api/desktop/backups/place",
+    "/api/desktop/backups/key",
+    "/api/desktop/backups/run",
+    "/api/desktop/backups/stop",
+    "/api/desktop/backups/last",
+    "/api/desktop/backups/go-back",
+    "/api/desktop/backups/list",
+    "/api/desktop/backups/list/{run}",
     "/api/desktop/phone",
     "/api/desktop/phone/card",
     "/api/desktop/phone/access",
@@ -400,7 +412,7 @@ pub const FULL: &[&str] = &[
 ];
 
 /// What even full access never reaches: who may come in (remote access, invites, tokens, the phone link, this
-/// computer's own mail hub), the connections to other engines (no chains), the ways a program on this computer acts as
+/// computer's own mail hub), its backups and their key, the connections to other engines (no chains), the ways a program on this computer acts as
 /// its user, and what belongs to this computer's own windows. Every route of `REFUSED` is here or in `FULL`
 /// (`a_route_refused_to_members_is_decided_for_full_access_too`).
 pub const NEVER: &[&str] = &[
@@ -418,6 +430,15 @@ pub const NEVER: &[&str] = &[
     "/api/desktop/hub/tokens/{id}",
     "/api/desktop/hub/invites",
     "/api/desktop/hub/invites/{id}",
+    "/api/desktop/backups",
+    "/api/desktop/backups/place",
+    "/api/desktop/backups/key",
+    "/api/desktop/backups/run",
+    "/api/desktop/backups/stop",
+    "/api/desktop/backups/last",
+    "/api/desktop/backups/go-back",
+    "/api/desktop/backups/list",
+    "/api/desktop/backups/list/{run}",
     "/api/desktop/phone",
     "/api/desktop/phone/card",
     "/api/desktop/phone/access",

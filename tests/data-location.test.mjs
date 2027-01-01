@@ -296,6 +296,54 @@ test('real NTFS owner-only DACL + canonical verifyDescriptorTrust and verifyData
   }
 })
 
+test('restored data: a bad folder is refused before the restore, the switch copies nothing, and a failed switch keeps what came back', async () => {
+  const { policy, datalocation: dl } = await loadDataLocationModules()
+  const datalocation = requireDatalocation(dl)
+  const { dir, userData, defaultData, forbidden } = makeSandbox()
+  fs.mkdirSync(defaultData, { recursive: true })
+  fs.writeFileSync(path.join(defaultData, 'in-use.txt'), 'now')
+  const base = { currentRoot: defaultData, userData, forbiddenRoot: forbidden, trustCheck: async () => ({ ok: true, detail: 'trusted' }) }
+  const check = (pickedPath, forRestore) => datalocation.preflightDataLocation({ ...base, pickedPath, forRestore,
+    measureDirectory: async () => assert.fail('the folder in use is not measured for a restore') })
+
+  assert.equal((await check(path.join(defaultData, 'inside'), 'before')).ok, false)
+  const target = path.join(dir, 'Back')
+  const ready = await check(target, 'before')
+  assert.equal(ready.ok, true, ready.error)
+  assert.equal(ready.resolvedRoot, target)
+  assert.ok(fs.existsSync(target), 'the checked folder stays for the restore')
+
+  // halfway: the restore may go on, the switch may not happen
+  fs.writeFileSync(path.join(target, '.restoring.json'), '{"run":"r1"}')
+  fs.writeFileSync(path.join(target, 'came-back.txt'), 'then')
+  assert.equal((await check(target, 'before')).resolvedRoot, target)
+  assert.match((await check(target, 'after')).error, /finished restore/)
+  fs.unlinkSync(path.join(target, '.restoring.json'))
+  fs.writeFileSync(path.join(target, '.backup-restored.json'), '{}')
+
+  let oldStarted = 0
+  const move = startAndVerifyNewEngine => datalocation.executeDataLocationMove({ ...base,
+    options: { targetPath: target, deletePrevious: true, restored: true }, changeWatchMs: 60000,
+    stopOldEngine: async () => true, startAndVerifyNewEngine, restartOldEngineOnRollback: async () => { oldStarted += 1 } })
+  const failed = await move(async () => {
+    // as the engine does at its first start
+    fs.renameSync(path.join(target, '.backup-restored.json'), path.join(target, 'backup-restored.json'))
+    throw new Error('did not start')
+  })
+  assert.equal(failed.ok, false)
+  assert.equal(oldStarted, 1)
+  assert.equal(policy.readDataLocationConfig(userData), null)
+  assert.equal(fs.readFileSync(path.join(target, 'came-back.txt'), 'utf8'), 'then')
+
+  assert.equal((await move(async () => {})).ok, true)
+  const config = policy.readDataLocationConfig(userData)
+  assert.equal(config.dataRoot, target)
+  assert.equal(config.previousRoot, defaultData)
+  assert.ok(!fs.existsSync(path.join(target, 'in-use.txt')) && !fs.existsSync(path.join(target, '.data-location-moved.json')))
+  assert.ok(fs.existsSync(path.join(defaultData, 'in-use.txt')), 'the data that was in use stays')
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
 test('executeDataLocationMove copies & verifies (skipping ephemerals), stamps relocation variants, supports mid-copy Cancel & post-switch failure rollback, and handles previous-folder cleanup', async () => {
   const { policy, datalocation: dl } = await loadDataLocationModules()
   const datalocation = requireDatalocation(dl)
@@ -2198,6 +2246,35 @@ test('R8: a move completes with no post-copy pass while a file keeps changing, a
   assert.doesNotMatch(log, /recopied changed files|changed during the move|could not be settled|old folder kept/)
   assert.equal(fs.existsSync(defaultData), false, 'Delete old folder deletes it although a file kept changing')
   assert.equal(datalocation.readDataLocationMoveReport(userData), null, 'nothing to report')
+})
+
+// USER 2026-12-31 14:45Z m7880d88e610a: the temp folders of agents, teams and the organization stay behind.
+test('a move leaves the temp folders behind and says how much that is', async () => {
+  const { datalocation: dl } = await loadDataLocationModules()
+  const datalocation = requireDatalocation(dl)
+  const trustCheck = async () => ({ ok: true, detail: 'trusted' })
+  const { dir, userData, defaultData, forbidden } = makeSandbox()
+  const put = (rel, bytes) => { const f = path.join(defaultData, ...rel.split('/')); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, Buffer.alloc(bytes, 1)) }
+  const left = ['scratch/acme/ann/temp/cache/big', 'scratch/acme/_shared/temp/log', 'scratch/acme/_teams/7/temp/x', 'temp-trash/y/z', 'scratch/acme/ann/.orgtree-temp-trash/y/z']
+  const moved = ['scratch/acme/ann/notes.md', 'scratch/acme/ann/project/temp/x', 'scratch/acme/_teams/7/AGENTS.md', 'workspaces/acme/temp/x', 'scratch/acme/bob/temp']
+  for (const f of left) put(f, 1000)
+  for (const f of moved) put(f, 10)
+  const target = path.join(dir, 'TempTarget')
+  const common = { currentRoot: defaultData, userData, forbiddenRoot: forbidden, trustCheck }
+  const measured = await datalocation.measureDirectoryBytes(defaultData)
+  const pre = await datalocation.preflightDataLocation({ ...common, pickedPath: target })
+  assert.equal(pre.ok, true, pre.error)
+  assert.equal(pre.tempBytes, 5000)
+  assert.equal(pre.sourceBytes, measured.totalBytes - 5000)
+  const res = await datalocation.executeDataLocationMove({ ...common, options: { targetPath: target, deletePrevious: false },
+    stopOldEngine: async () => true, startAndVerifyNewEngine: async () => {}, restartOldEngineOnRollback: async () => { throw new Error('must not roll back') } })
+  assert.equal(res.ok, true, res.error)
+  for (const f of moved) assert.ok(fs.existsSync(path.join(target, f)), f)
+  for (const f of left) assert.ok(!fs.existsSync(path.join(target, f)) && fs.existsSync(path.join(defaultData, f)), f)
+  assert.ok(!fs.existsSync(path.join(target, 'scratch/acme/ann/temp')))
+  assert.equal(datalocation.isTempFolderPath('scratch/acme/ann/Temp/x', true), true)
+  assert.equal(datalocation.isTempFolderPath('scratch/acme/ann/Temp/x', false), false)
+  assert.equal(datalocation.isTempFolderPath('scratch/acme/_teams/temp', true), false)
 })
 
 // R8 review (@idle-limit-sol, MEDIUM): a file that leaves the source between the scan and its copy

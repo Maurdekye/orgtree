@@ -30,6 +30,7 @@ Your turns and sessions: status, wakes, checkups, context, compaction, halts and
 - [orgtree-tool-thaw](tool-thaw/SKILL.md): Release a usage-limit freeze.
 - [orgtree-tool-compact](tool-compact/SKILL.md): Read native support or request normal compaction of one descendant; admission and refusal reporting.
 - [orgtree-tool-cheap-compact](tool-cheap-compact/SKILL.md): Restart an agent on a fresh session with a summary; what carries over.
+- [orgtree-tool-backup](tool-backup/SKILL.md): Start a backup of the whole installation, or read how it goes.
 
 For another topic, return to the category above. References to another category use its skill name and breadcrumb; open that category to locate them.
 

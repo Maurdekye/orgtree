@@ -144,7 +144,7 @@ Standalone engines run organizations in per-org **headless mode** by default
   `orgtree_work` remain available.
 
 Current migrations require PostgreSQL 16 or later; the Docker runtime includes
-PostgreSQL 17. Migrations apply automatically when a newer engine starts and there is no automatic reverse migration: an older engine is not guaranteed to open a newer data root, so back up the data volume (container stopped) before every upgrade if going back may be needed. Repository Docker assets use one persistent `/data` volume, bind inside the
+PostgreSQL 17. Migrations apply automatically when a newer engine starts and there is no automatic reverse migration: an older engine is not guaranteed to open a newer data root, so the engine keeps a copy of the database from before such an update (`orgtree-engine backup go-back`, container stopped), and `orgtree-engine backup place` and `backup now` make full backups while it runs. Repository Docker assets use one persistent `/data` volume, bind inside the
 container and publish to host loopback in the supplied compose file. Both
 images wrap their entrypoint with `/usr/bin/tini -s --` (without `-g`, so
 `SIGTERM` reaches `orgtree-engine` directly for clean agent and PostgreSQL

@@ -633,6 +633,8 @@ fn identity_segments_for_os(i: &Identity, windows: bool) -> (Vec<Segment>, Vec<S
         s.push_str(&projects_rule(&projects_below));
         if has_reports { s.push_str(REPORTS_FOLDERS); }
     }
+    s.rule("temp_folders");
+    s.push_str(TEMP_FOLDERS);
     let mut notes: Vec<Segment> = i.own_notes.iter()
         .map(|(path, text)| Segment::new(ORG, K_OWN_NOTES, path.as_str()).with(own_notes(path, text))
             .cut(text.trim().chars().count(), OWN_NOTES_MAX))
@@ -1296,6 +1298,9 @@ fn team_rule(teams: &[&Value]) -> String {
 /// superiors-can-read-and-attach-their-descendants-w). Fixed text: the folders
 /// themselves go to the CLI's folder list only.
 pub(crate) const REPORTS_FOLDERS: &str = "REPORTS' FOLDERS: the working folder of every agent below you (reports and their reports, retired ones too while they are recorded below) is in your folder list, read and write by your own write rule (on Claude Code one holding .claude/skills, and in a team of several hundred the farthest, are left out of it; orgtree_read_scratch and attachments still reach them); orgtree_read_scratch lists one with its full path. Their AGENTS.md is theirs, not delivered to you. Mail attachments may come from them, to outside addresses too. Write there only to hand work over; the folder stays its owner's. ";
+
+/// USER 2026-12-31 14:42Z mccdd17bf7713: every agent knows the temp folders and when to use them (`temp_folders.rs`).
+pub(crate) const TEMP_FOLDERS: &str = "TEMP FOLDERS: your working folder, each team workspace and the org shared folder have a `temp` folder for anything whose loss would not harm the work: build caches, logs of short runs, screenshots taken only to look at something, downloads you can fetch again, test databases and installations, one-off scripts, trial builds. Not there: notes, work not saved in Git yet, results, files you sent to anyone, or what a ticket refers to. Backups leave `temp` out, and yours is deleted when you are retired. You may delete throwaway files there, and the user may ask you to; orgtree_storage shows sizes and empties your own and those below you. ";
 
 /// What an agent above a project is told about it (docs/rust-engine/
 /// PROJECT-NODES.md; user 2026-10-16 16:11Z: agents above or below a project

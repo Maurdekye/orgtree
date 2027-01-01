@@ -234,6 +234,8 @@ pub fn implemented() -> &'static [&'static str] {
         "orgtree_react",
         "orgtree_feed",
         "orgtree_hub_invite",
+        "orgtree_backup",
+        "orgtree_storage",
     ]
 }
 
@@ -313,7 +315,7 @@ fn deferred(name: &str) -> bool {
         "orgtree_move" | "orgtree_rename" | "orgtree_reorder" | "orgtree_reallocate" |
         "orgtree_cheap_compact" | "orgtree_compact" | "orgtree_request_credits" | "orgtree_request_scope" |
         "orgtree_swap" | "orgtree_self_subjugate" |
-        "orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_thread" | "orgtree_react" | "orgtree_feed" | "orgtree_hub_invite")
+        "orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_thread" | "orgtree_react" | "orgtree_feed" | "orgtree_hub_invite" | "orgtree_backup" | "orgtree_storage")
 }
 
 #[logged]
@@ -741,6 +743,8 @@ fn all() -> Vec<Value> {
         build_tool_react(),
         build_tool_feed(),
         build_tool_hub_invite(),
+        build_tool_backup(),
+        build_tool_storage(),
     ]
 }
 
@@ -758,6 +762,34 @@ fn build_tool_hub_invite() -> Value {
             "address": { "type": "string", "description": "create: the hub address the person can reach, when the hub's own isn't" },
             "no_address": { "type": "boolean", "description": "create: leave it out; the person enters it" },
             "id": { "type": "string", "description": "revoke: from list" },
+        }),
+        &["action"],
+    )
+}
+
+#[inline(never)]
+#[nolog]
+fn build_tool_backup() -> Value {
+    tool(
+        "orgtree_backup",
+        "Back up this whole Orgtree now (start), or read how it goes and when the last good backup was (status). Needs org-modifying tools. Uses the user's place and choice of orgs; one at a time. Only the user can set up, delete or restore backups.",
+        json!({ "action": { "type": "string", "enum": ["start", "status"] } }),
+        &["action"],
+    )
+}
+
+#[inline(never)]
+#[nolog]
+fn build_tool_storage() -> Value {
+    tool(
+        "orgtree_storage",
+        "Working folders' sizes (sizes; needs inspection), or emptying `temp` folders (empty_temp: your own by default; below you needs team). temp=throwaway files.",
+        json!({
+            "action": { "type": "string", "enum": ["sizes", "empty_temp"] },
+            "scope": { "type": "string", "enum": ["self", "below", "team", "node", "org"], "description": "team = you and everyone below; org only for sizes" },
+            "node": { "type": "string", "description": "an agent or project, with everyone below it" },
+            "include_working": { "type": "boolean", "description": "empty_temp: also agents that are working now" },
+            "include_shared": { "type": "boolean", "description": "empty_temp: also the shared folders of teams and projects" },
         }),
         &["action"],
     )
@@ -2010,7 +2042,11 @@ mod startup_card_tests {
             // exactly the bytes of the feed thread sentence on the orgtree_thread card; no other card changed
             // cap 17265 -> 17666 (USER 2026-12-28 mc802b3db51a1, docket tool-for-agents-create-an-invite-file-for-the-ma): +401,
             // exactly the bytes of the new deferred orgtree_hub_invite card; no other card changed
-            assert!(total <= 17666,"description total {total}");
+            // cap 17666 -> 17933 (USER 2026-12-29 mb2406c5c0d8a, docket live-backups-back-up-everything-while-orgtree-is): +267,
+            // exactly the bytes of the new deferred orgtree_backup card; no other card changed
+            // cap 17933 -> 18117 (USER 2026-12-31 mf3feb2fafa07 + meaa932f98177, docket orgtree-a-tool-that-shows-agents-how-much-storag): +184,
+            // exactly the bytes of the new deferred orgtree_storage card; no other card changed
+            assert!(total <= 18117,"description total {total}");
         }
     }
 
@@ -2033,7 +2069,7 @@ mod startup_card_tests {
     fn startup_card_rare_hints_preserve_scope_and_common_tools() {
         assert_eq!(sdk_server(), json!({"type":"sdk","name":"orgtree"}), "no server override of per-card load policy");
         let off = json!({"orgtree": crate::domain::tool_groups::GROUPS.iter().map(|g| ((*g).to_owned(), json!(false))).collect::<serde_json::Map<_,_>>()});
-        assert_eq!(scoped(&off).len(),4,"scope must still omit denied groups");
+        assert_eq!(scoped(&off).len(),5,"scope must still omit denied groups; orgtree_storage empties the own temp folder without one");
         let cards = scoped(&json!({}));
         for name in ["orgtree_message","orgtree_status","orgtree_work","orgtree_inbox","orgtree_next_turn","orgtree_session"] {
             assert_eq!(cards.iter().find(|c| c["name"] == name).unwrap()["_meta"]["anthropic/alwaysLoad"],true,"common {name}");
@@ -2900,13 +2936,15 @@ mod builder_stack_tests {
         // after it. No earlier card changed for it.
         // USER 2026-11-29 18:55:26Z m1774e8cba50e (docket agent-tool-inspect-an-agent-s-full-starting-cont): orgtree_context_inspect,
         // after it. No earlier card changed for it.
-        let added: Vec<Value> = actual.iter().filter(|c| matches!(c["name"].as_str(), Some("orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_context_inspect" | "orgtree_thread" | "orgtree_react" | "orgtree_feed" | "orgtree_hub_invite"))).cloned().collect();
-        assert_eq!(added.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["orgtree_export", "orgtree_import", "orgtree_duplicate", "orgtree_block", "orgtree_lockdown", "orgtree_context_inspect", "orgtree_thread", "orgtree_react", "orgtree_feed", "orgtree_hub_invite"]);
+        let added: Vec<Value> = actual.iter().filter(|c| matches!(c["name"].as_str(), Some("orgtree_export" | "orgtree_import" | "orgtree_duplicate" | "orgtree_block" | "orgtree_lockdown" | "orgtree_context_inspect" | "orgtree_thread" | "orgtree_react" | "orgtree_feed" | "orgtree_hub_invite" | "orgtree_backup" | "orgtree_storage"))).cloned().collect();
+        assert_eq!(added.iter().map(|c| c["name"].as_str().unwrap()).collect::<Vec<_>>(), ["orgtree_export", "orgtree_import", "orgtree_duplicate", "orgtree_block", "orgtree_lockdown", "orgtree_context_inspect", "orgtree_thread", "orgtree_react", "orgtree_feed", "orgtree_hub_invite", "orgtree_backup", "orgtree_storage"]);
         // USER 2026-12-03 m3bdf028e3871 (docket implement-threads-mail-hub-2-7-0-hubchat-1-6-0-o): orgtree_thread, after it.
         // USER 2026-12-06 md912a2480367 (docket reactions-part-2-orgtree-4-10-0-engine-orgtree-r): orgtree_react, after it.
         // Feeds (design rev 14 section 6.1; lead K21): orgtree_feed, after it.
         // USER 2026-12-28 mc802b3db51a1 (docket tool-for-agents-create-an-invite-file-for-the-ma): orgtree_hub_invite, after it.
-        assert_eq!(actual.len(), expected.as_array().unwrap().len() + 10, "only the ten cards were added");
+        assert_eq!(actual.len(), expected.as_array().unwrap().len() + 12, "only the twelve cards were added");
+        // USER 2026-12-29 mb2406c5c0d8a (docket live-backups-back-up-everything-while-orgtree-is): orgtree_backup, after it.
+        // USER 2026-12-31 mf3feb2fafa07 (docket orgtree-a-tool-that-shows-agents-how-much-storag): orgtree_storage, after it.
         expected.as_array_mut().unwrap().extend(added);
         assert!(serde_json::to_vec(&super::all()).unwrap() == serde_json::to_vec(&expected).unwrap(),
             "all() JSON differs from the pre-split capture beyond the approved project-presentation description");

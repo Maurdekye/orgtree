@@ -520,7 +520,7 @@ fn masked(key: &str) -> bool {
         "secret", "secret_hash", "password", "passwordhash", "password_hash", "newpassword", "new_password",
         "oldpassword", "old_password", "pass", "passwd", "token", "apikey", "api_key", "kiosktoken", "admintoken", "desktop_token",
         "access_token", "refresh_token", "id_token", "auth_token", "oauth_token", "authorization", "cookie",
-        "set-cookie", "x-orgtree-desktop-token", "key", "secret_key", "client_secret", "private_key", "credentials",
+        "set-cookie", "x-orgtree-desktop-token", "key", "recovery_key", "secret_key", "client_secret", "private_key", "credentials",
         "anthropic_api_key", "openai_api_key", "openrouter_key", "bearer", "x-api-key",
         "thinking", "reasoning", "encrypted_content",
     ];

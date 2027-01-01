@@ -1,0 +1,32 @@
+[package]
+name = "orgtree-backup"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Orgtree's backup helper: saves, checks and restores backups in restic's repository format"
+
+[dependencies]
+# Pinned exactly: 0.x, so a new version is a decision (docs/rust-engine/backups.md).
+# Without default features rustic_backend writes to folders only (no cloud clients).
+rustic_core = "=0.14.0"
+rustic_backend = { version = "=0.8.0", default-features = false }
+anyhow = "1"
+bytes = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+hex = "0.4"
+rusqlite = { version = "0.37", features = ["bundled"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

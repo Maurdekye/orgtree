@@ -9,6 +9,7 @@ pg=build/linux/postgresql/bin
 
 v=$("$eng" --version); echo "engine: $v"
 case "$v" in *"(dev)"*) echo "::error::engine is a development build"; exit 1;; esac
+[ -x engine/rs/target/release/orgtree-backup ] || { echo "::error::missing the backup helper"; exit 1; }
 h=$("$hub" --version); echo "hub: $h"
 [[ "$h" =~ ^orgtree-mailhub\ [0-9] ]] || { echo "::error::not the mail hub binary"; exit 1; }
 p=$("$pg/postgres" --version); echo "postgres: $p"

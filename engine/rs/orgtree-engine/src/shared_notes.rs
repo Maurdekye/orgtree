@@ -49,5 +49,7 @@ pub fn ensure(data_root: &Path, org_root: &Path, target: &Path) -> Result<PathBu
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {},
         Err(error) => return Err(error).context("could not create shared notes"),
     }
-    Ok(crate::config::strip_verbatim(&checked))
+    let checked = crate::config::strip_verbatim(&checked);
+    crate::temp_folders::make(&crate::config::strip_verbatim(&std::fs::canonicalize(data_root)?), &checked);
+    Ok(checked)
 }

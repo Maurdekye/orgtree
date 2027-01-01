@@ -86,6 +86,10 @@
         "to": "engine/orgtree-installer-relaunch.exe"
       },
       {
+        "from": "engine/rs/target/release/orgtree-backup.exe",
+        "to": "engine/orgtree-backup.exe"
+      },
+      {
         "from": "engine/mailhub/target/release/orgtree-mailhub.exe",
         "to": "engine/orgtree-mailhub.exe"
       },

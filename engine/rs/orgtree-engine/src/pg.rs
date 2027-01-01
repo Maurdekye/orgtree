@@ -109,6 +109,9 @@ impl Cluster {
             .args(["-c", "shared_buffers=512MB"])
             .args(["-c", "jit=off"])
             .args(["-c", "max_wal_size=2GB"])
+            // a backup keeps the log it needs through a slot of its own (backup/database.rs); older
+            // clusters have 256 MB in their file, less than is written during a backup
+            .args(["-c", "max_slot_wal_keep_size=16GB"])
             // the dirty data a stop must flush stays small: the engine's
             // callers kill it 8-15 s after asking it to stop (docs/AGENTS.md)
             .args(["-c", "checkpoint_timeout=5min"])
@@ -307,6 +310,13 @@ fn pick_pg_port(cluster_dir: &Path) -> u16 {
         .and_then(|l| l.local_addr())
         .map(|a| a.port())
         .unwrap_or(55433)
+}
+
+/// Does no running PostgreSQL own this folder?
+#[logged]
+pub fn stopped(data_dir: &Path) -> bool {
+    let pid = std::fs::read_to_string(data_dir.join("postmaster.pid")).ok().and_then(|t| t.lines().next()?.trim().parse::<u32>().ok()).unwrap_or(0);
+    pid == 0 || !winproc::process_alive(pid) || !is_postgres(pid)
 }
 
 #[logged]

@@ -28,6 +28,12 @@ assertPackageInputsPresent()
   if (!fs.existsSync(relaunch)) throw new Error('Package is incomplete: ' + relaunch + '. cargo build --release builds it with the engine.')
   console.log('Relaunch helper present:', relaunch)
 }
+// The backup helper (engine/rs/orgtree-backup, src/backup/helper.rs) ships beside it.
+{
+  const backup = 'engine/rs/target/release/orgtree-backup.exe'
+  if (!fs.existsSync(backup)) throw new Error('Package is incomplete: ' + backup + '. cargo build --release builds it with the engine.')
+  console.log('Backup helper present:', backup)
+}
 // Mail hub v2 ships as resources/engine/orgtree-mailhub.exe beside the
 // engine (src/mailhub.rs `hub_binary`): the pinned submodule's release build.
 {

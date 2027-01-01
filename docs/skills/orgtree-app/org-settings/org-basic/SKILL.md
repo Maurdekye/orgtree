@@ -41,6 +41,16 @@ charter; keep unsaved edits as they are. Browser/phone and older shells omit
 the group. Personal scratch and each agent's own-led team folder remain in
 that agent's Open submenu.
 
+The **Storage** group shows how much room the org's shared folder and the whole
+org take and how much of it is in temp folders. **Empty temp folder** empties
+the org's shared one and **Empty all temp folders** every one in the org, each
+with the size it frees on the button; both ask first and act at once,
+independent of Save. Files in use stay. The last numbers show at once and are
+measured again when they are older than ten minutes, or with **Measure again**.
+Agent settings and project settings end their first tab with the same group for
+that agent or project and for everything below it. The group is missing when a
+remote org's engine is older than this feature.
+
 | Control | Key | Default | Effect and limits |
 | --- | --- | --- | --- |
 | Top-level grant cap | `org:max_top_grant` | 1,000 | Bounds increases to a top-level agent's grant. Lowering it preserves existing grants above the cap and returns a warning naming them. UI minimum 1, step 1; storage also supports 0 as uncapped, this form requires at least 1. Negative values are ignored. |

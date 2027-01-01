@@ -15,6 +15,12 @@ in are flume, spin, fixedbitset, tokio-stream, rustls-pemfile, rustls-native-cer
 plus schannel, openssl-probe or security-framework/core-foundation on their platforms. Each is under
 MIT, Apache-2.0 or ISC terms (license check 2026-10-19).
 
+The backup helper (`engine/rs/orgtree-backup`, `docs/rust-engine/backups.md`) uses rustic_core 0.14.0 and
+rustic_backend 0.8.0 (https://github.com/rustic-rs/rustic_core), licensed under Apache-2.0 or MIT. The crates
+they bring in are under MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, Zlib, Unlicense, CC0-1.0, Unicode-3.0 and,
+for option-ext alone, MPL-2.0 terms (license check 2026-12-29). Its backups use the repository format of restic
+(https://github.com/restic/restic); no restic code is included.
+
 The desktop reaction picker's offline emoji table (`apps/desktop/renderer/src/canvas/emojiData.ts`) is
 derived from Unicode Emoji 16.0 (`emoji-test.txt`) and Unicode CLDR 46 English annotations
 (`common/annotations/en.xml`, `common/annotationsDerived/en.xml`), Copyright © Unicode, Inc., licensed under

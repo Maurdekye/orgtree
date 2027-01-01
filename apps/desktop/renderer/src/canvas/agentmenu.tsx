@@ -670,7 +670,7 @@ export function AgentRetireConfirm({ kind, node, op, toast, close }: {
   }
   return (
     <ConfirmModal title={`retire ${node.id}?`}
-      body={`It stops working and frees ${fmtCredits((node.seat ?? 0) + (node.grant ?? 0))} credit(s) back to its superior. Its context is KEPT — rehire brings it back exactly as it was.`
+      body={`It stops working and frees ${fmtCredits((node.seat ?? 0) + (node.grant ?? 0))} credit(s) back to its superior. Its context is KEPT — rehire brings it back as it was, without its temp folder, which is deleted.`
         + (node.busy ? ' ⚠ It is mid-turn right now; that turn is cut off.' : '')}
       confirmLabel="retire"
       onConfirm={() => op({ op: 'retire', node: node.id }).then(r =>

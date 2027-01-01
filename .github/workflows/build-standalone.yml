@@ -87,7 +87,7 @@ jobs:
         run: |
           ORGTREE_BUILD_COMMIT="$(git rev-parse --short HEAD)"
           export ORGTREE_RELEASE_BUILD=1 ORGTREE_BUILD_COMMIT CARGO_PROFILE_RELEASE_DEBUG=0
-          cargo build --release --locked -j "$(nproc)" -p orgtree-engine --bin orgtree-engine
+          cargo build --release --locked -j "$(nproc)" -p orgtree-engine --bin orgtree-engine -p orgtree-backup --bin orgtree-backup
           got="$(target/release/orgtree-engine --version)"
           echo "$got"
           [ "$got" = "orgtree-engine ${{ steps.version.outputs.version }}" ] || { echo "::error::the binary says '$got'"; exit 1; }
@@ -144,7 +144,7 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/orgtree-engine"
           echo "IMAGE=$image" >> "$GITHUB_ENV"
           ctx="$RUNNER_TEMP/engine-bin"; mkdir -p "$ctx" "$RUNNER_TEMP/empty"
-          cp "$RUNNER_TEMP/x/orgtree-engine-standalone-$VERSION-linux-x86_64/orgtree-engine" "$ctx/"
+          cp "$RUNNER_TEMP/x/orgtree-engine-standalone-$VERSION-linux-x86_64/"orgtree-{engine,backup} "$ctx/"
           docker buildx build --load --platform linux/amd64 --provenance=false             -f standalone/Dockerfile --build-arg ENGINE_STAGE=prebuilt --build-context "prebuilt=$ctx"             --build-arg ORGTREE_IMAGE_REVISION="$COMMIT" --build-arg ORGTREE_IMAGE_VERSION="$VERSION"             -t "$image:$VERSION" "$RUNNER_TEMP/empty"
           want="$(sha256sum "$ctx/orgtree-engine" | cut -d' ' -f1)"
           got="$(docker run --rm --entrypoint sha256sum "$image:$VERSION" /usr/local/bin/orgtree-engine | cut -d' ' -f1)"

@@ -180,6 +180,33 @@ The **Logo** picker accepts a static PNG/JPEG/WebP up to 5 MiB and 16 million pi
 
 **Hire defaults** sets future agents' folders, visibility, permission mode, native/Orgtree/MCP tools, account and supported fast-mode defaults. It is not a bulk rewrite of existing saved agent settings. Removing/downgrading org folder holdings does restrict existing effective grants; adding the holding back does not automatically restore revoked grants. Those changes commit when the folder/mode click completes; read returned warnings. Unrelated setting changes do not resend folder grants.
 
+### Temp folders
+
+Every agent's working folder, every team's and project's shared folder and every organization's shared folder has a folder called **temp**. Agents are told to keep there what the work doesn't need: build caches, logs of short runs, screenshots taken only to look at something, downloads that can be fetched again, test databases, one-off scripts and the like. Notes, results and files they sent to you don't belong there.
+
+- A folder called `temp` directly in one of these folders is always treated this way, also when an agent made it itself before this version. A `temp` folder further down, for example inside a project, is an ordinary folder.
+- **When an agent is retired, its temp folder is deleted.** The rest of its folder stays.
+- The shared ones stay until somebody empties them.
+- **Storage** in Org settings, agent settings and project settings shows how much room the folders take and how much of it is temporary. Two buttons empty the temp folder of that organization, agent or project alone, or all of them with everything below it. Each button shows how much it frees and asks first. Files that a program is using stay.
+- Deleting an organization deletes all its temp folders.
+- Backups, exports and copies leave them out, and so does moving the data folder: they stay in the old folder.
+
+Agents can also see how much room the working folders take, and empty their own temp folder or those of the agents below them.
+
+### Backups
+
+**App settings > Backups** saves Orgtree's whole data folder every night to a folder you choose, while you and your agents keep working. Choose another disk than the one with your data. After the first backup, only what changed is stored again.
+
+1. Click **Use …** for the suggested disk, or **Choose a folder…**.
+2. Save the **recovery key** somewhere else than on this computer. Backups are encrypted, and nobody can open them on another computer without it.
+3. Click **Back up now…** for the first one. It can take hours; you can keep working.
+
+**Open…** on a saved backup lets you check it, copy single files out, or bring everything or only the database back. A restore never writes over the data in use, and all organizations start stopped afterwards. An organization's files can be left out; its chats, tickets and settings are always saved.
+
+Not in a backup: the [temp folders](#temp-folders) of agents, teams and organizations, project folders outside Orgtree's data folder, and the sign-ins and conversations that a CLI keeps in your own user folder.
+
+Before an update that changes the database, Orgtree also copies the database, so that **Go back…** can undo the update.
+
 ### Less common policies
 
 - **Credit cost bubbling** is app-wide and controls your own hires separately from allocations/model upgrades. On raises intervening grants as needed within the top-level cap; Off requires the paying parent to have free capacity already. Agents remain bounded by their own allocation under their separate funding rules.

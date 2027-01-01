@@ -588,6 +588,8 @@ export function parseRefusal(line: string): string | null {
  *     desktop waiting to ATTACH to a converting boot host, which cannot see
  *     that host's stdout, can still show what is happening. */
 export const CONVERSION_PHASE = 'database-convert'
+/** The copy of the database before an update changes it (engine backup/before_update.rs): as long as a conversion. */
+export const COPY_PHASE = 'database-copy-before-update'
 export const CONVERSION_FAILED = 'Orgtree could not convert your data to the new storage.\n'
 /** Between checkpoints while converting: copying one large org, or reading
  *  it back, is a single step that can outlast the ordinary 60 s window.
@@ -613,7 +615,7 @@ export function progressPhase(line: string): string | null {
 }
 
 export function isConversionPhase(phase: string | null | undefined): phase is string {
-  return typeof phase === 'string' && phase.startsWith(CONVERSION_PHASE)
+  return typeof phase === 'string' && (phase.startsWith(CONVERSION_PHASE) || phase.startsWith(COPY_PHASE))
 }
 
 export interface ConversionStatus { state: 'running' | 'failed' | 'done'; phase: string; pid: number; at: string; log: string | null; reason: string | null }
@@ -653,6 +655,10 @@ export function conversionWait(status: ConversionStatus | null, exists: (pid: nu
 
 /** The one sentence the conversion window shows. */
 export function conversionMessage(phase: string): string {
+  if (phase.startsWith(COPY_PHASE)) {
+    const far = phase.slice(COPY_PHASE.length).replace(/^[:\s]+/, '')
+    return 'Orgtree is copying its database before the update changes it, so that you can go back. This may take a few minutes.' + (far ? `\n\n${far}` : '')
+  }
   const detail = phase.startsWith(CONVERSION_PHASE) ? phase.slice(CONVERSION_PHASE.length).replace(/^[:\s]+/, '') : phase
   return 'Orgtree is converting your data to the new storage. This happens once and may take a few minutes.'
     + (detail ? `\n\n${detail}` : '')
