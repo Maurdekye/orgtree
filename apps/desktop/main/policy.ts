@@ -709,6 +709,26 @@ export function trustedUiUrl(value: string, origin: string): boolean {
   return u.protocol === 'http:' && isAppPath(u.pathname)
 }
 
+/** Read-only engine file-download routes a registered popped-out window may fetch via a native
+ *  GET download, and whose native Electron download events `watchRemoteFileDownloads` manages:
+ *  delivered files (`http::nodes::file`), remote Files panel (`http::scratch_files::download`),
+ *  finished exports (`http::portable::export_file`), docket attachments/artifacts
+ *  (`http::docket::attachment`/`artifact`), and feed post files (`http::hub_feeds::file`). */
+const ENGINE_FILE_DOWNLOAD_ROUTE = /^\/api\/orgs\/[^/]+\/(?:nodes\/[^/]+\/(?:scratch-files\/)?file|exports\/[^/]+\/file|work-items\/[^/]+\/(?:attachments|artifacts)\/[^/]+|org_inbox\/feeds\/file)$/
+
+export function isEngineFileDownloadUrl(value: string, origin: string): boolean {
+  if (!engineUrl(value, origin)) return false
+  try {
+    const u = new URL(value)
+    if (u.protocol !== 'http:' || !ENGINE_FILE_DOWNLOAD_ROUTE.test(u.pathname)) return false
+    for (const seg of u.pathname.slice(1).split('/')) {
+      const decoded = decodeURIComponent(seg)
+      if (!decoded || decoded === '.' || decoded === '..' || decoded.includes('/') || decoded.includes('\\')) return false
+    }
+    return true
+  } catch { return false }
+}
+
 /** The internal holding pages are trusted window senders: the one shown during
  *  engine reconnection, and the one shown while the user has stopped the engine
  *  (engine-stop.ts), whose Start engine button asks the main process. */

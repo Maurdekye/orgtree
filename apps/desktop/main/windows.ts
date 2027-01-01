@@ -1,7 +1,7 @@
 import { BrowserWindow, screen, shell, type Session } from 'electron'
 import { createServer, type AddressInfo } from 'node:net'
 import { attachEditMenu } from './editmenu'
-import { hubchatChatUrl, isHoldingUrl, opensInBrowser, remoteHeaders, scopedHeaders, trustedUiUrl } from './policy'
+import { hubchatChatUrl, isEngineFileDownloadUrl, isHoldingUrl, opensInBrowser, remoteHeaders, scopedHeaders, trustedUiUrl } from './policy'
 
 /** Origin/token sources may be live getters: after a boot-engine recovery the
  *  desktop re-attaches with a NEW per-boot token (usually the same origin,
@@ -148,8 +148,8 @@ export function assertNativeSender(event: Electron.IpcMainInvokeEvent, main: Bro
 /** `remoteOf` answers the remote engine a window's organization lives on, if it does (main/remotes.ts):
  *  its permitted engine requests then carry `X-Orgtree-Remote`. Page script can never set that header. */
 export function configureEngineSession(session: Session, liveOrigin: Live, liveToken: Live,
-  remoteOf?: (window: BrowserWindow) => string | undefined): (window: BrowserWindow, portal?: boolean) => void {
-  const owners = new Map<number, { window: BrowserWindow; portal: boolean }>()
+  remoteOf?: (window: BrowserWindow) => string | undefined): (window: BrowserWindow, portal?: boolean, opener?: BrowserWindow) => void {
+  const owners = new Map<number, { window: BrowserWindow; portal: boolean; opener?: BrowserWindow }>()
   session.webRequest.onBeforeRequest((details, callback) => {
     // srcdoc is not a network navigation. Foreign frame documents are never app UI.
     callback({ cancel: details.resourceType === 'subFrame' && !details.url.startsWith('about:') })
@@ -160,12 +160,17 @@ export function configureEngineSession(session: Session, liveOrigin: Live, liveT
     const top = owner && !owner.window.isDestroyed() ? owner.window.webContents.mainFrame : undefined
     const frame = details.frame
     const topRequest = !!top && frame === top
+    const openerAlive = !owner?.opener || !owner.opener.isDestroyed()
     const initialApp = owner && !owner.portal && details.resourceType === 'mainFrame' && trustedUiUrl(details.url, origin)
     const appRequest = owner && !owner.portal && topRequest && trustedUiUrl(frame!.url, origin)
-    // Copied styles/images in a portal need authentication; API fetch runs in the owner App closure.
-    const portalAsset = owner?.portal && topRequest && frame!.url === 'about:blank' && ['stylesheet', 'font', 'image'].includes(details.resourceType)
-    const permitted = Boolean(initialApp || appRequest || portalAsset)
-    const remote = permitted && owner && remoteOf ? remoteOf(owner.window) : undefined
+    // Copied styles/images and native GET file downloads in a portal need authentication (keeping the Save dialog
+    // owned by the popped-out window even when the main window is minimized or covered); API fetch runs in the owner App closure.
+    const portalFrame = owner?.portal && topRequest && openerAlive && frame!.url === 'about:blank'
+    const portalAsset = portalFrame && ['stylesheet', 'font', 'image'].includes(details.resourceType)
+    const portalDownload = portalFrame && details.method === 'GET' && details.resourceType === 'other'
+      && isEngineFileDownloadUrl(details.url, origin)
+    const permitted = Boolean(initialApp || appRequest || portalAsset || portalDownload)
+    const remote = permitted && owner && remoteOf ? remoteOf(owner.opener ?? owner.window) : undefined
     callback({ requestHeaders: remoteHeaders(scopedHeaders(details.requestHeaders, details.url, permitted ? origin : '', token),
       details.url, permitted ? origin : '', remote) })
   })
@@ -184,8 +189,8 @@ export function configureEngineSession(session: Session, liveOrigin: Live, liveT
   }
   session.setPermissionRequestHandler((contents, permission, callback, details) => callback(canCopy(contents, permission, details)))
   session.setPermissionCheckHandler((contents, permission, _origin, details) => canCopy(contents, permission, details))
-  return (window, portal = false) => {
-    owners.set(window.webContents.id, { window, portal })
+  return (window, portal = false, opener?: BrowserWindow) => {
+    owners.set(window.webContents.id, { window, portal, opener })
     const id = window.webContents.id
     window.once('closed', () => owners.delete(id))
   }
@@ -387,11 +392,11 @@ export function setPanelsAwake(window: BrowserWindow, on: boolean): void {
   if (!window.isDestroyed()) throttles.get(window)?.()
 }
 
-export function configureWindow(window: BrowserWindow, liveOrigin: Live, isMain: boolean, register?: (window: BrowserWindow, portal?: boolean) => void, openArtifact?: (url: string) => void, openExternal: OpenExternal = url => shell.openExternal(url), trackPopout?: TrackPopout): void {
+export function configureWindow(window: BrowserWindow, liveOrigin: Live, isMain: boolean, register?: (window: BrowserWindow, portal?: boolean, opener?: BrowserWindow) => void, openArtifact?: (url: string) => void, openExternal: OpenExternal = url => shell.openExternal(url), trackPopout?: TrackPopout, opener?: BrowserWindow): void {
   // did-create-window supplies parsed options, not the original feature text.
   // Retain only the named placement accepted by this window's open handler.
   const exactPlacements = new Map<string, Electron.Rectangle>()
-  register?.(window, !isMain)
+  register?.(window, !isMain, opener)
   if (!isMain) {
     // Chromium can leave an adopted about:blank document "hidden" even while
     // its native window is visible. Keep that visible portal's frames running.
@@ -464,7 +469,7 @@ export function configureWindow(window: BrowserWindow, liveOrigin: Live, isMain:
       try { (child as unknown as { setMinimumSize: (w: number, h: number) => void }).setMinimumSize(minW, minH) } catch { /* best effort */ }
     }
     trackPopout?.(details.frameName, child)
-    configureWindow(child, liveOrigin, false, register, openArtifact, openExternal, trackPopout)
+    configureWindow(child, liveOrigin, false, register, openArtifact, openExternal, trackPopout, opener ?? window)
   })
 }
 

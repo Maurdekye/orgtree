@@ -4,14 +4,18 @@ import { responseFilename } from './download'
 
 /** A delivered file can be tens of GB (the engine's limit is 32 GiB), so it is never fetched into a
  * Blob: a plain anchor click makes Electron's own download (main/remote-downloads.ts) stream it to
- * the place the user picks in the Save dialog. A HEAD request first shows an engine refusal in the
- * card, since a native download that fails to start says nothing of why. */
+ * the place the user picks in the Save dialog. Clicking in `owner` keeps the Save dialog owned by
+ * the originating window (including popped-out desks when the main window is minimized or covered);
+ * main/windows.ts authenticates GET downloads to the engine's file routes from registered portals.
+ * A HEAD request first shows an engine refusal in the card, and main/remote-downloads.ts reports
+ * any refusal or interruption of the GET itself to the owning window and its popped-out mirrors. */
 export async function downloadFile(owner: Document, href: string, name: string): Promise<void> {
   const check = await fetch(href,{method:'HEAD',signal:AbortSignal.timeout(60_000)})
   if (!check.ok) throw new Error(`Download failed (${check.status}). Try again.`)
-  const anchor = owner.createElement('a')
+  const target = owner.defaultView && !owner.defaultView.closed && owner.body ? owner : document
+  const anchor = target.createElement('a')
   anchor.href=href;anchor.download=responseFilename(check,name)
-  owner.body.appendChild(anchor)
+  target.body.appendChild(anchor)
   try { anchor.click() } finally { anchor.remove() }
 }
 

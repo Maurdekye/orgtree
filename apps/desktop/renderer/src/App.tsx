@@ -27,6 +27,7 @@ import { activeAgentsOnlyForOrg, activeAgentsPreferencePatch, mergeActiveAgentsP
 import { StorageBlock } from './canvas/storageblock'
 import { scratchFolderAction } from './scratch-folder'
 import { RemoteFilesPanel } from './canvas/remotefiles'
+import { downloadFailureOf } from './remotefiles'
 import { PortablePanel } from './canvas/portable'
 import type { NativeDesktop } from './desktop'
 import { WindowControls } from './window-controls'
@@ -1185,13 +1186,17 @@ export default function App() {
     let revision = 0
     const unsubscribe = bridge.onEvent(e => {
       if (e.type === 'preferences' && alive) { revision++; setDeskPrefs(e.data as NativePreferences) }
+      if (alive) {
+        const failure = downloadFailureOf(e)
+        if (failure) toast([`error: ${failure}`])
+      }
     })
     const initial = revision
     bridge.getPreferences()
       .then(p => { if (alive && initial === revision) setDeskPrefs(p) })
       .catch(() => {})
     return () => { alive = false; unsubscribe() }
-  }, [])
+  }, [toast])
   useModeRestore(v3 ? slug : null, viewMode, deskPrefs, persistAttentionOrgs)
   // G1b — ONE TREE FETCH IN FLIGHT, AND NEVER A LOST ONE.
   //

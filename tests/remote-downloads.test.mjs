@@ -29,9 +29,13 @@ const FILE = `${ORIGIN}/api/orgs/galaxy/nodes/lead/scratch-files/file?path=logs%
 const DOWNLOADS = path.join('C:', 'Users', 'someone', 'Downloads')
 
 /** A session, one window's web contents and download items, each recording what is asked. */
-function rig() {
+function rig(ownerOf) {
   let willDownload = null
-  const session = { on(event, listener) { assert.equal(event, 'will-download'); willDownload = listener } }
+  let responseStarted = null
+  const session = {
+    on(event, listener) { assert.equal(event, 'will-download'); willDownload = listener },
+    webRequest: { onResponseStarted(listener) { responseStarted = listener } },
+  }
   const window = (id) => ({ id, gone: false, sent: [], isDestroyed() { return this.gone }, send(channel, event) { this.sent.push([channel, event]) } })
   const item = (url, name, total) => ({
     url, name, total, received: 0, savePath: '', dialog: null, cancelled: false, listeners: {},
@@ -43,8 +47,13 @@ function rig() {
     done(state) { this.listeners.done?.({}, state) },
   })
   let clock = 0
-  const downloads = watchRemoteFileDownloads(session, () => ORIGIN, () => DOWNLOADS, () => clock)
-  return { downloads, window, item, start: (it, contents) => willDownload({}, it, contents), tick: (ms) => { clock += ms } }
+  const downloads = watchRemoteFileDownloads(session, () => ORIGIN, () => DOWNLOADS, () => clock, ownerOf)
+  return {
+    downloads, window, item,
+    start: (it, contents) => willDownload({}, it, contents),
+    respond: (details) => responseStarted?.(details),
+    tick: (ms) => { clock += ms },
+  }
 }
 const news = (contents) => contents.sent.map(([channel, event]) => {
   assert.equal(channel, 'desktop:event')
@@ -55,7 +64,10 @@ const news = (contents) => contents.sent.map(([channel, event]) => {
 test('only the Files route of this app\'s own engine is a Files download', () => {
   for (const url of [FILE, `${ORIGIN}/api/orgs/a-b/nodes/_shared/scratch-files/file?scope=shared`, `${ORIGIN}/api/orgs/galaxy/nodes/lead/file?path=big.bin`, `${ORIGIN}/api/orgs/galaxy/nodes/lead/scratch-files/file`,
     // a finished export of a node (4.7.0, docs/rust-engine/agent-export.md): up to 256 GiB, saved the same way
-    `${ORIGIN}/api/orgs/galaxy/exports/x0123456789ab/file`]) {
+    `${ORIGIN}/api/orgs/galaxy/exports/x0123456789ab/file`,
+    `${ORIGIN}/api/orgs/galaxy/work-items/item-1/attachments/att-1`,
+    `${ORIGIN}/api/orgs/galaxy/work-items/item-1/artifacts/art-1`,
+    `${ORIGIN}/api/orgs/galaxy/org_inbox/feeds/file?hub=h1&feed=f1&post=p1&file=a1`]) {
     assert.equal(isFilesDownload(url, ORIGIN), true, url)
   }
   for (const url of [
@@ -146,7 +158,7 @@ test('every other download is left alone, and a closed window is told nothing', 
 })
 
 test('the main process watches the app session and the bridge can ask it to stop one', () => {
-  assert.match(main, /watchRemoteFileDownloads\(browserSession as unknown as DownloadSession, \(\) => engine\.origin, \(\) => app\.getPath\('downloads'\)\)/)
+  assert.match(main, /watchRemoteFileDownloads\(browserSession as unknown as DownloadSession, \(\) => engine\.origin, \(\) => app\.getPath\('downloads'\)/)
   assert.match(main, /handle\('desktop:remote-file-download-cancel', \(caller, id\) =>\s*\(\{ ok: typeof id === 'string' && fileDownloads\.cancel\(id, caller\.window\.webContents\.id\) \}\)\)/)
   assert.match(preload, /cancelRemoteFileDownload: \(id: string\) => ipcRenderer\.invoke\('desktop:remote-file-download-cancel', id\)/)
 })
@@ -163,4 +175,55 @@ test('the name a download is saved under is a name, whatever path the answer nam
     it.done('completed')
     assert.equal(news(contents).at(-1)?.name, name, JSON.stringify(given))
   }
+})
+
+test('a popped-out window routes download news and cancel authority to its owning main window', () => {
+  const owners = new Map()
+  const { downloads, window, item, start } = rig(contents => owners.get(contents.id))
+  const mainWin = window(1), popoutWin = window(2)
+  owners.set(popoutWin.id, mainWin)
+  const it = item(`${ORIGIN}/api/orgs/galaxy/nodes/lead/file?path=voice.webm`, 'voice.webm', 4000)
+  start(it, popoutWin)
+  assert.deepEqual(it.dialog, { title: 'Save voice.webm', defaultPath: path.join(DOWNLOADS, 'voice.webm') })
+  it.savePath = path.join(DOWNLOADS, 'voice.webm')
+  it.update(1000)
+  assert.deepEqual(news(popoutWin), [], 'popout has no preload bridge')
+  assert.deepEqual(news(mainWin), [{ id: 'dl-1', name: 'voice.webm', received: 1000, total: 4000, state: 'progressing' }])
+  assert.equal(downloads.cancel('dl-1', popoutWin.id), false)
+  assert.equal(downloads.cancel('dl-1', mainWin.id), true)
+  assert.equal(it.cancelled, true)
+})
+
+test('an HTTP refusal (403/404/500) cancels the download before any Save dialog and notifies the owning window', () => {
+  const owners = new Map()
+  const { window, item, start, respond } = rig(contents => owners.get(contents.id))
+  const mainWin = window(1), popoutWin = window(2)
+  owners.set(popoutWin.id, mainWin)
+  const url = `${ORIGIN}/api/orgs/galaxy/nodes/lead/file?path=voice.webm`
+  for (const statusCode of [403, 404, 500]) {
+    respond({ url, method: 'GET', statusCode, resourceType: 'other', webContentsId: popoutWin.id })
+    const it = item(url, 'voice.webm', 0)
+    start(it, popoutWin)
+    assert.equal(it.cancelled, true, `status ${statusCode} cancels item`)
+    assert.equal(it.dialog, null, `status ${statusCode} does not open a Save dialog`)
+    assert.equal(news(mainWin).at(-1)?.state, 'interrupted')
+    assert.equal(news(mainWin).at(-1)?.status, statusCode)
+    assert.equal(news(mainWin).at(-1)?.name, 'voice.webm')
+  }
+  // an unconsumed refusal is cleared when a later 200 retry succeeds on the same URL
+  respond({ url, method: 'GET', statusCode: 403, resourceType: 'other', webContentsId: popoutWin.id })
+  respond({ url, method: 'GET', statusCode: 200, resourceType: 'other', webContentsId: popoutWin.id })
+  const retry = item(url, 'voice.webm', 50)
+  start(retry, popoutWin)
+  assert.equal(retry.cancelled, false)
+  assert.deepEqual(retry.dialog, { title: 'Save voice.webm', defaultPath: path.join(DOWNLOADS, 'voice.webm') })
+})
+
+test('an early interrupted download still notifies the owning window, while Save-dialog Cancel stays silent', () => {
+  const { window, item, start } = rig()
+  const mainWin = window(7)
+  const broken = item(FILE, 'cut.bin', 4000)
+  start(broken, mainWin)
+  broken.done('interrupted')
+  assert.deepEqual(news(mainWin), [{ id: 'dl-1', name: 'cut.bin', received: 0, total: 4000, state: 'interrupted' }])
 })

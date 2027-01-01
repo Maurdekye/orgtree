@@ -79,6 +79,7 @@ function ExportDialog({ ask, toast }: { ask: PortableAsk; toast: ToastFn }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const jobId = useRef<string | null>(null)
+  const root = useRef<HTMLDivElement>(null)
   jobId.current = job?.id ?? null
 
   useEffect(() => {
@@ -122,7 +123,7 @@ function ExportDialog({ ask, toast }: { ask: PortableAsk; toast: ToastFn }) {
     if (!finished?.result) return
     let over = false
     const { id, name: fileName, result: made } = finished
-    downloadFile(document, exportFileUrl(ask.org, id), fileName).then(() => {
+    downloadFile(root.current?.ownerDocument ?? document, exportFileUrl(ask.org, id), fileName).then(() => {
       if (over) return
       toast(exportLines(fileName, made))
       // the engine's copy goes when the file is saved, not when this closes
@@ -138,7 +139,7 @@ function ExportDialog({ ask, toast }: { ask: PortableAsk; toast: ToastFn }) {
 
   return (
     <ProviderDialog title={`Export ${name}`} busy={busy} close={close}>
-      <div className="ls-add portable" role="group" aria-label={`Export ${name}`}>
+      <div ref={root} className="ls-add portable" role="group" aria-label={`Export ${name}`}>
         {choosing && <>
           {(ask.hasTeam || ask.project) && <Scope name={name} subtree={subtree} set={setSubtree} disabled={busy} />}
           <div className="portable-parts" role="group" aria-label="What to take">

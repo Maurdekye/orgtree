@@ -155,18 +155,43 @@ export function dismissTransfer(id: string): void {
 export function forgetRemoteFiles(): void { opened = null; transfers = []; tellOpen(); tellTransfers() }
 
 /** What the main process says of a download of this window's (`remote-file-download`). */
-export interface DownloadNews { id: string; name: string; received: number; total: number; state: 'progressing' | 'completed' | 'cancelled' | 'interrupted' }
+export interface DownloadNews { id: string; name: string; received: number; total: number; state: 'progressing' | 'completed' | 'cancelled' | 'interrupted'; status?: number }
 
 const downloadState = (state: DownloadNews['state']): TransferState =>
   state === 'completed' ? 'done' : state === 'cancelled' ? 'stopped' : state === 'interrupted' ? 'failed' : 'running'
+
+/** What the user sees when a native download fails after starting (HTTP refusal or broken stream). */
+export function downloadFailureMessage(news: Pick<DownloadNews, 'name' | 'status'>): string {
+  if (typeof news.status === 'number' && news.status >= 400) return `Download failed (${news.status}): ${news.name}. Try again.`
+  return `Download failed: ${news.name}. The download broke off.`
+}
 
 /** A download moved on. `stop` asks the main process to end it. */
 export function downloadNews(news: DownloadNews, stop?: (id: string) => void): void {
   const state = downloadState(news.state)
   put({
     id: news.id, kind: 'download', name: news.name, done: news.received, total: news.total > 0 ? news.total : null, state,
-    ...(state === 'failed' ? { error: 'The download broke off. What arrived was not kept.' } : {}),
+    ...(state === 'failed' ? { error: typeof news.status === 'number' && news.status >= 400 ? `Download failed (${news.status}). Try again.` : 'The download broke off. What arrived was not kept.' } : {}),
     ...(state === 'running' && stop ? { stop: () => stop(news.id) } : {}),
+  })
+}
+
+/** Extract the user-facing error message from a failed native download event, or null for any other event. */
+export function downloadFailureOf(event: { type: string; data?: unknown }): string | null {
+  if (event.type !== 'remote-file-download') return null
+  const news = event.data as DownloadNews | undefined
+  if (!news || typeof news.id !== 'string' || typeof news.name !== 'string' || news.state !== 'interrupted') return null
+  return downloadFailureMessage(news)
+}
+
+/** Listen to the main process for failed native downloads (refused after HEAD, or broken mid-stream),
+ *  so errors reach both the main window and every popped-out window's mirrored toast stack. */
+export function watchDownloadFailures(onError: (message: string) => void): () => void {
+  const bridge = desktop()
+  if (!bridge?.onEvent) return () => {}
+  return bridge.onEvent((event) => {
+    const failure = downloadFailureOf(event)
+    if (failure) onError(failure)
   })
 }
 

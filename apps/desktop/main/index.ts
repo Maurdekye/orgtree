@@ -4,7 +4,7 @@ import { CoreLifecycle } from './core-lifecycle'
 import { recordCoreControlFailure } from './core-exit-log'
 import { agentScratchAgentsFileExists, openAgentScratchAgentsFile, openAgentScratchFolder } from './scratch-folder'
 import { pickNativeFolder } from './folder-picker'
-import { watchRemoteFileDownloads, type SessionLike as DownloadSession } from './remote-downloads'
+import { watchRemoteFileDownloads, type ContentsLike as DownloadContents, type SessionLike as DownloadSession } from './remote-downloads'
 import { app, BrowserWindow, WebContentsView, contentTracing, crashReporter, dialog as rawDialog, ipcMain, Menu as rawMenu, MessageChannelMain, nativeImage, Notification, powerMonitor, screen, session, shell, Tray, utilityProcess } from 'electron'
 import { protectOpaqueDocument, protectOpaqueWindow } from './streamer-opaque'
 import { nativeStreamerOn, protectNativeDialogs, protectNativeMenus, protectNativeTitle, setNativeStreamer, trackStreamerNotice } from './streamer-native'
@@ -3641,17 +3641,25 @@ The mail hub on this computer stays off in that version: ${hubOff}. Otherwise, a
           }
         }
       })
+      // Popped-out windows (`window.open('about:blank')`) have no native parent window, so
+      // `portalOwners` maps each portal's webContents id back to the main window that opened it.
+      const portalOwners = new Map<number, BrowserWindow>()
       // A window bound to an organization of a remote engine (`remoteByAlias`, above) carries
       // X-Orgtree-Remote on its engine requests; a portal asks for the window it was opened from.
       const register = configureEngineSession(browserSession, () => engine.origin, () => engine.token, window => {
+        const owner = portalOwners.get(window.webContents.id) ?? window.getParentWindow() ?? undefined
         const entry = windows.bySender(window.webContents.id)
-          ?? (window.getParentWindow() ? windows.bySender(window.getParentWindow()!.webContents.id) : undefined)
+          ?? (owner && !owner.isDestroyed() ? windows.bySender(owner.webContents.id) : undefined)
         return entry?.kind === 'org' && entry.org ? remoteByAlias.get(entry.org) : undefined
       })
-      // The Files panel of a remote organization's window: its downloads start their Save dialog in
-      // Downloads, tell their window how far they are, and can be stopped by it. Not `handleHere`:
-      // the caller IS a remote window. No other download is touched.
-      const fileDownloads = watchRemoteFileDownloads(browserSession as unknown as DownloadSession, () => engine.origin, () => app.getPath('downloads'))
+      // Engine file downloads (including from popped-out windows): their Save dialog starts in
+      // Downloads, progress/failures route to the owning main window (which holds the preload
+      // bridge), and that window can stop them. Not `handleHere`: the caller may be a remote window.
+      const fileDownloads = watchRemoteFileDownloads(browserSession as unknown as DownloadSession, () => engine.origin, () => app.getPath('downloads'), undefined,
+        contents => {
+          const owner = portalOwners.get(contents.id)
+          return owner && !owner.isDestroyed() ? owner.webContents as unknown as DownloadContents : undefined
+        })
       handle('desktop:remote-file-download-cancel', (caller, id) =>
         ({ ok: typeof id === 'string' && fileDownloads.cancel(id, caller.window.webContents.id) }))
       // the app's own origin gets the Document-Policy that lets the ping watchdog read the renderer's JS stack (stall tooling)
@@ -3754,7 +3762,10 @@ The mail hub on this computer stays off in that version: ${hubOff}. Otherwise, a
         window.on('focus', () => { windows.activate(id); taskbarAttention.focused(window) })
         configureWindow(window, () => engine.origin, true, register, openArtifact, undefined, (name, child) => {
           record.owned.add(child)
+          const childId = child.webContents.id
+          portalOwners.set(childId, window)
           child.once('closed', () => {
+            portalOwners.delete(childId)
             record.owned.delete(child)
             if (record.trayHidden && !record.window.isDestroyed() && !record.window.isVisible() && record.runningPanels === 0
               && ![...record.owned].some(other => !other.isDestroyed() && other.isVisible())

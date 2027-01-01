@@ -94,6 +94,86 @@ test('a remote organization window carries its connection id; a local one, a por
   assert.deepEqual(send(window(99, origin + '/o/acme-galaxy'), origin + '/api/accounts', { [REMOTE]: 'x' }), { Accept: '*/*' })
 })
 
+test('a registered portal gets desktop auth (and its opener remote) ONLY for GET native downloads of engine file routes', () => {
+  const remotes = new Map([[11, 'remote-1']])
+  const { register, window, ask } = harness(win => remotes.get(win.webContents.id))
+  const remoteWindow = window(11, origin + '/o/acme-galaxy')
+  const localWindow = window(12, origin + '/o/acme')
+  const remotePortal = window(13, 'about:blank')
+  const localPortal = window(14, 'about:blank')
+  const orphanedOpener = window(15, origin + '/o/acme-galaxy')
+  const orphanedPortal = window(16, 'about:blank')
+  register(remoteWindow)
+  register(localWindow)
+  register(remotePortal, true, remoteWindow)
+  register(localPortal, true, localWindow)
+  register(orphanedOpener)
+  register(orphanedPortal, true, orphanedOpener)
+  const portalReq = (win, url, extra = {}) => ask({
+    webContentsId: win.webContents.id,
+    frame: win.webContents.mainFrame,
+    method: 'GET',
+    resourceType: 'other',
+    url,
+    requestHeaders: { Accept: '*/*', [REMOTE]: 'page-supplied', [TOKEN]: 'page-supplied' },
+    ...extra,
+  })
+
+  const allowed = [
+    origin + '/api/orgs/acme/nodes/lead/file?path=voice-note-1.webm',
+    origin + '/api/orgs/acme/nodes/lead/scratch-files/file?path=logs%2Frun.log',
+    origin + '/api/orgs/acme/exports/exp-1/file',
+    origin + '/api/orgs/acme/work-items/item-1/attachments/att-1',
+    origin + '/api/orgs/acme/work-items/item-1/artifacts/art-1',
+    origin + '/api/orgs/acme/org_inbox/feeds/file?hub=h1&feed=f1&post=p1&file=a1',
+  ]
+  for (const url of allowed) {
+    assert.deepEqual(portalReq(localPortal, url), { Accept: '*/*', [TOKEN]: 'desktop-token' }, `local portal allowed ${url}`)
+    assert.deepEqual(portalReq(remotePortal, url), { Accept: '*/*', [TOKEN]: 'desktop-token', [REMOTE]: 'remote-1' }, `remote portal allowed ${url}`)
+  }
+  // portal assets also inherit the opener's remote connection id
+  assert.deepEqual(portalReq(remotePortal, origin + '/api/orgs/acme-galaxy/profile-picture', { resourceType: 'image' }),
+    { Accept: '*/*', [TOKEN]: 'desktop-token', [REMOTE]: 'remote-1' })
+
+  // non-GET methods are refused even on exact file routes (attachments supports DELETE detach)
+  for (const method of ['POST', 'PUT', 'DELETE', 'PATCH', 'HEAD']) {
+    for (const url of [allowed[0], allowed[3]]) {
+      assert.deepEqual(portalReq(remotePortal, url, { method }), { Accept: '*/*' }, `${method} ${url}`)
+    }
+  }
+  // non-file engine API routes and traversal shapes get neither token nor remote
+  for (const url of [
+    origin + '/api/accounts',
+    origin + '/api/orgs',
+    origin + '/api/orgs/acme/tree',
+    origin + '/api/orgs/acme/nodes/lead/scratch-files',
+    origin + '/api/orgs/acme/agents/lead/files',
+    origin + '/api/orgs/acme/exports/exp-1',
+    origin + '/api/orgs/acme/documents/d1/mockup',
+    origin + '/api/orgs/acme/nodes/lead/file/extra',
+    origin + '/api/orgs/acme/nodes/%2e%2e/file?path=x',
+    origin + '/api/orgs/acme/work-items/item-1/attachments/..%2fsecret',
+    origin + '/api/desktop/identity',
+    'https://example.com/api/orgs/acme/nodes/lead/file?path=x',
+    'http://127.0.0.1:9999/api/orgs/acme/nodes/lead/file?path=x',
+    'http://localhost:4321/api/orgs/acme/nodes/lead/file?path=x',
+  ]) {
+    assert.deepEqual(portalReq(remotePortal, url), { Accept: '*/*' }, `denied url ${url}`)
+  }
+  // non-download resource types from a portal never get the token on file routes
+  for (const resourceType of ['xhr', 'script', 'subFrame', 'mainFrame', 'webSocket']) {
+    assert.deepEqual(portalReq(remotePortal, allowed[0], { resourceType }), { Accept: '*/*' }, `denied resourceType ${resourceType}`)
+  }
+  // a subframe inside the portal or a navigated portal frame gets nothing
+  assert.deepEqual(portalReq(remotePortal, allowed[0], { frame: { url: 'about:srcdoc' } }), { Accept: '*/*' })
+  const navigatedPortal = window(17, origin + '/o/acme')
+  register(navigatedPortal, true, remoteWindow)
+  assert.deepEqual(portalReq(navigatedPortal, allowed[0]), { Accept: '*/*' })
+  // a portal whose opener window has been destroyed gets nothing
+  orphanedOpener.isDestroyed = () => true
+  assert.deepEqual(portalReq(orphanedPortal, allowed[0]), { Accept: '*/*' })
+})
+
 test('without a lookup the session behaves as before', () => {
   const { register, window, send } = harness(undefined)
   const win = window(21, origin + '/o/acme')

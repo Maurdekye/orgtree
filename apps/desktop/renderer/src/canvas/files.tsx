@@ -117,7 +117,7 @@ export function AgentFilesView({ slug, nid }: { slug: string; nid: string }) {
           <span className="dim agent-file-size">{fmtBytes(file.bytes)}</span>
           <time className="dim" dateTime={file.at} title={file.at}>{new Date(file.at).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })}</time>
           {isImg(file.name) && <button className="agent-file-view" title="View image"
-            aria-label={`View ${file.name}`} onClick={() => openLightbox(href, { name: file.name, download: href })}>View</button>}
+            aria-label={`View ${file.name}`} onClick={e => openLightbox(href, { name: file.name, download: href }, e.currentTarget.ownerDocument)}>View</button>}
           <FileDownload className="agent-file-download" href={href} name={file.name}
             title="Download" ariaLabel={`Download ${file.name}`}><DownloadIcon fontSize="inherit" /></FileDownload>
           {/* USER 2026-11-10 m3ef1104c77c6 "the listed files should have the embedded content inline": chat's own card for the

@@ -114,7 +114,7 @@ export function AttachThumb({ href, name, meta, note, dim, onRemove,
       {(() => {
         const img = <img className="attach-thumb" src={href} alt={name} loading="lazy"
           title={`${name} — click to view`}
-          onClick={() => openLightbox(href, { name, download: href, ...(viewAction ? { action: viewAction() } : {}) })} />
+          onClick={e => openLightbox(href, { name, download: href, ...(viewAction ? { action: viewAction() } : {}) }, e.currentTarget.ownerDocument)} />
         return overlay ? <span className="attach-thumbimg">{img}{overlay}</span> : img
       })()}
       <span className="attach-thumbcap">

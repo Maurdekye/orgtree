@@ -25,7 +25,7 @@ export function SentFileCard({ slug, nid, file, eventId, quote }: {
     : isImg(file.name) ? <div className="filecard imgcard" {...reply}>
     <img className="imgcard-img" src={href} alt={file.name ?? ''} loading="lazy"
       title={`${file.name} — click to view`}
-      onClick={() => openLightbox(href, { name: file.name, download: href })} />
+      onClick={e => openLightbox(href, { name: file.name, download: href }, e.currentTarget.ownerDocument)} />
     <ImgCardCaption name={file.name} bytes={file.bytes} href={href} note={file.note} />
   </div> : isInviteFile(file.name, file.bytes, href) ? <div {...reply}>
     <InviteCard href={href} name={file.name!} note={file.note} fallback={why => plain(why, {})} /></div> : plain()
