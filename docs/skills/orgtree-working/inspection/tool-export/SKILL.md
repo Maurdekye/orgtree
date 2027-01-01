@@ -20,7 +20,7 @@ Use it to hand a finished agent or a whole team to another organization (attach 
 
 **Secrets.** Whether detected secrets are taken out follows the app's setting "Strip secrets from exports" (off by default); you cannot change it per call. Either way the result's `secrets` says what was detected (kinds, places, files) and what was taken out. The sealed credentials of MQTT and WebSocket watchdogs never leave in an agent's export: such a watchdog arrives marked as needing its credentials again. Provider keys, sign-ins and the engine's own launch files in a scratch folder are never exported.
 
-**What stays behind.** Files in folders you were granted outside your scratch and team folders; links (they are named in `not_included`, never followed); mail and questions stay in the file as history only; who holds the org mailbox (an import never gives or moves it: ask for that audience again where the node arrives).
+**What stays behind.** Top-level `temp` folders inside scratch and team folders (listed in `not_included` when non-empty); files in folders you were granted outside your scratch and team folders; links (they are named in `not_included`, never followed); mail and questions stay in the file as history only; who holds the org mailbox (an import never gives or moves it: ask for that audience again where the node arrives).
 
 **Size.** At most 256 GiB unpacked. A file larger than the mail hub's limit can still go to another organization of this computer.
 

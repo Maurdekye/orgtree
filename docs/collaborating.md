@@ -236,7 +236,7 @@ Agents cannot turn remote access on, add a computer, or make or use an invite. A
 
 ### Full access
 
-Full access lets another computer use this Orgtree as you do: every organization, also ones you create later and ones whose switch is off, creating organizations, and the app settings with the provider sign-ins. It can't invite others, make tokens, or change remote access, and it can't reach your phone link, your mail hub's settings or your connections to other computers.
+Full access lets another computer use this Orgtree as you do: every organization, also ones you create later and ones whose switch is off, creating organizations, and the app settings with the provider sign-ins. It can't invite others, make tokens, or change remote access, and it can't reach your backups and their recovery key, your phone link, your mail hub's settings or your connections to other computers.
 
 - In **Create invite file...** choose **Full access** instead of Org access and confirm that you trust the person with your whole computer. The file ends in `.orgtree-invite`.
 - App settings > **Remote access** > **Full access** has the switch for all such computers, their list, and their open invites. **Stop all remote access** turns it off too.
@@ -342,7 +342,7 @@ If the code was already used or is older than 15 minutes, the dialog says "That 
 
 ### In the window
 
-In such a window, what belongs to the hosting computer says so, as with any remote engine (see [Open it in the desktop app](standalone-engine.md#open-it-in-the-desktop-app)): folders are not opened on your computer, and provider sign-ins happen on the hosting computer. App settings shows the hosting computer's settings and says whose they are. With org access you can read them; with full access you can change them, too. **App settings of (name)...** in Connection details and in the connection's right-click menu leads there from the Homepage. What only works at that computer itself (its windows, sounds, shortcuts, updates, data folder and sign-in windows) isn't there. What you do is recorded under your computer's name, and the owner sees "User · (your computer's name)" on it. **Connection details** says "these organizations only".
+In such a window, what belongs to the hosting computer says so, as with any remote engine (see [Open it in the desktop app](standalone-engine.md#open-it-in-the-desktop-app)): folders are not opened on your computer, and provider sign-ins happen on the hosting computer. App settings shows the hosting computer's settings and says whose they are. With org access you can read them; with full access you can change them, too. **App settings of (name)...** in Connection details and in the connection's right-click menu leads there from the Homepage. What only works at that computer itself (its windows, sounds, shortcuts, updates, data folder, backups and sign-in windows) isn't there. What you do is recorded under your computer's name, and the owner sees "User · (your computer's name)" on it. **Connection details** says "these organizations only".
 
 When the owner turns the switch off, the window says "(name) no longer shares this organization." When the hosting computer is off or asleep, the window says it is offline and reconnects by itself later. When the owner revoked your computer, ask for a new invite file. It renews the connection you have.
 

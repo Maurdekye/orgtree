@@ -25,7 +25,8 @@ Starts a backup of this Orgtree or reads its state. A backup holds the whole ins
 - `last_good`: when the last good backup ended and how many files couldn't be read (`problem_count`)
 - `failures` and `error`: failed tries in a row, and the last reason
 - `tested`: when a backup's database was last restored and checked as a test
-- `warning`: true after two failures in a row or three days without a good backup
+- `nightly`: the nightly schedule time (`"HH:MM"`), or `null` when nightly backups are off
+- `warning`: true after two failures in a row, a failure before any good backup, or three days without a good backup
 
 **What it can't do.** Agents can't set up backups, choose the place or the organizations, see the recovery key or the files, delete a backup, or restore one. The user does that in App settings > Backups (`orgtree-app-backups`, orgtree-app › app-settings). When `start` says that backups aren't set up yet, tell your superior or the user; don't copy the data folder yourself.
 

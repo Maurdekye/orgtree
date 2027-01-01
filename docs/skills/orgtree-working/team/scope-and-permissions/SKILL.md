@@ -57,4 +57,4 @@ It restores Claude's native question/plan/scheduling replacement tools and Codex
 
 ## Org-modifying tools (4.5.0)
 
-The orgmod group covers Apps, Logo and mail hub invites. Its inherited denial removes all three tools. The old logo key is accepted as a fallback when orgmod is absent; explicit orgmod takes precedence. Apps cannot choose another org or execution identity, and declaring an HTML capability is not a grant.
+The orgmod group covers Apps, Logo, mail hub invites and backup. Its inherited denial removes all four tools. The old logo key is accepted as a fallback when orgmod is absent; explicit orgmod takes precedence. Apps cannot choose another org or execution identity, and declaring an HTML capability is not a grant.

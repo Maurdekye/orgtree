@@ -11,7 +11,7 @@ Shows how much room the working folders take, and empties temp folders. You get 
 | Parameter | Meaning |
 |---|---|
 | `action` | Required. `sizes` or `empty_temp`. |
-| `scope` | `self`, `below` (everyone below you), `team` (you and everyone below), `node`, or `org`. Without it: `team` for `sizes`, `self` for `empty_temp`. |
+| `scope` | `self`, `below` (everyone below you), `team` (you and everyone below), `node`, or `org`. Without it: `node` when `node` is given, otherwise `team` for `sizes` and `self` for `empty_temp`. |
 | `node` | An agent or project; everyone below it is included. |
 | `include_working` | `empty_temp` only: also agents that are working at the moment. |
 | `include_shared` | `empty_temp` only: also the shared folders of the teams and projects in the scope. |
@@ -27,12 +27,12 @@ Needs the inspection tools. The answer has a total and lists, each largest first
 
 ## `empty_temp`
 
-Deletes what is in the `temp` folders; the folders stay. Your own needs no permission; those of agents below you need the team tools. You can't empty anyone else's, nor the org-wide one: only the user does that, in the settings.
+Deletes what is in the `temp` folders; the folders stay. Your own needs no permission; those of agents below you—and `include_shared: true` or naming a `node`—need the team tools. You can't empty anyone else's, nor the org-wide one: only the user does that, in the settings.
 
 - **It can't be undone.** Before you empty someone else's, remember that a build cache may take long to make again.
 - Agents that are working at the moment are left out and named in `left_out_working_now`. Include them only when you know that nothing of theirs uses the files.
 - A folder that an agent outside your choice uses too (after a rename, two agents can share one) is left out and named in `left_out_used_by_others`.
-- An agent whose temp folder you emptied gets a passive notice with your name and the time.
+- An agent whose temp folder you emptied gets a passive notice with your name, the time and how much was freed.
 - Files that a program holds open stay; the answer says so. Try again when the program has ended.
 - `freed` can say "at least" when there was too much to count in time.
 

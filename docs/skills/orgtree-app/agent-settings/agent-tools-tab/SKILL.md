@@ -30,13 +30,13 @@ These control tools built into the harness, such as Claude Code or Codex. Helper
 | Docket work | `docket` | Read/update work items. |
 | Team management | `team` | Staffing, structure, credits, models and agent configuration. |
 | Messaging | `messaging` | Mail, inboxes, audiences and attachment transfers. |
-| Organization reading | `inspection` | Chart, state, transcript, scratch, tier/org lists and saved usage reads. |
+| Organization reading | `inspection` | Chart, state, transcript, scratch, working-folder sizes (`orgtree_storage`), tier/org lists and saved usage reads. |
 | Watchdogs | `watchdogs` | Persistent watchers. Command watchers also need Run commands. |
 | Runtime and accounts | `runtime` | Interrupt/halt/resume, continuation and account marks. |
 | User questions and delivery | `user` | Questions, documents, files and requests for scope/credits. |
-| Org-modifying tools | `orgmod` | Manage Apps, saved panels and their state; set/remove the org Logo with logging and user undo history; create invite files for the mail hub on this computer (only agents that hold the org mailbox). |
+| Org-modifying tools | `orgmod` | Manage Apps, saved panels and their state; set/remove the org Logo with logging and user undo history; create invite files for the mail hub on this computer (only agents that hold the org mailbox); start a backup of this Orgtree or read its state (`orgtree_backup`). |
 
-Disabled groups remove their tool definitions and corresponding engine-owned instructions. Status reporting remains available even with every group off. Staffing a work item needs both Docket work and Team management. A fresh usage refresh additionally needs Runtime and accounts; the saved read belongs to Organization reading. These are capability gates alongside the tools' normal target/audience/ownership checks, not permission to contact the user or modify any agent.
+Disabled groups remove their tool definitions and corresponding engine-owned instructions. Status reporting and emptying the agent's own `temp` folder (`orgtree_storage`) remain available even with every group off (folder sizes need Organization reading, and emptying agents below or shared folders needs Team management). Staffing a work item needs both Docket work and Team management. A fresh usage refresh additionally needs Runtime and accounts; the saved read belongs to Organization reading. These are capability gates alongside the tools' normal target/audience/ownership checks, not permission to contact the user or modify any agent.
 
 `orgtree_project` is available with **either team or watchdogs**. With watchdogs
 On and team Off, its reduced card includes own `release_slot`, `slots`,

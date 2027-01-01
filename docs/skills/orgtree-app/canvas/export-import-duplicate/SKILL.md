@@ -20,7 +20,7 @@ In a window of an organization on a remote engine older than Orgtree 4.7.0 the e
 
 ## Export
 
-The dialog offers **Only X** or **X and everything under it** when live nodes stand under the node, and tick boxes for what to take: scratch folders, team folders, transcripts, CLI session files, retired agents. All are ticked except retired agents. It shows how many nodes and about how many bytes the file will hold before anything is written; one export holds at most 256 GiB.
+The dialog offers **Only X** or **X and everything under it** when live nodes stand under the node, and tick boxes for what to take: scratch folders, team folders, transcripts, CLI session files, retired agents. All are ticked except retired agents. Top-level `temp` folders inside scratch and team folders are always left out. It shows how many nodes and about how many bytes the file will hold before anything is written; one export holds at most 256 GiB.
 
 Nobody is interrupted. An agent that is mid-turn is exported as far as it had got.
 
@@ -45,7 +45,7 @@ If a part could not be brought in, the toast lists it. Agents whose transcript i
 
 ## Duplicate
 
-A second agent or project beside the original, alone or with everything under it, with the same settings, credits, folders, transcript and documents. Docket items, cost history and mail are not copied. A node with nobody under it, whose plan fits as it is, is copied at once with no dialog. Otherwise the dialog asks how much to copy and says the plan in a sentence, as an import does. Then the canvas is back, with a toast and **Undo**. The copy gets a numbered name and its watchdogs are paused, so the original's work is not done twice.
+A second agent or project beside the original, alone or with everything under it, with the same settings, credits, folders (leaving out top-level `temp` folders), transcript and documents. Docket items, cost history and mail are not copied. A node with nobody under it, whose plan fits as it is, is copied at once with no dialog. Otherwise the dialog asks how much to copy and says the plan in a sentence, as an import does. Then the canvas is back, with a toast and **Undo**. The copy gets a numbered name and its watchdogs are paused, so the original's work is not done twice.
 
 ## Undo
 

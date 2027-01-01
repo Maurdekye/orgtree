@@ -49,7 +49,7 @@ In a network folder that can't be locked, old backups are never deleted, and the
 **Open…** on a saved backup shows what it holds and offers:
 
 - **Check**: reads back everything that is stored and starts the saved database as a test. Orgtree also does this by itself: a thirtieth of the data after each backup, and the database once a month.
-- **Copy files out…**: single files and folders into a folder the user chooses.
+- **Copy files out…**: single files and folders into a new or empty folder the user chooses.
 - **Restore everything…**: into a new folder, while Orgtree keeps running. When it is done and checked, **Switch to it…** closes the windows and starts Orgtree on the restored data. The data that was in use stays, and can be deleted under Runtime > [Data location](../app-runtime-desktop/SKILL.md).
 - **Restore the database…**: chats, tickets, agents and settings alone; the files stay as they are now. It takes effect at the next start.
 - **Delete…**

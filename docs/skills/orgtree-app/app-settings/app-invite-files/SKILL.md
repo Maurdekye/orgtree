@@ -18,7 +18,7 @@ An invite file is the way to connect one computer's Orgtree to organizations tha
 | File | `*.org-invite` | `*.orgtree-invite` |
 | Gives | The organizations its owner chose, nothing app-wide | Every organization of that Orgtree, now and later, creating new ones, and the app settings with the provider sign-ins |
 | Made on | A desktop or a headless engine | A desktop or a headless engine |
-| Never gives | App settings | On a desktop: inviting others, making tokens, changing remote access. On a headless engine it gives those too. |
+| Never gives | App settings | On a desktop: inviting others, making tokens, changing remote access, or reaching backups and their recovery key. On a headless engine it gives those too. |
 
 Both mean that the other person can run commands there through the agents, with that computer's account. What the file says counts, not its ending: full access in a file named `.org-invite` is refused.
 
@@ -58,7 +58,7 @@ Double-click the file, click its card in a chat, drag it into an Orgtree window,
 
 ## App settings of the other computer
 
-In a window of one of its organizations App settings are the other computer's, and say so at the top. With org access they can be read, with full access changed. **App settings of (name)...** in Connection details and in the connection's right-click menu leads there. What only works at that computer (windows, sounds, shortcuts, updates, data folder, sign-in windows) isn't there.
+In a window of one of its organizations App settings are the other computer's, and say so at the top. With org access they can be read, with full access changed. **App settings of (name)...** in Connection details and in the connection's right-click menu leads there. What only works at that computer (windows, sounds, shortcuts, updates, data folder, backups, sign-in windows) isn't there.
 
 The card in a chat shows "Used" or "Run out" only from what this computer knows, so another computer's use of an invite doesn't show there.
 
