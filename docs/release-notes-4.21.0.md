@@ -17,6 +17,7 @@
 ## Also new
 
 - **Voice notes show only their player,** as in Hubchat. **Download** is in the right-click menu.
+- **Downloading works in desks opened in their own window.** Before, nothing happened there.
 - **Setting up large organizations is faster.**
 - **The X of tall windows works everywhere.** Its upper part sometimes did nothing.
 
