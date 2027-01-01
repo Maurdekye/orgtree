@@ -45,6 +45,20 @@ test('a pinned panel is no-drag by its own box, never by its descendants', () =>
   }
 })
 
+test('an open dialog keeps the title bar out from under its X, by its own box', () => {
+  const reset = rules.findIndex(r => r.selectors.includes('.canvas-stage > .viewport *'))
+  for (const dialog of ['.overlay:not(.overlay-pinned) > :not(.modalpin-detached):not(.movable-anchor)',
+    '.overlay.custom-app-centered .custom-app-window', '.phone-scrim > .phone-panel', '.sk-scrim > .sk-modal']) {
+    const at = rules.findIndex(r => r.selectors.includes(dialog) && region(r.body) === 'no-drag')
+    // dialogs also open inside the canvas viewport: two classes, and later than its reset, or that reset wins
+    assert.ok(at > reset, `${dialog} is not no-drag after the viewport's reset`)
+    assert.ok(dialog.match(/[.][a-z]/g)!.length >= 2, `${dialog} is weaker than the viewport's reset`)
+  }
+  // what scrolls inside it must not block the header above it
+  const inside = ':where(.overlay:not(.overlay-pinned) > :not(.modalpin-detached), .phone-scrim > .phone-panel, .sk-scrim > .sk-modal) *'
+  assert.ok(css.includes(inside + ' { -webkit-app-region: initial; }'))
+})
+
 test('no rule re-inherits an app region with unset/inherit/none', () => {
   for (const r of rules) {
     const v = region(r.body)
