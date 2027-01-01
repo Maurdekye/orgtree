@@ -5,7 +5,10 @@ import type { ReplyTarget } from '../generated/events'
 import { ReplyPreviewFrame } from './replypreview'
 import { objectNavProps } from './objectnav'
 
-export type ComposerObject = { kind: 'document' | 'work_item'; org: string; id: string; title: string; sender?: string }
+export type ComposerObject = {
+  kind: 'document' | 'work_item'; org: string; id: string; title: string; sender?: string
+  presenterState?: 'live' | 'archived' | 'unrecoverable' | 'deleted'
+}
 export const composerTarget = (target: ComposerObject): ReplyTarget => target.kind === 'work_item'
   ? { kind: 'work_item', org: target.org, slug: target.id }
   : { kind: 'document', org: target.org, id: target.id }
@@ -14,6 +17,7 @@ type Composer = {
   mention: (text: string | (() => string)) => (() => void) | null
   down: () => void
   reply: (target: ComposerObject) => void
+  canReply?: (target: ComposerObject) => boolean
   disabled?: boolean
 }
 const scopes = new WeakMap<Element, { current: Composer }>()
@@ -46,7 +50,9 @@ export function useObjectComposer(input: RefObject<HTMLInputElement | HTMLTextAr
 }
 
 export function captureObjectActions(anchor: Element | null, reference: string | (() => string)): {
-  mention: (() => void) | null; reply: ((target: ComposerObject) => void) | null
+  mention: (() => void) | null
+  reply: ((target: ComposerObject) => void) | null
+  canReply?: (target: ComposerObject) => boolean
 } {
   for (let scope = anchor; scope; scope = scope.parentElement) {
     const holder = scopes.get(scope)
@@ -60,6 +66,7 @@ export function captureObjectActions(anchor: Element | null, reference: string |
       return {
         mention: mention ? () => { if (valid()) mention() } : null,
         reply: target => { if (valid()) holder.current.reply(target) },
+        canReply: target => valid() && (holder.current.canReply ? holder.current.canReply(target) : true),
       }
     }
     // An unavailable nearer desk must not fall through to Quick chat.

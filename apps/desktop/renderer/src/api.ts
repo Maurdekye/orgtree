@@ -903,6 +903,10 @@ export const markMentionSeen = (slug: string, nid: string, mentionId?: string):
 // FR-03: presented documents — the reader fetches the body on open
 export const getDocument = (slug: string, did: string):
   Promise<{ id: string; node: string; presented_by?: string; title: string; body: string; at: string; format?: 'markdown' | 'html'; bytes?: number
+    node_state?: 'live' | 'archived' | 'unrecoverable' | 'deleted'
+    tier?: string | null
+    presenter_tier?: string | null
+    presenter_state?: 'live' | 'archived' | 'unrecoverable' | 'deleted'
     /** the user's last open, as the engine records it (canvas/docviewed.ts) */
     viewed_at?: string | null }> =>
   req(`/api/orgs/${slug}/documents/${did}`)
@@ -944,6 +948,9 @@ export interface DocRow {
    *  presented under a project (user 2026-10-17 22:47:51Z) */
   presented_by?: string
   presenter_tier?: string | null
+  /** the presenting agent's own state (for project presentations, distinct from
+   *  the project's `node_state`; USER 2027-01-01 m5cafae88dfb7) */
+  presenter_state?: 'live' | 'archived' | 'unrecoverable' | 'deleted'
 }
 /** A presentation a mention names: `ref` as written (its slug, or the old
  *  generic id it had before migration 0073), `id` its slug. */

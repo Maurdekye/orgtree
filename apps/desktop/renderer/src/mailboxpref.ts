@@ -14,6 +14,7 @@
 
 import { useSyncExternalStore } from 'react'
 import { getMailById } from './api'
+import type { ComposerObject } from './canvas/composerobjects'
 
 export const CLASSIC_MAILBOX_KEY = 'orgtree-classic-mailbox'
 export const OPEN_CHAT_ON_REPLY_KEY = 'orgtree-chat-on-object-reply'
@@ -74,8 +75,9 @@ export const OPEN_CHAT_ON_REPLY_HINT
  *  mailbox panel on it. */
 type ChatRequest = (org: string, peer: string, opts?: ChatRequestOptions) => void
 /** `grant`: the chat may be one the target has no audience for yet; the inbox grants it one first,
- *  through New chat's own path (DmPanel startChat), and opens nothing if that grant fails */
-export interface ChatRequestOptions { grant?: boolean }
+ *  through New chat's own path (DmPanel startChat), and opens nothing if that grant fails.
+ *  `reply`: pre-stage an object reply (e.g. a presentation) in that chat's composer. */
+export interface ChatRequestOptions { grant?: boolean; reply?: ComposerObject }
 const chatSubs = new Set<ChatRequest>()
 export const onChatRequest = (fn: ChatRequest): (() => void) => {
   chatSubs.add(fn)

@@ -20,6 +20,9 @@ import test from 'node:test'
 import type { TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { AgentGalleryView, DocGalleryModal } from '../src/canvas/gallery'
+import { DocReader } from '../src/canvas/docs'
+import { captureSelectionComposer } from '../src/canvas/selectioncomposer'
+import { selectionSnapshot } from '../src/replySelection'
 import { activeDocCount } from '../src/canvas/shared'
 import type { DocCountNode } from '../src/canvas/shared'
 import type { DocRow } from '../src/api'
@@ -51,7 +54,11 @@ function mockDocs(rows: DocRow[], bodies: Record<string, string> = {}): Call[] {
             statusText: 'Not Found',
             json: () => Promise.resolve({ detail: `no document ${id}` }) })
         }
-        return ok({ id, node: r.node, title: r.title, at: r.at, body: bodies[id] })
+        return ok({
+          id, node: r.node, title: r.title, at: r.at, body: bodies[id],
+          node_state: r.node_state, tier: r.tier,
+          presented_by: r.presented_by, presenter_tier: r.presenter_tier, presenter_state: r.presenter_state,
+        })
       }
       return ok({ documents: rows })
     }) as typeof fetch
@@ -743,3 +750,129 @@ uiTest('DocGalleryModal heading and toggle wear consistent Sentence Case', async
   assert.doesNotMatch(toggle.textContent ?? '', /show retired agents/)
 })
 
+// USER 2027-01-01 m5cafae88dfb7: replies to a project's presentation ALWAYS go
+// to the presenting agent, never the project; retired/deleted presenters hide
+// the reply box; renames follow the presenter's current name.
+uiTest('§16 project presentation replies go to the presenting agent (never the project) and open their chat', async (mount) => {
+  const chats: [string, string][] = []
+  const stopChats = onChatRequest((org, peer) => { chats.push([org, peer]) })
+  const posts: { url: string; body: Record<string, unknown> }[] = []
+  const projectRow = row({
+    id: 'p1', node: 'website', title: 'Launch Plan', tier: 'project', node_state: 'live',
+    presented_by: 'dev1', presenter_tier: 'sonnet', presenter_state: 'live',
+  })
+  const ownRow = row({
+    id: 'a-own', node: 'dev1', title: 'Direct Report', tier: 'sonnet', node_state: 'live',
+    presented_by: 'dev1', presenter_tier: 'sonnet', presenter_state: 'live',
+  })
+  const inner = mockDocs([projectRow, ownRow], { p1: 'Deploy checklist body', 'a-own': 'Direct body' })
+  const stub = globalThis.fetch
+  globalThis.fetch = ((url: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(url)
+    if (init?.method === 'POST' && path.includes('/nodes/')) {
+      posts.push({ url: path, body: JSON.parse(String(init.body || '{}')) })
+      return Promise.resolve({ ok: true, status: 200, headers: new Headers(), json: () => Promise.resolve({ id: 'm1', queued: 0 }) } as Response)
+    }
+    return stub(url, init)
+  }) as typeof fetch
+
+  try {
+    // 1. Presented panel (DocGalleryModal)
+    const { el } = await mount(<DocGalleryModal slug="org1" toast={noop} close={noop} />)
+    await flush()
+    // Project stays named as presenter, with "presented by <chip> dev1" beneath it
+    assert.match(el.querySelector('.doc-pane-meta-row')?.textContent ?? '', /website/)
+    assert.match(el.querySelector('.doc-pane-head .doc-presented-by')?.textContent ?? '', /presented by\s+S?dev1/)
+    const box = el.querySelector<HTMLTextAreaElement>('.mailer-read .mail-reply textarea')!
+    assert.ok(box, 'reply box renders for live presenting agent')
+    assert.match(box.placeholder, /reply to dev1/, 'placeholder names the presenting agent, not the project')
+    assert.doesNotMatch(box.placeholder, /website/)
+    // Selection reply stages into the presenting agent's reply box and sends to them
+    const selector = { part: 'document.body' as const, projection: 'source-v1' as const, unit: 'unicode-scalar' as const,
+      expected_sha256: 'a'.repeat(64), start: 0, end: 6 }
+    const stage = captureSelectionComposer(box)
+    assert.ok(stage, 'selection composer is registered on DocPane reply box')
+    await inAct(() => stage!({ target: { kind: 'document', org: 'org1', id: 'p1' }, selection: selector,
+      snapshot: selectionSnapshot('Deploy checklist body', selector, projectRow.at) }))
+    await inAct(() => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'Looks sharp')
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await flush()
+    await inAct(() => el.querySelector<HTMLButtonElement>('.mailer-read .mail-reply-send')!.click())
+    await flush()
+    assert.equal(posts.length, 1)
+    assert.match(posts[0]!.url, /\/nodes\/dev1\/message$/, 'reply goes to presenting agent dev1, never project website')
+    assert.deepEqual(chats, [['org1', 'dev1']], 'opens presenting agent chat, not project chat')
+    assert.equal(inner.some(c => c.url.includes('/nodes/website/message')), false)
+    // Agent's own presentation still replies directly to that agent
+    const ownItem = rows(el).find((x) => x.textContent?.includes('Direct Report')) as HTMLElement
+    assert.ok(ownItem)
+    await inAct(() => ownItem.click())
+    await flush()
+    const ownBox = el.querySelector<HTMLTextAreaElement>('.mailer-read .mail-reply textarea')!
+    assert.ok(ownBox)
+    assert.match(ownBox.placeholder, /reply to dev1/)
+  } finally {
+    stopChats()
+  }
+})
+
+uiTest('§16b project presentation with retired, deleted, or missing presenter has NO reply box (never falls back to project)', async (mount) => {
+  mockDocs([
+    row({ id: 'p-ret', node: 'website', title: 'Retired presenter', tier: 'project', node_state: 'live',
+      presented_by: 'old-dev', presenter_tier: 'haiku', presenter_state: 'archived' }),
+    row({ id: 'p-del', node: 'website', title: 'Deleted presenter', tier: 'project', node_state: 'live',
+      presented_by: 'gone-dev', presenter_tier: null, presenter_state: 'deleted' }),
+    row({ id: 'p-none', node: 'website', title: 'Missing presenter', tier: 'project', node_state: 'live' }),
+  ], { 'p-ret': 'body 1', 'p-del': 'body 2', 'p-none': 'body 3' })
+  const { el } = await mount(<DocGalleryModal slug="org1" toast={noop} close={noop} />)
+  await flush()
+  for (const title of ['Retired presenter', 'Deleted presenter', 'Missing presenter']) {
+    const r = rows(el).find((x) => x.textContent?.includes(title)) as HTMLElement
+    assert.ok(r, `row found for ${title}`)
+    await inAct(() => r.click())
+    await flush()
+    assert.equal(el.querySelector('.mailer-read .mail-reply'), null, `${title}: no reply box`)
+  }
+})
+
+uiTest('§16c reader in its own window (AgentGalleryModal / DocReader) targets the presenting agent and follows renames', async (mount) => {
+  const chats: [string, string][] = []
+  const stopChats = onChatRequest((org, peer) => { chats.push([org, peer]) })
+  const posts: string[] = []
+  const renamedRow = row({
+    id: 'p-ren', node: 'website', title: 'Renamed Plan', tier: 'project', node_state: 'live',
+    presented_by: 'dev1-renamed', presenter_tier: 'sonnet', presenter_state: 'live',
+  })
+  mockDocs([renamedRow], { 'p-ren': 'Body after rename' })
+  const stub = globalThis.fetch
+  globalThis.fetch = ((url: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(url)
+    if (init?.method === 'POST' && path.includes('/nodes/')) {
+      posts.push(path)
+      return Promise.resolve({ ok: true, status: 200, headers: new Headers(), json: () => Promise.resolve({ id: 'm2', queued: 0 }) } as Response)
+    }
+    return stub(url, init)
+  }) as typeof fetch
+
+  try {
+    await mount(<DocReader slug="org1" docId="p-ren" toast={noop} close={noop} />)
+    await flush(6)
+    const box = document.querySelector<HTMLTextAreaElement>('.gallery-modal .mailer-read .mail-reply textarea')!
+    assert.ok(box, 'DocReader renders reply box for live renamed presenter')
+    assert.match(box.placeholder, /reply to dev1-renamed/)
+    await inAct(() => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')!.set!.call(box, 'Check this')
+      box.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await flush()
+    await inAct(() => document.querySelector<HTMLButtonElement>('.gallery-modal .mailer-read .mail-reply-send')!.click())
+    await flush()
+    assert.equal(posts.length, 1)
+    assert.match(posts[0]!, /\/nodes\/dev1-renamed\/message$/)
+    assert.deepEqual(chats, [['org1', 'dev1-renamed']])
+  } finally {
+    stopChats()
+  }
+})

@@ -26,9 +26,10 @@ import { isSilentAlreadyReadRefusal } from '../dm/unsend'
 import { useComposerEnter } from '../enterkey'
 import { readHistory, recordSent, type HistoryEntry } from '../composerhistory'
 import { useHistoryNav } from '../composerhistorynav'
-import { draftKey, readAttachments, storeAttachments, type DraftAttachment } from '../draftstore'
-import { appendReplyTarget, objectReplyContext, readReplies, replyFromRow, storeReplies, type ReplyContext } from '../eventReply'
-import { useObjectComposer } from './composerobjects'
+import { draftKey, readAttachments, setSharedDraftPart, sharedDraftPart, storeAttachments, type DraftAttachment } from '../draftstore'
+import { appendReplyTarget, objectReplyContext, readReplies, storeReplies, type ReplyContext } from '../eventReply'
+import { useObjectComposer, type ComposerObject } from './composerobjects'
+import { classicMailbox, openAgentChat } from '../mailboxpref'
 import { isChatActive, isNoticeArmed, registerChat, setActiveChatKey, setNoticeArmed, toggleNoticeArmed, unregisterChat, useNoticeArmed } from '../noticestore'
 import { setButtonAgent } from '../buttoncolours'
 import { fmtAge } from '../timefmt'
@@ -52,7 +53,7 @@ import { ageClockNow, DeskReportRow, HeldAudienceChips, LastTurnAge, NavChip, su
 import { heldHubThreads } from './hubthreads'
 import { HeldThreadChips } from './hubthreadsui'
 import { HeldFeedChips } from './feeddesk'
-import { PresentationCard, recentDocumentChips } from './docs'
+import { PresentationCard, presentationReplyTarget, recentDocumentChips, type PresenterState } from './docs'
 import { DocIcon } from '../icons'
 import { subtreeAgents } from './bulkcompact'
 import { focusComposerAutomatically, focusComposerBackground } from '../composerfocus'
@@ -335,11 +336,11 @@ export function DescriptionEditor({ node, op, toast, editable, refs }: {
  *  folder and ride either kind of send. No slash commands: a project has no
  *  CLI. */
 function ProjectComposer({ node, slug, tree, map, toast, members, recipients, bare, replies, onReplies, replyAvailable,
-  onLocateReply, docTitle, focusRequest, onRegisterMention, onRegisterAttach }: {
+  onLocateReply, docTitle, focusRequest, onRegisterMention, onRegisterAttach, canReplyToDoc, onReplyToDoc }: {
   node: CanvasNode; slug: string; tree: TreePayload; map: Map<string, CanvasNode>; toast: ToastFn; members: number; recipients: CanvasNode[]
   /** a window or another host's frame: the box does not take focus on open */
   bare?: boolean
-  /** the presentations this message replies to, kept with the draft (ProjectDesk owns them) */
+  /** the tickets this message replies to, kept with the draft (ProjectDesk owns them) */
   replies: ReplyContext[]
   onReplies: (next: ReplyContext[]) => void
   replyAvailable: (r: ReplyContext) => boolean
@@ -349,6 +350,9 @@ function ProjectComposer({ node, slug, tree, map, toast, members, recipients, ba
   onRegisterMention?: (capture: ((agentId: string | (() => string)) => (() => void) | null) | null, noteRightDown: () => void) => void
   /** the desk's drop zone hands its files to the box's own upload */
   onRegisterAttach?: (attach: ((file: File) => void) | null) => void
+  /** Presentation replies route to the presenting agent, never this project's composer. */
+  canReplyToDoc: (target: ComposerObject) => boolean
+  onReplyToDoc: (target: ComposerObject) => void
 }) {
   const messageDraftKey = draftKey(slug, `project:${node.id}`, 0)
   // the notice toggle's key in the agent desk's store (noticestore.ts): one
@@ -408,7 +412,10 @@ function ProjectComposer({ node, slug, tree, map, toast, members, recipients, ba
   })
   onRegisterMention?.(can ? mentions.captureMention : null, mentions.noteRightClickDown)
   useObjectComposer(textareaRef, { key: messageDraftKey, mention: mentions.captureMention, down: mentions.noteRightClickDown,
-    disabled: !can || busy, reply: target => {
+    disabled: !can || busy,
+    canReply: target => target.kind === 'document' ? canReplyToDoc(target) : true,
+    reply: target => {
+      if (target.kind === 'document') { onReplyToDoc(target); return }
       try { onReplies(appendReplyTarget(replies, objectReplyContext(node.id, node.generation ?? 0, target))) }
       catch (error) { toast([(error as Error).message]); return }
       textareaRef.current?.focus({ preventScroll: true })
@@ -684,7 +691,7 @@ export function ProjectDesk({ node, slug, tree, map, op, toast, refs, bare, focu
     setReplyState((s) => s.key === replyKey ? s : { key: replyKey, list: readReplies(replyKey) })
   }, [replyKey])
   const setReplies = (list: ReplyContext[]) => { setReplyState({ key: replyKey, list }); storeReplies(replyKey, list) }
-  const [replyFocus, setReplyFocus] = useState(0)
+  const replyFocus = 0
   // the desk's drop zone hands files to the composer's upload (G10)
   const dropAttach = useRef<((file: File) => void) | null>(null)
   // the inbox folder the mail card asks for (user 2026-10-19 19:05Z): a new
@@ -784,16 +791,61 @@ export function ProjectDesk({ node, slug, tree, map, op, toast, refs, bare, focu
       // its own presentations (point 27, user 2026-10-17 23:28Z)
       : tab === 'presented' ? (node.documents_count ?? node.documents?.length ?? 0)
         : tab === 'dead' ? deadLetters : tab === 'listeners' ? listenersArmed : 0
-  const replyToDoc = (doc: { id: string; title: string }) => {
-    // the agent desk's presentation reply source (replyToPresentation): the
-    // document's event id, its title as the quote, the project as sender
-    const source = replyFromRow(slug, node.id, node.generation ?? 0, { event_id: `doc:${doc.id}` },
-      `document: ${doc.title || '(untitled)'}`)
-    if (!source || !live) return
-    try { setReplies(appendReplyTarget(replies, { ...source, sender: node.id, docId: doc.id })) }
-    catch (e) { toast([String((e as Error).message)]); return }
-    setReplyFocus((v) => v + 1)
+  // A reply to a presentation ALWAYS goes to the presenting agent, never to
+  // this project's composer (USER 2027-01-01 m5cafae88dfb7). Open that agent's
+  // chat (or desk in Classic mailbox mode) with the presentation attached.
+  const presenterStateOf = (id: string): PresenterState | undefined =>
+    map.get(id)?.state as PresenterState | undefined
+  const resolveDocReply = (doc: {
+    id: string; title: string; node?: string; presented_by?: string
+    tier?: string | null; node_state?: PresenterState; presenter_state?: PresenterState; evicted?: boolean
+  }): { recipient: string; object: ComposerObject } | null => {
+    const info = presentationReplyTarget(
+      {
+        ...doc,
+        node: doc.node ?? node.id,
+        tier: doc.tier ?? (doc.node && doc.node !== node.id ? undefined : 'project'),
+      },
+      presenterStateOf,
+    )
+    if (!info || !info.live || info.recipient === node.id) return null
+    if (map.get(info.recipient)?.kind === 'project') return null
+    return {
+      recipient: info.recipient,
+      object: { kind: 'document', org: slug, id: doc.id, title: doc.title, sender: info.recipient, presenterState: info.state },
+    }
   }
+  const resolveComposerDocReply = (target: ComposerObject): { recipient: string; object: ComposerObject } | null => {
+    const recipient = target.sender
+    if (!recipient || recipient.startsWith('@') || recipient === node.id) return null
+    const targetNode = map.get(recipient)
+    if (targetNode?.kind === 'project') return null
+    const state = target.presenterState ?? (targetNode?.state as PresenterState | undefined)
+    if (state !== 'live') return null
+    return { recipient, object: { ...target, sender: recipient, presenterState: state } }
+  }
+  const openPresentationReply = (resolved: { recipient: string; object: ComposerObject } | null) => {
+    if (!resolved) return
+    const { recipient, object } = resolved
+    if (!classicMailbox() && openAgentChat(slug, recipient, { grant: true, reply: object })) return
+    const targetNode = map.get(recipient)
+    const gen = targetNode ? targetNode.generation : 1
+    const key = draftKey(slug, recipient, gen as number)
+    const replyKeys = [`${key}-replies`, `${key}-reply`]
+    const current = sharedDraftPart(replyKeys, () => readReplies(key))
+    try {
+      const next = appendReplyTarget(current, objectReplyContext(recipient, gen ?? 0, object))
+      setSharedDraftPart(replyKeys, next, (v) => storeReplies(key, v))
+    } catch (e) {
+      toast([String((e as Error).message)])
+      return
+    }
+    onJump?.(recipient)
+  }
+  const replyToDoc = (doc: {
+    id: string; title: string; node?: string; presented_by?: string
+    tier?: string | null; node_state?: PresenterState; presenter_state?: PresenterState; evicted?: boolean
+  }) => openPresentationReply(resolveDocReply(doc))
   const content = (
     <>
       <DeskHead nodeId={node.id}
@@ -860,7 +912,8 @@ export function ProjectDesk({ node, slug, tree, map, op, toast, refs, bare, focu
       {upRow}
       {/* Own-only header chips (user 2026-10-20 18:58Z), matching its Presented tab. */}
       {onOpenDoc && (node.documents?.length ?? 0) > 0 && (
-        <DeskDocsStrip slug={slug} docs={node.documents!} toast={toast} onOpen={onOpenDoc} onReply={live ? replyToDoc : undefined} replyLabel="Reply" />
+        <DeskDocsStrip slug={slug} docs={node.documents!} toast={toast} onOpen={onOpenDoc}
+          onReply={replyToDoc} canReply={(d) => resolveDocReply(d) !== null} replyLabel="Reply" />
       )}
       {shown === 'desk' && <DescriptionEditor node={node} op={op} toast={toast} editable={live} refs={refs} />}
       {shown === 'inbox' && <div className="desk-tabpanel">
@@ -889,6 +942,8 @@ export function ProjectDesk({ node, slug, tree, map, op, toast, refs, bare, focu
           team={presentedScope.team} onTeam={presentedScope.setTeam}
           showRetired={showRetiredPresented} onShowRetired={setShowRetiredPresented}
           projectBroadcastMembers={broadcastRecipients.length}
+          presenterStateOf={presenterStateOf}
+          canReplyToDoc={(doc) => resolveDocReply(doc) !== null}
           onReplyToDoc={(doc) => replyToDoc(doc)}
           onBroadcast={(_presenter, text, target, attachments, notice) =>
             broadcastMessage(slug, node.id, text, attachments, notice, undefined, Array.isArray(target)?target:[target]).then((r) => {
@@ -922,7 +977,9 @@ export function ProjectDesk({ node, slug, tree, map, op, toast, refs, bare, focu
         onLocateReply={(r) => { if (r.docId) onOpenDoc?.(r.docId) }}
         docTitle={(id) => subtreeDocs(node).find((d) => d.id === id)?.title}
         onRegisterMention={(capture, noteRightDown) => { mentionRef.current = { capture, noteRightDown } }}
-        onRegisterAttach={(attach) => { dropAttach.current = attach }} />
+        onRegisterAttach={(attach) => { dropAttach.current = attach }}
+        canReplyToDoc={(target) => resolveComposerDocReply(target) !== null}
+        onReplyToDoc={(target) => openPresentationReply(resolveComposerDocReply(target))} />
     </>
   )
   return (

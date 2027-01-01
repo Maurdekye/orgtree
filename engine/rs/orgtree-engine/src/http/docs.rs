@@ -37,8 +37,30 @@ pub async fn get(State(e): State<Arc<Engine>>, Path((slug, did)): Path<(String, 
     let r = client
         .query_opt(
             "SELECT d.slug, coalesce(a.name, d.node_name), d.title, coalesce(d.body, ''), d.at, d.format, d.bytes, d.viewed_at,
-                    coalesce(d.presented_by, a.name, d.node_name)
-               FROM ot.documents d LEFT JOIN ot.agents a ON a.id = d.agent_id WHERE d.org_id = $1 AND d.id = ot.document_ref($1, $2)",
+                    CASE WHEN a.kind = 'agent' THEN a.name ELSE coalesce(d.presented_by, a.name, d.node_name) END,
+                    coalesce(a.state, 'deleted'),
+                    a.tier,
+                    CASE WHEN a.kind = 'agent' THEN coalesce(a.state, 'deleted') ELSE coalesce(p.state, 'deleted') END,
+                    CASE WHEN a.kind = 'agent' THEN CASE WHEN a.state <> 'deleted' THEN a.tier ELSE NULL END ELSE p.tier END
+               FROM ot.documents d
+               LEFT JOIN ot.agents a ON a.id = d.agent_id
+               LEFT JOIN ot.agents p
+                 ON d.presented_by IS NOT NULL
+                AND coalesce(a.kind, '') <> 'agent'
+                AND p.org_id = d.org_id
+                AND p.name = d.presented_by
+                AND p.state <> 'deleted'
+                AND p.kind = 'agent'
+                AND (p.created_at <= d.at
+                     OR (a.extra ? 'ported' AND p.extra ? 'ported' AND p.created_at = a.created_at))
+                AND NOT EXISTS (
+                  SELECT 1 FROM ot.agents del
+                   WHERE del.org_id = d.org_id AND del.name = d.presented_by
+                     AND del.kind = 'agent'
+                     AND del.state = 'deleted'
+                     AND coalesce(del.archived_at, del.created_at) >= d.at
+                )
+              WHERE d.org_id = $1 AND d.id = ot.document_ref($1, $2)",
             &[&o.id, &did],
         )
         .await?
@@ -47,6 +69,8 @@ pub async fn get(State(e): State<Arc<Engine>>, Path((slug, did)): Path<(String, 
         "id": r.get::<_, String>(0), "node": r.get::<_, String>(1), "title": r.get::<_, String>(2),
         "body": r.get::<_, String>(3), "at": iso(r.get(4)), "format": r.get::<_, String>(5), "bytes": r.get::<_, i32>(6),
         "viewed_at": iso_opt(r.get(7)), "presented_by": r.get::<_, String>(8),
+        "node_state": r.get::<_, String>(9), "tier": r.get::<_, Option<String>>(10),
+        "presenter_state": r.get::<_, String>(11), "presenter_tier": r.get::<_, Option<String>>(12),
     })))
 }
 
@@ -350,20 +374,66 @@ async fn list_page(
         .query(
             // `node` is the node's CURRENT name: a document keeps the name it was
             // presented under, and a renamed node's rows must still match its
-            // gallery and focus it (docket org/rename item)
-            "SELECT d.slug, coalesce(a.name, d.node_name), d.title, d.at, d.format, d.bytes, coalesce(a.state, 'deleted'), a.tier, d.viewed_at,
-                    coalesce(d.presented_by, a.name, d.node_name),
-                    (SELECT p.tier FROM ot.agents p WHERE p.org_id = d.org_id AND p.name = coalesce(d.presented_by, a.name, d.node_name)
-                      AND p.state <> 'deleted' ORDER BY (p.state = 'live') DESC, p.id DESC LIMIT 1)
-               FROM ot.documents d LEFT JOIN ot.agents a ON a.id = d.agent_id
-              WHERE d.org_id = $1
-                AND CASE WHEN $5::bigint[] IS NULL THEN ($2 = '' OR d.node_name = $2)
-                         ELSE (d.agent_id = ANY($5) OR (d.agent_id IS NULL AND d.node_name = $2)) END
-                AND (NOT $6::boolean OR (NOT d.dismissed AND (NOT $7::boolean OR a.state='live')))
-                AND ($8::text[] IS NULL OR NOT d.dismissed)
-                AND ($8::text[] IS NULL OR NOT EXISTS (SELECT 1 FROM unnest($8::text[]) term
-                      WHERE position(term IN lower(d.title || ' ' || d.slug)) = 0))
-              ORDER BY d.id DESC OFFSET $3 LIMIT $4",
+            // gallery and focus it (docket org/rename item). Deleted presenter
+            // names are scanned at most once per page (zero times when no
+            // project document matched a non-deleted agent).
+            "WITH page AS MATERIALIZED (
+               SELECT d.id, d.org_id, d.slug, coalesce(a.name, d.node_name) AS node, d.title, d.at, d.format, d.bytes,
+                      coalesce(a.state, 'deleted') AS node_state, a.tier AS node_tier, d.viewed_at, d.presented_by,
+                      a.name AS a_name, a.kind AS a_kind, a.state AS a_state, a.tier AS a_tier,
+                      a.created_at AS a_created_at, a.extra AS a_extra, d.node_name
+                 FROM ot.documents d
+                 LEFT JOIN ot.agents a ON a.id = d.agent_id
+                WHERE d.org_id = $1
+                  AND CASE WHEN $5::bigint[] IS NULL THEN ($2 = '' OR d.node_name = $2)
+                           ELSE (d.agent_id = ANY($5) OR (d.agent_id IS NULL AND d.node_name = $2)) END
+                  AND (NOT $6::boolean OR (NOT d.dismissed AND (NOT $7::boolean OR a.state='live')))
+                  AND ($8::text[] IS NULL OR NOT d.dismissed)
+                  AND ($8::text[] IS NULL OR NOT EXISTS (SELECT 1 FROM unnest($8::text[]) term
+                        WHERE position(term IN lower(d.title || ' ' || d.slug)) = 0))
+                ORDER BY d.id DESC OFFSET $3 LIMIT $4
+             ),
+             matched AS MATERIALIZED (
+               SELECT page.id, page.slug, page.node, page.title, page.at, page.format, page.bytes,
+                      page.node_state, page.node_tier, page.viewed_at, page.presented_by,
+                      page.a_name, page.a_kind, page.a_state, page.a_tier, page.node_name,
+                      p.id AS p_id, p.state AS p_state, p.tier AS p_tier
+                 FROM page
+                 LEFT JOIN ot.agents p
+                   ON page.presented_by IS NOT NULL
+                  AND coalesce(page.a_kind, '') <> 'agent'
+                  AND p.org_id = page.org_id
+                  AND p.name = page.presented_by
+                  AND p.state <> 'deleted'
+                  AND p.kind = 'agent'
+                  AND (p.created_at <= page.at
+                       OR (page.a_extra ? 'ported' AND p.extra ? 'ported' AND p.created_at = page.a_created_at))
+             ),
+             needed_names AS MATERIALIZED (
+               SELECT DISTINCT m.presented_by AS name
+                 FROM matched m
+                WHERE m.p_id IS NOT NULL
+             ),
+             deleted_presenters AS MATERIALIZED (
+               SELECT del.name, max(coalesce(del.archived_at, del.created_at)) AS last_at
+                 FROM ot.agents del
+                WHERE del.org_id = $1
+                  AND del.kind = 'agent'
+                  AND del.state = 'deleted'
+                  AND EXISTS (SELECT 1 FROM needed_names)
+                  AND del.name = ANY(ARRAY(SELECT name FROM needed_names))
+                GROUP BY del.name
+             )
+             SELECT m.slug, m.node, m.title, m.at, m.format, m.bytes, m.node_state, m.node_tier, m.viewed_at,
+                    CASE WHEN m.a_kind = 'agent' THEN m.a_name ELSE coalesce(m.presented_by, m.a_name, m.node_name) END,
+                    CASE WHEN m.a_kind = 'agent' THEN CASE WHEN m.a_state <> 'deleted' THEN m.a_tier ELSE NULL END
+                         WHEN m.p_id IS NOT NULL AND del.name IS NULL THEN m.p_tier ELSE NULL END,
+                    CASE WHEN m.a_kind = 'agent' THEN coalesce(m.a_state, 'deleted')
+                         WHEN m.p_id IS NOT NULL AND del.name IS NULL THEN coalesce(m.p_state, 'deleted') ELSE 'deleted' END
+               FROM matched m
+               LEFT JOIN deleted_presenters del
+                 ON m.p_id IS NOT NULL AND del.name = m.presented_by AND del.last_at >= m.at
+              ORDER BY m.id DESC",
             &[&o.id, &node, &offset, &limit, &members, &visible, &hired, &terms],
         )
         .await?;
@@ -402,7 +472,8 @@ async fn list_page(
                     "viewed_at": iso_opt(r.get(8)),
                     // the agent that presented it, also for a document presented
                     // under a project (whose `node` is the project)
-                    "presented_by": r.get::<_, String>(9), "presenter_tier": r.get::<_, Option<String>>(10) })
+                    "presented_by": r.get::<_, String>(9), "presenter_tier": r.get::<_, Option<String>>(10),
+                    "presenter_state": r.get::<_, String>(11) })
         })
         .collect();
     let next = if offset + (docs.len() as i64) < total { Some(offset + docs.len() as i64) } else { None };
@@ -536,8 +607,9 @@ mod opening_tests {
         let (client, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls).await.unwrap();
         let task = tokio::spawn(async move { connection.await.unwrap() });
         client.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; CREATE SCHEMA ot;
-          CREATE TABLE ot.agents(id bigint PRIMARY KEY, org_id bigint, name text, state text, tier text);
-          INSERT INTO ot.agents VALUES
+          CREATE TABLE ot.agents(id bigint PRIMARY KEY, org_id bigint, name text, state text, tier text,
+            kind text DEFAULT 'agent', created_at timestamptz DEFAULT now(), archived_at timestamptz, extra jsonb DEFAULT '{}');
+          INSERT INTO ot.agents(id, org_id, name, state, tier) VALUES
             (1, 1, 'live-writer', 'live', 'sol'),
             (2, 1, 'old-writer', 'archived', 'sol');
           CREATE TABLE ot.documents(id bigint PRIMARY KEY, uid text, slug text, org_id bigint, agent_id bigint,
@@ -573,5 +645,365 @@ mod opening_tests {
         assert_eq!(after_all["unread_hired"], serde_json::json!(0));
         assert_eq!(after_all["unread_total"], serde_json::json!(0));
         drop(client); task.await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires an isolated orginbox_queue_fixture database"]
+    async fn project_presentation_tracks_rename_retire_delete_and_name_reuse() {
+        crate::util::boxed(|| async {
+        use std::sync::Arc;
+        use axum::extract::{Path, Query, State};
+        use serde_json::{json, Value};
+
+        let url = std::env::var("ORGTREE_ORGINBOX_TEST_URL").expect("explicit synthetic fixture URL");
+        let cfg: tokio_postgres::Config = url.parse().unwrap();
+        assert_eq!(cfg.get_dbname(), Some("orginbox_queue_fixture"));
+        assert_eq!(cfg.get_user(), Some("orginbox_queue_fixture"));
+        let (mut c, connection) = cfg.connect(tokio_postgres::NoTls).await.unwrap();
+        tokio::spawn(async move { let _ = connection.await; });
+        c.batch_execute("DROP SCHEMA IF EXISTS ot CASCADE; DROP TABLE IF EXISTS public.ot_migrations").await.unwrap();
+        crate::migrate::run(&mut c, &|_| {}).await.unwrap();
+
+        let root = std::path::PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"));
+        let mut engine = crate::engine::Engine::for_tests(root);
+        let mgr = deadpool_postgres::Manager::from_config(
+            cfg,
+            tokio_postgres::NoTls,
+            deadpool_postgres::ManagerConfig { recycling_method: deadpool_postgres::RecyclingMethod::Fast },
+        );
+        Arc::get_mut(&mut engine).unwrap().db = deadpool_postgres::Pool::builder(mgr)
+            .max_size(8)
+            .runtime(deadpool_postgres::Runtime::Tokio1)
+            .build()
+            .unwrap();
+
+        let org_id: i64 = c.query_one(
+            "INSERT INTO ot.orgs(uuid,slug,name,settings) VALUES(gen_random_uuid(),'pres-reply-org','Presentation Reply Org','{}') RETURNING id",
+            &[],
+        ).await.unwrap().get(0);
+        let org = crate::orgs::provisional(org_id, "pres-reply-org".into(), "pres-reply-org".into(), "Presentation Reply Org".into());
+        engine.orgs.insert(org.clone());
+
+        let exe = Some(std::env::current_exe().unwrap());
+        let mut st = crate::providers::State { probed: true, ..Default::default() };
+        st.claude = crate::providers::CliStatus { installed: true, connected: true, path: exe, ..Default::default() };
+        engine.providers.state.store(Arc::new(st));
+
+        let op = |req: Value| {
+            let engine = engine.clone();
+            let org = org.clone();
+            crate::util::boxed(move || async move {
+                crate::domain::ops::run(&engine, &org, crate::domain::ops::Actor::User, &req).await.unwrap()
+            })
+        };
+        op(json!({ "op": "hire", "name": "lead", "tier": "opus", "grant": 40, "charter": "Lead." })).await;
+        op(json!({ "op": "create_project", "name": "crew", "parent": "lead", "description": "Crew." })).await;
+        op(json!({ "op": "hire", "name": "alice", "tier": "sonnet", "parent": "crew", "grant": 0, "charter": "Alice." })).await;
+
+        let crew_id: i64 = c.query_one("SELECT id FROM ot.agents WHERE org_id=$1 AND name='crew'", &[&org_id]).await.unwrap().get(0);
+        let alice_id: i64 = c.query_one("SELECT id FROM ot.agents WHERE org_id=$1 AND name='alice'", &[&org_id]).await.unwrap().get(0);
+
+        let present_under = |agent_id: i64, project: &str, title: &str, slug: &str| {
+            let engine = engine.clone();
+            let org = org.clone();
+            let project = project.to_string();
+            let title = title.to_string();
+            let slug = slug.to_string();
+            crate::util::boxed(move || async move {
+                let p = crate::domain::docs::presenter(&engine, &org, agent_id).await.unwrap();
+                crate::domain::docs::present(&engine, &org, &p, &json!({
+                    "title": title, "body": "Hello from project presentation.", "project": project, "slug": slug,
+                })).await.unwrap();
+            })
+        };
+        let (_ev_sub, mut ev_rx) = crate::runtime::watchdogs::events::subscribe(&engine, 991_301);
+        let drain_events = |rx: &mut tokio::sync::mpsc::Receiver<crate::runtime::watchdogs::events::Event>| -> Vec<(String, Value)> {
+            let mut out = Vec::new();
+            while let Ok(ev) = rx.try_recv() {
+                out.push((ev.name, ev.payload));
+            }
+            out
+        };
+        drain_events(&mut ev_rx);
+        present_under(alice_id, "crew", "First Plan", "first-plan").await;
+        let present_evs = drain_events(&mut ev_rx);
+        assert!(
+            present_evs.iter().any(|(name, p)| name == "documents.changed" && p["agent_id"] == crew_id),
+            "positive control: presenting under a project emits documents.changed"
+        );
+
+        let read_all = |doc_slug: &str, project_id: i64| {
+            let engine = engine.clone();
+            let doc_slug = doc_slug.to_string();
+            crate::util::boxed(move || async move {
+                let q: super::ListQuery = serde_json::from_value(json!({})).unwrap();
+                let axum::Json(list) = super::list(State(engine.clone()), Path("pres-reply-org".into()), Query(q)).await.unwrap();
+                let list_row = list["documents"].as_array().unwrap().iter().find(|d| d["id"] == doc_slug).unwrap().clone();
+                let axum::Json(get_row) = super::get(State(engine.clone()), Path(("pres-reply-org".into(), doc_slug.clone()))).await.unwrap();
+                let client = engine.db.get().await.unwrap();
+                let feed = crate::feed::compute::agents(&**client, org_id, &[project_id]).await.unwrap();
+                let x_row = feed[&project_id]["x_docs"].as_array().unwrap().iter().find(|d| d["id"] == doc_slug).unwrap().clone();
+                (list_row, get_row, x_row)
+            })
+        };
+
+        // 1. Live presenter under live project.
+        let (l, g, x) = read_all("first-plan", crew_id).await;
+        for row in [&l, &g, &x] {
+            assert_eq!(row["node"], "crew");
+            assert_eq!(row["presented_by"], "alice");
+            assert_eq!(row["presenter_state"], "live");
+            assert_eq!(row["presenter_tier"], "sonnet");
+        }
+        assert_eq!(l["node_state"], "live");
+        assert_eq!(g["node_state"], "live");
+
+        // 2. Rename alice -> alice-2, then hire a brand-new alice: first-plan follows alice-2, never new alice.
+        drain_events(&mut ev_rx);
+        op(json!({ "op": "rename", "node": "alice", "name": "alice-2" })).await;
+        let evs = drain_events(&mut ev_rx);
+        assert!(!evs.iter().any(|(name, _)| name == "documents.changed"), "rename must not emit documents.changed");
+        assert!(evs.iter().any(|(name, p)| name == "agent.changed" && p["agent_id"] == crew_id), "rename must refresh affected project agent record");
+        op(json!({ "op": "hire", "name": "alice", "tier": "haiku", "parent": "crew", "grant": 0, "charter": "New Alice." })).await;
+        let (l, g, x) = read_all("first-plan", crew_id).await;
+        for row in [&l, &g, &x] {
+            assert_eq!(row["node"], "crew");
+            assert_eq!(row["presented_by"], "alice-2");
+            assert_eq!(row["presenter_state"], "live");
+            assert_eq!(row["presenter_tier"], "sonnet");
+        }
+
+        // 3. Retire alice-2: project stays live, presenter_state becomes archived.
+        drain_events(&mut ev_rx);
+        op(json!({ "op": "retire", "node": "alice-2" })).await;
+        let evs = drain_events(&mut ev_rx);
+        assert!(!evs.iter().any(|(name, _)| name == "documents.changed"), "retire must not emit documents.changed");
+        assert!(evs.iter().any(|(name, p)| name == "agent.changed" && p["agent_id"] == crew_id), "retire must refresh affected project agent record");
+        let (l, g, x) = read_all("first-plan", crew_id).await;
+        assert_eq!(l["node_state"], "live");
+        assert_eq!(g["node_state"], "live");
+        for row in [&l, &g, &x] {
+            assert_eq!(row["presented_by"], "alice-2");
+            assert_eq!(row["presenter_state"], "archived");
+            assert_eq!(row["presenter_tier"], "sonnet");
+        }
+
+        // 4. Rehire alice-2: presenter_state returns to live.
+        drain_events(&mut ev_rx);
+        op(json!({ "op": "rehire", "node": "alice-2" })).await;
+        let evs = drain_events(&mut ev_rx);
+        assert!(!evs.iter().any(|(name, _)| name == "documents.changed"), "rehire must not emit documents.changed");
+        assert!(evs.iter().any(|(name, p)| name == "agent.changed" && p["agent_id"] == crew_id), "rehire must refresh affected project agent record");
+        let (l, g, x) = read_all("first-plan", crew_id).await;
+        for row in [&l, &g, &x] {
+            assert_eq!(row["presenter_state"], "live");
+        }
+
+        // 5. Delete alice-2, wait briefly, then hire a brand-new alice-2 (opus):
+        //    old first-plan stays presenter_state=deleted (never hijacked by new alice-2).
+        drain_events(&mut ev_rx);
+        op(json!({ "op": "delete", "node": "alice-2" })).await;
+        let evs = drain_events(&mut ev_rx);
+        assert!(!evs.iter().any(|(name, _)| name == "documents.changed"), "delete must not emit documents.changed");
+        assert!(evs.iter().any(|(name, p)| name == "agent.changed" && p["agent_id"] == crew_id), "delete must refresh affected project agent record");
+        let (l, g, x) = read_all("first-plan", crew_id).await;
+        for row in [&l, &g, &x] {
+            assert_eq!(row["presented_by"], "alice-2");
+            assert_eq!(row["presenter_state"], "deleted");
+            assert!(row["presenter_tier"].is_null());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        op(json!({ "op": "hire", "name": "alice-2", "tier": "opus", "parent": "crew", "grant": 0, "charter": "Reused name." })).await;
+        let new_alice2_id: i64 = c.query_one(
+            "SELECT id FROM ot.agents WHERE org_id=$1 AND name='alice-2' AND state='live'", &[&org_id]
+        ).await.unwrap().get(0);
+        present_under(new_alice2_id, "crew", "Second Plan", "second-plan").await;
+
+        let (l1, g1, x1) = read_all("first-plan", crew_id).await;
+        for row in [&l1, &g1, &x1] {
+            assert_eq!(row["presented_by"], "alice-2");
+            assert_eq!(row["presenter_state"], "deleted", "deleted presenter's card must never bind to a new agent reusing that name");
+            assert!(row["presenter_tier"].is_null());
+        }
+        let (l2, g2, x2) = read_all("second-plan", crew_id).await;
+        for row in [&l2, &g2, &x2] {
+            assert_eq!(row["presented_by"], "alice-2");
+            assert_eq!(row["presenter_state"], "live");
+            assert_eq!(row["presenter_tier"], "opus");
+        }
+
+        // 6. Rename new alice-2 -> alice-3: only second-plan renames; old first-plan stays on deleted alice-2.
+        op(json!({ "op": "rename", "node": "alice-2", "name": "alice-3" })).await;
+        let (l1, g1, x1) = read_all("first-plan", crew_id).await;
+        for row in [&l1, &g1, &x1] {
+            assert_eq!(row["presented_by"], "alice-2");
+            assert_eq!(row["presenter_state"], "deleted");
+        }
+        let (l2, g2, x2) = read_all("second-plan", crew_id).await;
+        for row in [&l2, &g2, &x2] {
+            assert_eq!(row["presented_by"], "alice-3");
+            assert_eq!(row["presenter_state"], "live");
+            assert_eq!(row["presenter_tier"], "opus");
+        }
+
+        // 7. Rename project crew -> crew-2: node updates to crew-2, presented_by stays alice-3.
+        op(json!({ "op": "rename", "node": "crew", "name": "crew-2" })).await;
+        let (l2, g2, x2) = read_all("second-plan", crew_id).await;
+        for row in [&l2, &g2, &x2] {
+            assert_eq!(row["node"], "crew-2");
+            assert_eq!(row["presented_by"], "alice-3");
+            assert_eq!(row["presenter_state"], "live");
+        }
+
+        // 8. Agent's own presentation tracks the agent's own state and rename cleanly.
+        let lead_id: i64 = c.query_one("SELECT id FROM ot.agents WHERE org_id=$1 AND name='lead'", &[&org_id]).await.unwrap().get(0);
+        let lp = crate::util::boxed(|| crate::domain::docs::presenter(&engine, &org, lead_id)).await.unwrap();
+        let lead_req = json!({
+            "title": "Lead Report", "body": "Direct agent presentation.", "slug": "lead-report",
+        });
+        crate::util::boxed(|| crate::domain::docs::present(&engine, &org, &lp, &lead_req)).await.unwrap();
+        let (ll0, gl0, xl0) = read_all("lead-report", lead_id).await;
+        for row in [&ll0, &gl0, &xl0] {
+            assert_eq!(row["node"], "lead");
+            assert_eq!(row["presented_by"], "lead");
+            assert_eq!(row["presenter_state"], "live");
+            assert_eq!(row["presenter_tier"], "opus");
+        }
+        op(json!({ "op": "rename", "node": "lead", "name": "lead-2" })).await;
+        let (ll1, gl1, xl1) = read_all("lead-report", lead_id).await;
+        for row in [&ll1, &gl1, &xl1] {
+            assert_eq!(row["node"], "lead-2");
+            assert_eq!(row["presented_by"], "lead-2");
+            assert_eq!(row["presenter_state"], "live");
+        }
+
+        // 9. Legacy/partial-import project document with presented_by IS NULL never reports live presenter.
+        c.execute(
+            "INSERT INTO ot.documents (uid, org_id, agent_id, node_name, title, body, format, bytes, presented_by, slug)
+             VALUES ('dlegacy0001', $1, $2, 'crew-2', 'Legacy Doc', 'body', 'markdown', 4, NULL, 'legacy-doc')",
+            &[&org_id, &crew_id],
+        ).await.unwrap();
+        let (ll, gl, xl) = read_all("legacy-doc", crew_id).await;
+        for row in [&ll, &gl, &xl] {
+            assert_eq!(row["node"], "crew-2");
+            assert_eq!(row["presenter_state"], "deleted");
+        }
+
+        // 10. Pre-fix rename: document still carries old name 'carl' after carl renamed without updating
+        //     presented_by; a later-hired agent named 'carl' (created after d.at) must NOT match it,
+        //     and renaming the later-hired 'carl' must NOT steal the stale document.
+        op(json!({ "op": "hire", "name": "carl", "tier": "sonnet", "parent": "crew-2", "grant": 0, "charter": "Carl v1." })).await;
+        let carl_id: i64 = c.query_one("SELECT id FROM ot.agents WHERE org_id=$1 AND name='carl' AND state='live'", &[&org_id]).await.unwrap().get(0);
+        present_under(carl_id, "crew-2", "Carl Plan", "carl-plan").await;
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        c.execute("UPDATE ot.agents SET name = 'carl-old' WHERE id = $1", &[&carl_id]).await.unwrap();
+        op(json!({ "op": "hire", "name": "carl", "tier": "haiku", "parent": "crew-2", "grant": 0, "charter": "Carl v2." })).await;
+        let (lc, gc, xc) = read_all("carl-plan", crew_id).await;
+        for row in [&lc, &gc, &xc] {
+            assert_eq!(row["presented_by"], "carl");
+            assert_eq!(row["presenter_state"], "deleted", "agent created after pre-fix renamed doc must not receive replies");
+            assert!(row["presenter_tier"].is_null());
+        }
+        op(json!({ "op": "rename", "node": "carl", "name": "carl-v2" })).await;
+        let (lc2, gc2, xc2) = read_all("carl-plan", crew_id).await;
+        for row in [&lc2, &gc2, &xc2] {
+            assert_eq!(row["presented_by"], "carl", "later-hired agent renaming must not steal pre-fix doc");
+            assert_eq!(row["presenter_state"], "deleted");
+        }
+
+        // 11. Deleted presenter + OLDER existing agent renamed onto that name: bob existed before dave-plan.at,
+        //     so created_at alone wouldn't rule bob out; deleted_presenters must still reject bob, and renaming
+        //     bob away must not steal dave-plan.
+        op(json!({ "op": "hire", "name": "bob", "tier": "haiku", "parent": "crew-2", "grant": 0, "charter": "Bob." })).await;
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        op(json!({ "op": "hire", "name": "dave", "tier": "sonnet", "parent": "crew-2", "grant": 0, "charter": "Dave." })).await;
+        let dave_id: i64 = c.query_one("SELECT id FROM ot.agents WHERE org_id=$1 AND name='dave' AND state='live'", &[&org_id]).await.unwrap().get(0);
+        present_under(dave_id, "crew-2", "Dave Plan", "dave-plan").await;
+        op(json!({ "op": "delete", "node": "dave" })).await;
+        op(json!({ "op": "rename", "node": "bob", "name": "dave" })).await;
+        let (ld, gd, xd) = read_all("dave-plan", crew_id).await;
+        for row in [&ld, &gd, &xd] {
+            assert_eq!(row["presented_by"], "dave");
+            assert_eq!(row["presenter_state"], "deleted", "older agent renamed to deleted presenter's name must not hijack doc");
+            assert!(row["presenter_tier"].is_null());
+        }
+        op(json!({ "op": "rename", "node": "dave", "name": "bob-again" })).await;
+        let (ld2, gd2, xd2) = read_all("dave-plan", crew_id).await;
+        for row in [&ld2, &gd2, &xd2] {
+            assert_eq!(row["presented_by"], "dave");
+            assert_eq!(row["presenter_state"], "deleted");
+        }
+
+        // 12. Imported/duplicated project + agent carrying historical doc (d.at < a.created_at = p.created_at,
+        //     both marked extra->'ported'): stays attributed to the ported agent and follows renames, while a
+        //     non-ported agent hired later under a stale pre-fix name does NOT match.
+        c.batch_execute(&format!(
+            "BEGIN;
+             INSERT INTO ot.agents (org_id, name, kind, tier, state, born, extra)
+             VALUES ({org_id}, 'imp-proj', 'project', 'project', 'live', 'ported-proj', '{{\"ported\":{{\"was\":\"imp-proj\"}}}}'::jsonb),
+                    ({org_id}, 'imp-alice', 'agent', 'sonnet', 'live', 'ported-alice', '{{\"ported\":{{\"was\":\"imp-alice\"}}}}'::jsonb);
+             COMMIT;"
+        )).await.unwrap();
+        let imp_proj_id: i64 = c.query_one("SELECT id FROM ot.agents WHERE org_id=$1 AND name='imp-proj'", &[&org_id]).await.unwrap().get(0);
+        c.execute(
+            "INSERT INTO ot.documents (uid, org_id, agent_id, node_name, title, body, format, bytes, at, presented_by, slug)
+             VALUES ('dported0001', $1, $2, 'imp-proj', 'Ported Plan', 'body', 'markdown', 4, now() - interval '7 days', 'imp-alice', 'ported-plan'),
+                    ('dported0002', $1, $2, 'imp-proj', 'Ported Stale', 'body', 'markdown', 4, now() - interval '7 days', 'imp-ghost', 'ported-stale')",
+            &[&org_id, &imp_proj_id],
+        ).await.unwrap();
+        let (lp1, gp1, xp1) = read_all("ported-plan", imp_proj_id).await;
+        for row in [&lp1, &gp1, &xp1] {
+            assert_eq!(row["presented_by"], "imp-alice");
+            assert_eq!(row["presenter_state"], "live", "same-tx ported agent must keep historical project presentation");
+            assert_eq!(row["presenter_tier"], "sonnet");
+        }
+        op(json!({ "op": "rename", "node": "imp-alice", "name": "imp-alice-2" })).await;
+        let (lp2, gp2, xp2) = read_all("ported-plan", imp_proj_id).await;
+        for row in [&lp2, &gp2, &xp2] {
+            assert_eq!(row["presented_by"], "imp-alice-2");
+            assert_eq!(row["presenter_state"], "live");
+            assert_eq!(row["presenter_tier"], "sonnet");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        op(json!({ "op": "hire", "name": "imp-ghost", "tier": "haiku", "parent": "imp-proj", "grant": 0, "charter": "Later hire." })).await;
+        let (lg, gg, xg) = read_all("ported-stale", imp_proj_id).await;
+        for row in [&lg, &gg, &xg] {
+            assert_eq!(row["presented_by"], "imp-ghost");
+            assert_eq!(row["presenter_state"], "deleted", "later non-ported agent must not match historical ported doc");
+            assert!(row["presenter_tier"].is_null());
+        }
+
+        // 13. Deleted PROJECT with the same name as a later imported agent must NOT poison
+        //     deleted_presenters or block rename (only kind = 'agent' can be a deleted presenter).
+        op(json!({ "op": "create_project", "name": "clash-name", "parent": "lead-2", "description": "Old project." })).await;
+        op(json!({ "op": "delete", "node": "clash-name" })).await;
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        c.batch_execute(&format!(
+            "BEGIN;
+             INSERT INTO ot.agents (org_id, name, kind, tier, state, born, extra)
+             VALUES ({org_id}, 'imp-proj-2', 'project', 'project', 'live', 'ported-proj-2', '{{\"ported\":{{\"was\":\"imp-proj-2\"}}}}'::jsonb),
+                    ({org_id}, 'clash-name', 'agent', 'sonnet', 'live', 'ported-clash', '{{\"ported\":{{\"was\":\"clash-name\"}}}}'::jsonb);
+             COMMIT;"
+        )).await.unwrap();
+        let imp_proj2_id: i64 = c.query_one("SELECT id FROM ot.agents WHERE org_id=$1 AND name='imp-proj-2'", &[&org_id]).await.unwrap().get(0);
+        c.execute(
+            "INSERT INTO ot.documents (uid, org_id, agent_id, node_name, title, body, format, bytes, at, presented_by, slug)
+             VALUES ('dclash0001', $1, $2, 'imp-proj-2', 'Clash Plan', 'body', 'markdown', 4, now() - interval '7 days', 'clash-name', 'clash-plan')",
+            &[&org_id, &imp_proj2_id],
+        ).await.unwrap();
+        let (lc1, gc1, xc1) = read_all("clash-plan", imp_proj2_id).await;
+        for row in [&lc1, &gc1, &xc1] {
+            assert_eq!(row["presented_by"], "clash-name");
+            assert_eq!(row["presenter_state"], "live", "a deleted project sharing the presenter's name must not mark the presenter deleted");
+            assert_eq!(row["presenter_tier"], "sonnet");
+        }
+        op(json!({ "op": "rename", "node": "clash-name", "name": "clash-name-2" })).await;
+        let (lc2, gc2, xc2) = read_all("clash-plan", imp_proj2_id).await;
+        for row in [&lc2, &gc2, &xc2] {
+            assert_eq!(row["presented_by"], "clash-name-2", "deleted project with same name must not block presenter rename");
+            assert_eq!(row["presenter_state"], "live");
+            assert_eq!(row["presenter_tier"], "sonnet");
+        }
+        }).await;
     }
 }

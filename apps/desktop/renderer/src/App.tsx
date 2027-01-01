@@ -165,6 +165,7 @@ import { MailboxIcon } from './dm/mailboxicon'
 import { ClassicMailboxToggle } from './dm/classictoggle'
 import { DmPanel } from './dm/DmPanel'
 import { INBOX_TITLE, onChatRequest, onMailViewRequest, setClassicMailbox, useClassicMailbox, userMailboxTitle } from './mailboxpref'
+import type { ComposerObject } from './canvas/composerobjects'
 import { DirList } from './forms'
 import { FolderPickerHost } from './picker'
 import { activeDocCount, ALL_TIERS, attentionPip, deskDpi, fmtCredits, formatCount, isOpenRouterTier, jumpKey, jumpTo, orgPxc, presenceOfPayload, primedRestartChip, setDeskDpi, syncProviderRegistries, TIER_LETTER, tierLabel, unicodeLength, usePolled } from './canvas/shared'
@@ -613,7 +614,11 @@ export default function App() {
   const [inboxJump, setInboxJump] = useState<(JumpReq & { peer?: string }) | null>(null)
   // "open this agent's chat": a reply sent on a presentation or a ticket asks
   // for it (mailboxpref.ts `replySentOnObject`, USER 2026-11-23 me0241bccf7b4)
-  const [chatAsk, setChatAsk] = useState<{ org: string; peer: string; seq: number; grant?: boolean } | null>(null)
+  const [chatAsk, setChatAsk] = useState<{ org: string; peer: string; seq: number; grant?: boolean; reply?: ComposerObject } | null>(null)
+  const chatAskSeq = useRef(0)
+  const handleOpenChatHandled = useCallback((seq: number) => {
+    setChatAsk((cur) => (cur?.seq === seq ? null : cur))
+  }, [])
   const [drawer, setDrawer] = useState(false)
   const [doomedOrg, setDoomedOrg] = useState<OrgListEntry | null>(null)   // org row pending deletion
   const [showDefaults, setShowDefaults] = useState(false)   // global new-org defaults
@@ -726,11 +731,11 @@ export default function App() {
       if (floating + (org ? 1 : 0) > 0) markDocketPath('attract', 'run_start', floating + (org ? 1 : 0))
     },
     show: (kind, id) => {
-      if (kind === 'inbox') { showInboxNow.current = true; setInboxJump(jumpTo(id)); setShowInbox(true); raisePinnedModal('inbox', slug) }
+      if (kind === 'inbox') { showInboxNow.current = true; setChatAsk(null); setInboxJump(jumpTo(id)); setShowInbox(true); raisePinnedModal('inbox', slug) }
       else { markDocketPath('attract'); showDocketNow.current = true; setDocketJump(jumpTo(id)); setShowDocket(true); raisePinnedModal('docket', slug) }
     },
     close: kind => {
-      if (kind === 'inbox') { showInboxNow.current = false; setShowInbox(false) }
+      if (kind === 'inbox') { showInboxNow.current = false; setShowInbox(false); setChatAsk(null) }
       else { markDocketPath('attract'); showDocketNow.current = false; setShowDocket(false) }
     },
   }), [slug])
@@ -745,7 +750,10 @@ export default function App() {
     // the reader the reply was typed in stays open: raisePinnedModal brings the chats in front of it (4.7.0-alpha.7,
     // coordinator ruling on USER m9e3fb5560658: a jump's target comes to the front and closes nothing)
     // `grant`: an inbox link's Open chat, which grants a user audience first when missing
-    setChatAsk({ org: slug, peer, seq: Date.now(), grant: opts?.grant })
+    // `reply`: pre-staged object reply (e.g. project presentation Reply -> presenting agent's chat)
+    const seq = Math.max(Date.now(), chatAskSeq.current + 1)
+    chatAskSeq.current = seq
+    setChatAsk({ org: slug, peer, seq, grant: opts?.grant, reply: opts?.reply })
     setInboxJump(null)
     setShowInbox(true)
     raisePinnedModal('inbox', slug)
@@ -1016,7 +1024,7 @@ export default function App() {
         setFocusAgentDesk(true); setFocusAgent(agentId)
       }
     } else {
-      setShowInbox(true); setInboxJump(jumpTo(notificationInboxTarget(nativeTarget))); raisePinnedModal('inbox', slug)
+      setChatAsk(null); setShowInbox(true); setInboxJump(jumpTo(notificationInboxTarget(nativeTarget))); raisePinnedModal('inbox', slug)
     }
     setNativeTarget(null)
   }, [nativeTarget, tree, slug, v3, viewMode])
@@ -1735,12 +1743,13 @@ export default function App() {
     }
   }
   const closeAccounts = () => { setShowAccounts(false); setAppSettingsTab(undefined); setAppSettingsTarget(null) }
-  const closeInbox = () => { setShowInbox(false); setInboxJump(null); refreshTree(slug) }
+  const closeInbox = () => { setShowInbox(false); setInboxJump(null); setChatAsk(null); refreshTree(slug) }
   const closeDocket = () => { setDocketJump(null); setShowDocket(false) }
   const closeOrgSettings = () => { setShowSettings(false); setSettingsInitialTab(undefined); setSettingsTarget(null); refreshTree(slug) }
   const openAccounts = () => toggleSurface('app-settings', showAccounts, setShowAccounts)
   const openInbox = () => {
     setInboxJump(null)
+    setChatAsk(null)
     toggleSurface('inbox', showInbox, setShowInbox)
   }
   const openDocket = () => toggleSurface('docket', showDocket, setShowDocket)
@@ -1758,7 +1767,7 @@ export default function App() {
     }
     setViewMode('canvas')
     setShowAccounts(false); setShowDefaults(false); setShowUsage(false); setShowUsageHistory(false); setShowChangelog(false)
-    setShowSettings(false); setShowGallery(false); setShowDocket(false); setShowInbox(false)
+    setShowSettings(false); setShowGallery(false); setShowDocket(false); setShowInbox(false); setChatAsk(null)
     if (target.kind === 'agent' && target.node && target.mention_id) {
       requestMentionHighlight(org, target.node, target.mention_id, target.event_id)
       setFocusAgentDesk(true); setFocusAgent(target.node)
@@ -1768,7 +1777,7 @@ export default function App() {
     } else if (target.kind === 'mail' && target.id && target.to) {
       requestMentionLanding(org, mention)
       if (target.to === 'user_inbox') {
-        setInboxJump(jumpTo(target.id)); setShowInbox(true); raisePinnedModal('inbox', org)
+        setChatAsk(null); setInboxJump(jumpTo(target.id)); setShowInbox(true); raisePinnedModal('inbox', org)
       } else setMailJump({ id: target.id, to: target.to, seq: jumpTo(target.id).seq })
     }
   }
@@ -1790,7 +1799,7 @@ export default function App() {
       { kind: 'usage', open: showUsage, close: () => setShowUsage(false), org: slug },
       { kind: 'usage-history', open: showUsageHistory, close: () => setShowUsageHistory(false), org: slug },
       { kind: 'changelog', open: showChangelog, close: () => setShowChangelog(false), org: slug },
-      { kind: 'inbox', open: showInbox, close: () => setShowInbox(false), org: slug },
+      { kind: 'inbox', open: showInbox, close: () => { setShowInbox(false); setInboxJump(null); setChatAsk(null) }, org: slug },
       { kind: 'docket', open: showDocket, close: () => setShowDocket(false), org: slug },
       { kind: 'gallery', open: showGallery, close: () => setShowGallery(false), org: slug },
       { kind: 'org-settings', open: showSettings, close: () => setShowSettings(false), org: slug },
@@ -1946,6 +1955,7 @@ export default function App() {
   const canvasOnDocket = useStableFn((keepOpen?: boolean) => toggleSurface('docket', showDocket, setShowDocket, keepOpen))
   const canvasOnPresentations = useStableFn((keepOpen?: boolean) => toggleSurface('gallery', showGallery, setShowGallery, keepOpen))
   const canvasOnInbox = useStableFn((jump: unknown, keepOpen?: boolean) => {
+    setChatAsk(null)
     if (jump === '@user' || keepOpen) {
       setInboxJump(null)
       setShowInbox(true)
@@ -2276,6 +2286,7 @@ export default function App() {
                     muted. Click opens the inbox either way. */}
                 <AskBell tree={tree} onOpen={() => {
                   setInboxJump(null)
+                  setChatAsk(null)
                   toggleSurface('inbox', showInbox, setShowInbox)
                 }} />
                 {/* the work docket sits beside the inbox (swapped with presented documents
@@ -2410,6 +2421,7 @@ export default function App() {
               )}
               {showInbox && (
                 <UserMailbox slug={slug} tree={tree} toast={toast} openChat={chatAsk?.org === slug ? chatAsk : null}
+                  onOpenChatHandled={handleOpenChatHandled}
                   refresh={() => refreshTree(slug)}
                   jumpTo={inboxJump?.id ?? null} jumpSeq={inboxJump?.seq} jumpPeer={inboxJump?.peer}
                   onAgentSettings={(id) => {
@@ -2423,6 +2435,7 @@ export default function App() {
                     closeIfCentred('inbox', () => {
                       setShowInbox(false)
                       setInboxJump(null)
+                      setChatAsk(null)
                     }, slug)
                     setFocusAgent(id)
                   }}
@@ -2433,14 +2446,14 @@ export default function App() {
                     // the mail the reader clicked from. A PINNED inbox is
                     // beside them rather than over them, so it stays.
                     closeIfCentred('inbox', () => {
-                      setShowInbox(false); setInboxJump(null)
+                      setShowInbox(false); setInboxJump(null); setChatAsk(null)
                     }, slug)
                     markDocketPath('link'); setDocketJump(jumpTo(item)); setShowDocket(true)
                     raisePinnedModal('docket', slug)
                   }}
                   onOpenDoc={(id) => {
                     closeIfCentred('inbox', () => {
-                      setShowInbox(false); setInboxJump(null)
+                      setShowInbox(false); setInboxJump(null); setChatAsk(null)
                     }, slug)
                     setDocJump(id)
                   }}
@@ -3256,7 +3269,8 @@ function useShellRefs(slug: string, tree: TreePayload | null, routes: {
  *  `openChat` asks the chats for one agent's chat (a reply sent on a
  *  presentation or a ticket); the classic mailbox has no such place. */
 export function UserMailbox(props: Parameters<typeof InboxPanel>[0] & {
-  openChat?: { peer: string; seq: number; grant?: boolean } | null
+  openChat?: { peer: string; seq: number; grant?: boolean; reply?: ComposerObject } | null
+  onOpenChatHandled?: (seq: number) => void
   /** the chat header's gear: open this agent's settings */
   onAgentSettings?: (agentId: string) => void
   /** the chat holding `jumpTo`, where the asker knew it (mailboxpref viewMailIn) */
@@ -3264,7 +3278,7 @@ export function UserMailbox(props: Parameters<typeof InboxPanel>[0] & {
 }) {
   const classic = useClassicMailbox()
   const toggle = <ClassicMailboxToggle />
-  const { openChat, onAgentSettings, jumpPeer, ...mail } = props
+  const { openChat, onOpenChatHandled, onAgentSettings, jumpPeer, ...mail } = props
   // "View in classic inbox" (USER 2026-11-25 ma79665bf7f2e): the same switch as the toggle, then the classic
   // mailbox's own reference jump to that mail (its folder, a cleared tag filter, a lookup outside the loaded
   // window, the not-found notice). Held only while the classic view shows, and given up to a newer outside jump.

@@ -54,6 +54,65 @@ pub const HISTORY_WINDOW: i64 = 200;
 pub const ASK_HISTORY_KEEP: i64 = 12;
 
 const AGENT_SQL: &str = r#"
+WITH target_a AS MATERIALIZED (
+  SELECT a.* FROM ot.agents a WHERE __AGENT_FILTER__
+),
+target_docs AS MATERIALIZED (
+  SELECT d.id, d.org_id, d.agent_id, d.slug, d.title, d.at, d.viewed_at, d.format, d.bytes, d.presented_by,
+         a.name AS a_name, a.kind AS a_kind, a.state AS a_state, a.tier AS a_tier,
+         a.created_at AS a_created_at, a.extra AS a_extra
+    FROM target_a a
+    CROSS JOIN LATERAL (
+      SELECT id, org_id, agent_id, slug, title, at, viewed_at, format, bytes, presented_by
+        FROM ot.documents
+       WHERE agent_id = a.id AND NOT dismissed
+       ORDER BY at DESC, id DESC
+       LIMIT 20
+    ) d
+),
+matched_docs AS MATERIALIZED (
+  SELECT d.id, d.org_id, d.agent_id, d.slug, d.title, d.at, d.viewed_at, d.format, d.bytes, d.presented_by,
+         d.a_name, d.a_kind, d.a_state, d.a_tier,
+         p.id AS p_id, p.state AS p_state, p.tier AS p_tier
+    FROM target_docs d
+    LEFT JOIN ot.agents p
+      ON d.a_kind = 'project' AND d.presented_by IS NOT NULL
+     AND p.org_id = d.org_id AND p.name = d.presented_by
+     AND p.state <> 'deleted' AND p.kind = 'agent'
+     AND (p.created_at <= d.at
+          OR (d.a_extra ? 'ported' AND p.extra ? 'ported' AND p.created_at = d.a_created_at))
+),
+needed_names AS MATERIALIZED (
+  SELECT DISTINCT m.presented_by AS name
+    FROM matched_docs m
+   WHERE m.p_id IS NOT NULL
+),
+deleted_presenters AS MATERIALIZED (
+  SELECT del.name, max(coalesce(del.archived_at, del.created_at)) AS last_at
+    FROM ot.agents del
+   WHERE del.org_id = $1
+     AND del.kind = 'agent'
+     AND del.state = 'deleted'
+     AND EXISTS (SELECT 1 FROM needed_names)
+     AND del.name = ANY(ARRAY(SELECT name FROM needed_names))
+   GROUP BY del.name
+),
+docs_by_agent AS (
+  SELECT m.agent_id,
+         jsonb_agg(jsonb_build_object(
+           'id', m.slug, 'title', m.title, 'at', m.at, 'viewed_at', m.viewed_at,
+           'format', m.format, 'bytes', m.bytes, 'node', m.a_name,
+           'presented_by', CASE WHEN m.a_kind = 'agent' THEN m.a_name ELSE coalesce(m.presented_by, m.a_name) END,
+           'presenter_tier', CASE WHEN m.a_kind = 'agent' THEN CASE WHEN m.a_state <> 'deleted' THEN m.a_tier ELSE NULL END
+                                  WHEN m.p_id IS NOT NULL AND del.name IS NULL THEN m.p_tier ELSE NULL END,
+           'presenter_state', CASE WHEN m.a_kind = 'agent' THEN m.a_state
+                                   WHEN m.p_id IS NOT NULL AND del.name IS NULL THEN coalesce(m.p_state, 'deleted') ELSE 'deleted' END
+         ) ORDER BY m.at DESC, m.id DESC) AS x_docs
+    FROM matched_docs m
+    LEFT JOIN deleted_presenters del
+      ON m.p_id IS NOT NULL AND del.name = m.presented_by AND del.last_at >= m.at
+   GROUP BY m.agent_id
+)
 SELECT a.id, (to_jsonb(a) - 'extra') || jsonb_build_object(
   'x_mail_pending', (SELECT count(*) FROM ot.mail m
                       WHERE ((m.sender NOT LIKE '@org:%' AND m.sender NOT LIKE '@net:%' AND COALESCE(m.ev->>'variant','') <> 'runtime.external_unroutable' AND m.extra->>'transfer_failure' IS NULL) OR NOT EXISTS (SELECT 1 FROM ot.orgs inbox_org WHERE inbox_org.id=m.org_id AND inbox_org.settings->'org_inbox_enabled'='false'::jsonb)) AND m.recipient_agent_id = a.id AND m.state IN __UNREAD_STATES__),
@@ -73,17 +132,22 @@ SELECT a.id, (to_jsonb(a) - 'extra') || jsonb_build_object(
                (SELECT id, started_at, ended_at, cost_usd, ms, toks, denials, approvals, killed, estimated, cost_source
                   FROM ot.turns WHERE agent_id = a.id AND kind = 'turn' ORDER BY id DESC LIMIT 8) t),
   'x_docs_count', (SELECT count(*) FROM ot.documents d WHERE d.agent_id = a.id AND NOT d.dismissed),
-  'x_docs', (SELECT coalesce(jsonb_agg(jsonb_build_object('id', d.slug, 'title', d.title, 'at', d.at, 'viewed_at', d.viewed_at,
-                     'format', d.format, 'bytes', d.bytes, 'node', a.name,
-                     'presented_by', coalesce(d.presented_by, a.name)) ORDER BY d.at DESC, d.id DESC), '[]'::jsonb)
-               FROM (SELECT * FROM ot.documents WHERE agent_id = a.id AND NOT dismissed ORDER BY at DESC, id DESC LIMIT 20) d),
+  'x_docs', coalesce(da.x_docs, '[]'::jsonb),
   'x_ask', (SELECT to_jsonb(k) FROM (SELECT * FROM ot.asks WHERE agent_id = a.id
                ORDER BY (status = 'open') DESC, id DESC LIMIT 1) k),
   'x_dnd', ot.agent_dnd(a.id),
   'x_extra', a.extra
 ) AS raw
-FROM ot.agents a
+FROM target_a a
+LEFT JOIN docs_by_agent da ON da.agent_id = a.id
 "#;
+
+#[nolog]
+fn agent_sql(filter: &str) -> String {
+    AGENT_SQL
+        .replace("__AGENT_FILTER__", filter)
+        .replace("__UNREAD_STATES__", crate::domain::mail::UNREAD_STATES)
+}
 
 /// Raw rows for these agents (any state except deleted).
 #[logged]
@@ -97,8 +161,7 @@ pub async fn agents_in(client: &impl tokio_postgres::GenericClient, org_id: i64,
     if ids.is_empty() {
         return Ok(HashMap::new());
     }
-    let sql = format!("{AGENT_SQL} WHERE a.org_id = $1 AND a.id = ANY($2) AND a.state <> 'deleted'")
-        .replace("__UNREAD_STATES__", crate::domain::mail::UNREAD_STATES);
+    let sql = agent_sql("a.org_id = $1 AND a.id = ANY($2) AND a.state <> 'deleted'");
     let rows = client.query(&sql, &[&org_id, &ids]).await?;
     Ok(rows.into_iter().map(|r| (r.get::<_, i64>(0), r.get::<_, Value>(1))).collect())
 }
@@ -174,8 +237,7 @@ pub async fn pile_edges(client: &impl tokio_postgres::GenericClient, org_id: i64
 /// Every live agent of the org (the shared set's agent records).
 #[logged]
 pub async fn live_agents(client: &Client, org_id: i64) -> Result<HashMap<i64, Value>> {
-    let sql = format!("{AGENT_SQL} WHERE a.org_id = $1 AND a.state = 'live'")
-        .replace("__UNREAD_STATES__", crate::domain::mail::UNREAD_STATES);
+    let sql = agent_sql("a.org_id = $1 AND a.state = 'live'");
     let rows = client.query(&sql, &[&org_id]).await?;
     Ok(rows.into_iter().map(|r| (r.get::<_, i64>(0), r.get::<_, Value>(1))).collect())
 }
@@ -190,21 +252,15 @@ pub async fn retired_agents(
 ) -> Result<HashMap<i64, Value>> {
     let rows = match under {
         None => {
-            let sql = format!(
-                "{AGENT_SQL} WHERE a.org_id = $1 AND a.state IN ('archived','unrecoverable') ORDER BY a.id LIMIT 5000"
-            ).replace("__UNREAD_STATES__", crate::domain::mail::UNREAD_STATES);
+            let sql = agent_sql("a.org_id = $1 AND a.state IN ('archived','unrecoverable') ORDER BY a.id LIMIT 5000");
             client.query(&sql, &[&org_id]).await?
         }
         Some(None) => {
-            let sql = format!(
-                "{AGENT_SQL} WHERE a.org_id = $1 AND a.parent_id IS NULL AND a.state IN ('archived','unrecoverable') ORDER BY a.id LIMIT 5000"
-            ).replace("__UNREAD_STATES__", crate::domain::mail::UNREAD_STATES);
+            let sql = agent_sql("a.org_id = $1 AND a.parent_id IS NULL AND a.state IN ('archived','unrecoverable') ORDER BY a.id LIMIT 5000");
             client.query(&sql, &[&org_id]).await?
         }
         Some(Some(p)) => {
-            let sql = format!(
-                "{AGENT_SQL} WHERE a.org_id = $1 AND a.parent_id = $2 AND a.state IN ('archived','unrecoverable') ORDER BY a.id LIMIT 5000"
-            ).replace("__UNREAD_STATES__", crate::domain::mail::UNREAD_STATES);
+            let sql = agent_sql("a.org_id = $1 AND a.parent_id = $2 AND a.state IN ('archived','unrecoverable') ORDER BY a.id LIMIT 5000");
             client.query(&sql, &[&org_id, &p]).await?
         }
     };

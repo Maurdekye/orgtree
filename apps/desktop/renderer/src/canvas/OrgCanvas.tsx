@@ -6030,6 +6030,7 @@ function OrgCanvasView({ tree, op, slug, toast, mailEvt, onInbox, onDocket, onPr
           const close = () => list.close(id)
           return <MaybePortal key={`${slug}/${own}`}><AgentGalleryModal key={`${slug}/${own}`} slug={slug} nid={id}
             node={map.get(id)} toast={toast} pinKind={own} team={team}
+            presenterStateOf={(who) => map.get(who)?.state as 'live' | 'archived' | 'unrecoverable' | 'deleted' | undefined}
             onTeam={(next) => { if (next !== team) switchReaderScope(id, next) }}
               initialDocument={readerDoc[own]?.id} initialLoaded={readerDoc[own]?.loaded}
               onShown={document => noteReaderShown(own, document)}

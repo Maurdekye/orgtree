@@ -18,6 +18,7 @@ import { objectReplyContext, replyWire, storeReplies, readReplies } from '../src
 import { AgentDocketView } from '../src/canvas/docket'
 import { captureSelectionComposer } from '../src/canvas/selectioncomposer'
 import { captureObjectActions } from '../src/canvas/composerobjects'
+import { onChatRequest, setClassicMailbox } from '../src/mailboxpref'
 import { selectionSnapshot } from '../src/replySelection'
 import { resetStaffingOptionsForTests } from '../src/canvas/staffingoptions'
 import type { CanvasNode } from '../src/canvas/shared'
@@ -156,8 +157,12 @@ test('agent desk: ticket and presentation cards/links stage exact reply identiti
   assert.deepEqual((sent!.replies as Record<string, unknown>[]).map(r => [r.kind, r.kind === 'work_item' ? r.slug : r.id]), [['work_item', 'ticket'], ['document', 'plan']])
 })
 
-test('project desk: presentation and ticket targets survive an ordinary send and a broadcast', async t => {
-  const org = 'objects-project', { server, writes } = backend(t, org), member = node('member'), project = node('team', { kind: 'project', tier: 'project', children: [member] })
+test('project desk: presentation Reply routes to the presenting agent while ticket targets survive ordinary send and broadcast', async t => {
+  setClassicMailbox(false)
+  t.after(() => setClassicMailbox(false))
+  const org = 'objects-project', { server, writes } = backend(t, org), member = node('member')
+  const projectDoc = { id: 'plan', title: 'Presentation plan', node: 'team', presented_by: 'member', presenter_state: 'live' as const, at: '2026-10-22T10:00:00Z' }
+  const project = node('team', { kind: 'project', tier: 'project', children: [member], documents: [projectDoc] })
   server.workItems = [{ ...item, owner: { node: 'member', generation: 1 } }]
   // A project's Docket is the member-owned subtree, not work owned by the
   // project id. Match the page above instead of the single-agent fallback.
@@ -168,22 +173,35 @@ test('project desk: presentation and ticket targets survive an ordinary send and
     return {work:{own:hasWork,team:hasWork},presented:{own:false,team:false}}
   }
   member.parent = 'team'
+  const chatAsks: { org: string; peer: string; reply?: { kind: string; id: string; sender?: string } }[] = []
+  const stopChats = onChatRequest((o, peer, opts) => { chatAsks.push({ org: o, peer, reply: opts?.reply }) })
+  t.after(stopChats)
   const tree = { slug: org, roots: [project], watchdogs: [], slot_leases: [] } as unknown as TreePayload
   const view = await mountView(<Wrapper org={org}><ProjectDesk node={project} slug={org} tree={tree}
     map={new Map([[project.id, project], [member.id, member]])} op={async () => ({})} toast={noop}
     refs={{ world: { org }, onOpen: noop }} onJump={noop} onOpenDoc={noop} /></Wrapper>, el => el)
   t.after(() => view.unmount()); await settle()
   const box = view.el.querySelector<HTMLTextAreaElement>('.project-composer textarea')!
-  await stage(view.el.querySelector('[data-doc-id="plan"]')!, box)
+  // Presentation Mention still inserts into the project composer; presentation Reply opens the presenting agent's chat.
+  const docCard = view.el.querySelector('[data-doc-id="plan"]')!
+  await fill(box, 'before after', 7)
+  await right(docCard)
+  assert.deepEqual(labels().slice(0, 2), ['Mention', 'Reply'])
+  await choose('Mention')
+  assert.equal(box.value.startsWith('before @doc:'), true)
+  await right(docCard); await choose('Reply')
   assert.equal(writes.length, 0)
-  await inAct(async () => { box.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await flush(10) })
-  assert.deepEqual(writes.find(w => w.url.endsWith('/message'))?.body.targets, [{ kind: 'document', org, id: 'plan' }])
-  // The docket tab owns the same composer as the other project tabs.
+  assert.equal(view.el.querySelector('.reply-preview.reply-preview-composing'), null, 'presentation Reply never stages into the project composer')
+  assert.deepEqual(chatAsks, [{ org, peer: 'member', reply: { kind: 'document', org, id: 'plan', title: 'Presentation plan', sender: 'member', presenterState: 'live' } }])
+  // The docket tab owns the same composer as the other project tabs: ticket targets still send and broadcast.
   const tab = view.el.querySelector<HTMLButtonElement>('[data-tab="docket"]')!
   await inAct(async () => { tab.click(); await flush(10) }); await settle()
   const row = view.el.querySelector('.docket-row')
   // Team items are owned by its member.
   if (row) {
+    await stage(row, box)
+    await inAct(async () => { box.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await flush(10) })
+    assert.deepEqual(writes.find(w => w.url.endsWith('/message'))?.body.targets, [{ kind: 'work_item', org, slug: 'ticket' }])
     await stage(row, box)
     await inAct(async () => { view.el.querySelector<HTMLButtonElement>('.cc-broadcast-toggle')!.click(); await flush(3) })
     await inAct(async () => { view.el.querySelector<HTMLButtonElement>('.project-composer .cc-send')!.click(); await flush(10) })

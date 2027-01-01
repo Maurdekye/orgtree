@@ -211,12 +211,13 @@ type DeskDoc = ReturnType<typeof recentDocumentChips>[number]
 /** The presented-documents strip under the header (FR-03): one card per
  *  recent presentation. The agent desk passes its own documents, the
  *  project desk its subtree's; the strip itself is the same. */
-export function DeskDocsStrip({ slug, docs, toast, onOpen, onReply, replyLabel }: {
+export function DeskDocsStrip({ slug, docs, toast, onOpen, onReply, canReply, replyLabel }: {
   slug: string
   docs: DeskDocs
   toast: ToastFn
   onOpen: (id: string) => void
   onReply?: (doc: DeskDoc) => void
+  canReply?: (doc: DeskDoc) => boolean
   replyLabel?: string
 }) {
   return (
@@ -224,7 +225,7 @@ export function DeskDocsStrip({ slug, docs, toast, onOpen, onReply, replyLabel }
       {recentDocumentChips(docs).map((d) => (
         <PresentationCard key={d.id} slug={slug} doc={d} toast={toast}
           className="doc-badge" direct onOpen={onOpen}
-          onReply={onReply ? () => onReply(d) : undefined} replyLabel={replyLabel}>
+          onReply={onReply && (!canReply || canReply(d)) ? () => onReply(d) : undefined} replyLabel={replyLabel}>
           <DocIcon fontSize="inherit" /><span>{d.title}</span>
         </PresentationCard>
       ))}

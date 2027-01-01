@@ -28,8 +28,11 @@ import { useAgentNavRegistry } from './agentnav'
 import type { AgentNavMenu } from './agentnav'
 import { objectTooltipProps } from './objecttooltip'
 import { captureObjectActions } from './composerobjects'
+import type { ComposerObject } from './composerobjects'
 
-export interface DocMeta { id: string; title: string; at: string; viewed_at?: string | null; format?: 'markdown' | 'html'; bytes?: number; node?: string; presented_by?: string; presenter_tier?: string | null }
+export type PresenterState = 'live' | 'archived' | 'unrecoverable' | 'deleted'
+
+export interface DocMeta { id: string; title: string; at: string; viewed_at?: string | null; format?: 'markdown' | 'html'; bytes?: number; node?: string; presented_by?: string; presenter_tier?: string | null; presenter_state?: PresenterState }
 
 /** The tree feed is newest first. Both compact surfaces show its first four
  *  presented documents; sent files belong to the separate deliveries feed. */
@@ -37,7 +40,35 @@ export function recentDocumentChips(docs: readonly DocMeta[]): DocMeta[] {
   return docs.slice(0, 4)
 }
 
-export interface LoadedDoc { node_state?: 'live' | 'archived' | 'unrecoverable' | 'deleted'; tier?: string | null; presented_by?: string; presenter_tier?: string | null; title: string; node: string; at: string; body: string; format?: 'markdown' | 'html'; bytes?: number }
+export interface LoadedDoc { node_state?: PresenterState; tier?: string | null; presented_by?: string; presenter_tier?: string | null; presenter_state?: PresenterState; title: string; node: string; at: string; body: string; format?: 'markdown' | 'html'; bytes?: number }
+
+/** Who a reply to a presentation goes to: ALWAYS the presenting agent, never
+ *  the project it was presented under (USER 2027-01-01 m5cafae88dfb7). Returns
+ *  null when the card is evicted, has no valid agent name, or is a project
+ *  presentation with no presenting agent recorded. */
+export function presentationReplyTarget(doc: {
+  node?: string | null
+  presented_by?: string | null
+  tier?: string | null
+  node_state?: PresenterState | null
+  presenter_state?: PresenterState | null
+  evicted?: boolean
+}, fallbackState?: (id: string) => PresenterState | string | undefined): {
+  recipient: string
+  live: boolean
+  state: PresenterState | undefined
+} | null {
+  if (doc.evicted) return null
+  const node = doc.node || ''
+  const by = doc.presented_by || ''
+  const project = doc.tier === 'project' || (Boolean(by) && Boolean(node) && by !== node)
+  const recipient = project ? (by && by !== node ? by : '') : (by || node)
+  if (!recipient || recipient.startsWith('@')) return null
+  const rawState = doc.presenter_state
+    ?? (project ? (fallbackState?.(recipient) as PresenterState | undefined) : (doc.node_state ?? undefined))
+  const state: PresenterState | undefined = rawState ?? undefined
+  return { recipient, live: state === 'live', state }
+}
 
 /** Reuse the ticket Owner action's canonical node menu, focus gate and tooltip.
  * The owning surface reads the shared window registry at menu-open time. */
@@ -77,7 +108,7 @@ export function downloadDocMarkdown(el: Element | null, slug: string, docId: str
  *  entry is an action that surface already has; a surface without one (no
  *  reader, no dismiss) passes nothing for it and the entry is absent. */
 export function presentationMenu(el: Element | null, slug: string,
-  doc: { id: string; title: string; format?: 'markdown' | 'html'; evicted?: boolean; node?: string; presented_by?: string },
+  doc: { id: string; title: string; format?: 'markdown' | 'html'; evicted?: boolean; node?: string; presented_by?: string; tier?: string | null; node_state?: PresenterState; presenter_state?: PresenterState },
   acts: {
     open?: () => void
     openLabel?: string
@@ -91,11 +122,17 @@ export function presentationMenu(el: Element | null, slug: string,
   const html = doc.format === 'html'
   const gone = Boolean(doc.evicted)
   const composer = acts.composer ?? captureObjectActions(el, refToken({ kind: 'doc', org: slug, id: doc.id }))
+  const replyInfo = presentationReplyTarget(doc)
+  const replyObj: ComposerObject = {
+    kind: 'document', org: slug, id: doc.id, title: doc.title,
+    sender: replyInfo?.recipient,
+    ...(replyInfo?.state ? { presenterState: replyInfo.state } : {}),
+  }
   const entries: MenuEntry[] = []
   if (composer.mention && !gone) entries.push({ label: 'Mention', onSelect: composer.mention })
-  if (composer.reply && !gone) entries.push({ label: 'Reply', onSelect: () => composer.reply!({
-    kind: 'document', org: slug, id: doc.id, title: doc.title, sender: doc.node,
-  }) })
+  if (composer.reply && !gone && (!composer.canReply || composer.canReply(replyObj))) {
+    entries.push({ label: 'Reply', onSelect: () => composer.reply!(replyObj) })
+  }
   if (acts.open) entries.push({ label: acts.openLabel ?? 'Open reader', onSelect: acts.open })
   if (html && !gone) {
     entries.push({
@@ -131,7 +168,7 @@ export function presentationMenu(el: Element | null, slug: string,
 /** The same activation in the canvas chips and titled desk cards. Markdown
  *  and HTML both open the owning agent collection; the preview is inside it. */
 export function PresentationCard({ slug, doc, onOpen, onReply, replyLabel, className, children, compact = false, toast, inert = false, direct = false }: {
-    slug: string; doc: Pick<DocMeta, 'id' | 'title' | 'format' | 'node' | 'presented_by'> & { at?: string; viewed_at?: string | null }; onOpen: (id: string) => void
+    slug: string; doc: Pick<DocMeta, 'id' | 'title' | 'format' | 'node' | 'presented_by' | 'presenter_state'> & { at?: string; viewed_at?: string | null; tier?: string | null; node_state?: PresenterState }; onOpen: (id: string) => void
   onReply?: () => void
   replyLabel?: string
   className: string; children: ReactNode; compact?: boolean
@@ -488,5 +525,5 @@ export function DocReader({ slug, docId, toast, close, refs,
   </PinFrame>
   return <AgentGalleryModal key={`${slug}/${doc.node}`} slug={slug} nid={doc.node}
     toast={toast} close={close} refs={refs} initialDocument={docId} initialLoaded={doc}
-    selectedRow={{...doc, id:docId, evicted:false, node_state:doc.node_state ?? 'deleted', tier:doc.tier ?? null}} pinKind={pinKind} />
+    selectedRow={{...doc, id:docId, evicted:false, node_state:doc.node_state ?? 'deleted', tier:doc.tier ?? null, presenter_tier:doc.presenter_tier ?? null, presenter_state:doc.presenter_state}} pinKind={pinKind} />
 }

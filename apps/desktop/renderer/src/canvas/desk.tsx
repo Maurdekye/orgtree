@@ -153,7 +153,7 @@ import { AgentTeamView, liveTeamCount } from './team'
 import { DogChip, useDeskDogs, useDogRoute } from './deskdogs'
 import { WatchdogGroup, WATCHDOG_CARD_LIMIT } from './watchdoggroup'
 import { AgentSlotChips } from './slotchips'
-import { PresentationCard, recentDocumentChips } from './docs'
+import { PresentationCard, presentationReplyTarget, recentDocumentChips, type PresenterState } from './docs'
 import { useDocumentRef } from './docrefs'
 import { buildNodeFacts } from './docket'
 import { AgentDirectoryProvider, AgentName, ProjectLink, TierChip, agentFactsSig, nodeTierOf, useAgentDirectory } from './identity'
@@ -3647,10 +3647,11 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
   // an archived agent still RECEIVES mail (user ruling) — it queues in its
   // inbox and gets acted on at rehire; only unrecoverable nodes refuse
   const canMail = !staleIdentity && (live || node.state === 'archived')
-  const replyToPresentation = (doc: { id: string; title: string }) => {
+  const replyToPresentation = (doc: { id: string; title: string; node?: string; presented_by?: string; tier?: string | null }) => {
+    const sender = presentationReplyTarget(doc)?.recipient ?? doc.presented_by ?? doc.node ?? node.id
     const source = replyFromRow(slug, node.id, node.generation ?? 0, { event_id: `doc:${doc.id}` }, `document: ${doc.title}`)
     if (!source || !canMail) return
-    try { setReplyTargets(appendReplyTarget(replyTargets, { ...source, sender: node.id, docId: doc.id })) }
+    try { setReplyTargets(appendReplyTarget(replyTargets, { ...source, sender, docId: doc.id })) }
     catch (e) { toast([String((e as Error).message)]); return }
     requestAnimationFrame(() => taRef.current?.focus({ preventScroll: true }))
   }
@@ -4626,6 +4627,7 @@ function DeskChatInner({ node: baseNode, map, op, slug, toast, onLineage: lineag
             team={teamPresented} onTeam={setTeamPresented}
             showRetired={showRetiredPresented} onShowRetired={setShowRetiredPresented}
             onFocusAgent={onJump} refs={deskRefs}
+            presenterStateOf={(id) => map.get(id)?.state as PresenterState | undefined}
             onReplyToDoc={canMail ? (d) => replyToPresentation(d) : undefined}
             onChanged={() => refresh(true)} /> : <div className="dim pad" role="status">Loading presentations…</div>}
         </div>

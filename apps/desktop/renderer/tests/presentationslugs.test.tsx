@@ -273,7 +273,7 @@ test('§9 right-clicking an old @doc:<org>/<uid> link mentions, copies, replies 
   assert.equal(box.value, `@doc:${org}/weekly-status `, 'Mention inserts the readable slug reference')
   await rightClick(chip)
   await inAct(async () => { menuItem('Reply')!.click(); await tick() })
-  assert.deepEqual(replied, [{ kind: 'document', org, id: 'weekly-status', title: 'Weekly status', sender: 'writer' }])
+  assert.deepEqual(replied, [{ kind: 'document', org, id: 'weekly-status', title: 'Weekly status', sender: 'writer', presenterState: 'live' }])
   await rightClick(chip)
   await inAct(async () => { menuItem('Open reader')!.click(); await tick() })
   assert.deepEqual(opened, ['weekly-status'])

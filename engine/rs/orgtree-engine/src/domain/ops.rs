@@ -2780,6 +2780,9 @@ async fn rehire(engine: &Arc<Engine>, org: &Arc<OrgHandle>, tx: &Transaction<'_>
         fx.mailboxes.extend(super::lifecycle::record(tx, org.id, "retool", &actor.label(), Some(n.id), &json!({ "notice": notice })).await?);
     }
     fx.agents.insert(n.id);
+    if !n.project() {
+        touch_presented_projects(tx, org.id, &[n.id], fx).await?;
+    }
     if let Some(p) = &parent {
         fx.agents.insert(p.id);
     }
@@ -2951,6 +2954,7 @@ async fn retire(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: 
     .await?;
     fx.agents.insert(n.id);
     fx.agents.extend(kids.iter().copied());
+    touch_presented_projects(tx, org.id, &ids, fx).await?;
     if let Some(p) = n.parent {
         fx.agents.insert(p);
     }
@@ -3002,6 +3006,7 @@ async fn dissolve(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req
     fx.dogs_off.extend(crate::runtime::watchdogs::pause_owned(tx, &done).await?);
     event(tx, org.id, "dissolve", actor, Some(n.id), json!({ "node": n.name, "nodes": done.len() }), fx).await?;
     fx.agents.extend(done.iter().copied());
+    touch_presented_projects(tx, org.id, &done, fx).await?;
     if let Some(p) = n.parent {
         fx.agents.insert(p);
     }
@@ -3050,6 +3055,7 @@ async fn delete(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: 
     fx.dogs_off.extend(gone.iter().map(|r| r.get::<_, i64>(0)));
     event(tx, org.id, "delete", actor, Some(n.id), json!({ "node": n.name, "nodes": ids.len() }), fx).await?;
     fx.agents.extend(ids.iter().copied());
+    touch_presented_projects(tx, org.id, &ids, fx).await?;
     if let Some(p) = n.parent {
         fx.agents.insert(p);
     }
@@ -3220,6 +3226,40 @@ async fn rename(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: 
     tx.execute("UPDATE ot.watchdogs SET target = $3 WHERE org_id = $1 AND kind IN ('activity', 'fair_queue', 'slot', 'project_listener', 'listener_watch') AND target = $2",
         &[&org.id, &n.name, &new])
         .await?;
+    // Presentations submitted under a project store the presenting agent's name in
+    // `presented_by`. Keep that attribution on the renamed agent so replies follow
+    // the rename and cannot later land on a different agent reusing the old name,
+    // without touching historical docs left by an earlier deleted agent or a
+    // pre-fix renamed presenter of that name.
+    if !n.project() {
+        let docs = tx
+            .query(
+                "WITH me AS (
+                   SELECT created_at, (extra ? 'ported') AS ported FROM ot.agents WHERE id = $4
+                 ),
+                 del AS (
+                   SELECT max(coalesce(archived_at, created_at)) AS last_at
+                     FROM ot.agents
+                    WHERE org_id = $1 AND name = $2 AND kind = 'agent' AND state = 'deleted'
+                 )
+                 UPDATE ot.documents d SET presented_by = $3
+                   FROM me, del
+                  WHERE d.org_id = $1 AND d.presented_by = $2
+                    AND (del.last_at IS NULL OR del.last_at < d.at)
+                    AND (me.created_at <= d.at OR (me.ported AND EXISTS (
+                          SELECT 1 FROM ot.agents a
+                           WHERE a.id = d.agent_id AND a.extra ? 'ported' AND me.created_at = a.created_at
+                        )))
+                 RETURNING d.agent_id",
+                &[&org.id, &n.name, &new, &n.id],
+            )
+            .await?;
+        for r in docs {
+            if let Some(pid) = r.get::<_, Option<i64>>(0) {
+                fx.agents.insert(pid);
+            }
+        }
+    }
     event(tx, org.id, "rename", actor, Some(n.id), json!({ "was": n.name, "node": new }), fx).await?;
     fx.agents.insert(n.id);
     fx.reconfigure.push(n.id);
@@ -3230,6 +3270,28 @@ async fn rename(org: &Arc<OrgHandle>, tx: &Transaction<'_>, actor: &Actor, req: 
         extra: Some(json!({ "was": n.name })),
     });
     Ok(json!({ "renamed": true, "was": n.name, "node": new }))
+}
+
+/// Projects holding non-dismissed presentations attributed to these agents
+/// cache `presenter_state` in their tree `x_docs`, so refresh them on state changes.
+#[logged]
+async fn touch_presented_projects(tx: &Transaction<'_>, org_id: i64, ids: &[i64], fx: &mut Effects) -> Result<()> {
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let rows = tx
+        .query(
+            "SELECT DISTINCT d.agent_id FROM ot.documents d
+               JOIN ot.agents a ON a.org_id = d.org_id AND a.name = d.presented_by
+              WHERE d.org_id = $1 AND NOT d.dismissed AND d.agent_id IS NOT NULL
+                AND a.id = ANY($2) AND a.kind = 'agent' AND d.agent_id <> a.id",
+            &[&org_id, &ids],
+        )
+        .await?;
+    for r in rows {
+        fx.agents.insert(r.get(0));
+    }
+    Ok(())
 }
 
 /// Replace a project's description, the standing charter of every agent

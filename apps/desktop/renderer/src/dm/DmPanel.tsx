@@ -84,7 +84,7 @@ import { useDndRecipients } from '../nodemetadata'
 import type { UrgentAgentMail } from '../canvas/dnd'
 import type { LocateMail } from '../canvas/mailreply'
 import { resolveRef } from '../canvas/reflinks'
-import { readDraftList, readDraftUrgent, writeComposerDraft, writeDraftList, writeDraftUrgent } from '../composerdrafts'
+import { readComposerDraft, readDraftList, readDraftUrgent, writeComposerDraft, writeDraftList, writeDraftUrgent } from '../composerdrafts'
 import { openSettingsAt } from '../canvas/settingskit'
 import { ListAge } from '../canvas/listage'
 import { SenderChip } from '../canvas/senderchip'
@@ -184,7 +184,9 @@ export interface DmPanelProps {
    *  (View in chat, mailboxpref viewMailIn) */
   jumpPeer?: string
   /** open the chat with this agent; a new `seq` is a new request */
-  openChat?: { peer: string; seq: number; grant?: boolean } | null
+  openChat?: { peer: string; seq: number; grant?: boolean; reply?: ComposerObject } | null
+  /** called once `openChat` has been consumed so reopening the panel cannot replay it */
+  onOpenChatHandled?: (seq: number) => void
   /** back from the classic mailbox (its toggle): reopen the chat that was open, or none, and choose nothing afresh */
   resume?: boolean
   onFocusAgent?: (agentId: string) => void
@@ -286,7 +288,7 @@ const remember = (slug: string, peer: string | null): void => {
   } catch { /* kept in heldOpen */ }
 }
 
-export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, jumpPeer, openChat, resume,
+export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, jumpPeer, openChat, onOpenChatHandled, resume,
   onFocusAgent, onAgentSettings, onViewClassic, refs, headerActions }: DmPanelProps) {
   const nodes = useMemo(() => dmNodes(tree), [tree])
   // ⚠ THE SAME READS THE CLASSIC MAILBOX MAKES, nothing more: the pushed inbox
@@ -436,11 +438,15 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
   // when that chat is gone, the one holding the oldest thing that waits on the
   // user (the classic mailbox opens on its oldest unread mail), else none.
   // A jump or an Open chat request names its own chat and wins.
+  // Tracks the last consumed `openChat` for this mount+org so clearing the parent's
+  // one-shot `openChat` request cannot let the first-open default picker race an
+  // in-flight audience grant inside `startChat`.
+  const openedChat = useRef<{ slug: string; seq: number } | null>(null)
   const opened = useRef<string | null>(null)
   useEffect(() => {
     if (!box || opened.current === slug) return
     opened.current = slug
-    if (sel || jumpTo || openChat) return
+    if (sel || jumpTo || openChat || openedChat.current?.slug === slug) return
     let oldest: { peer: string; at: string } | null = null
     for (const c of chats) {
       const first = c.entries.find(e => e.unread)
@@ -608,29 +614,50 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
     if (picking === 'open' || fwdSweep === 'open') listRows.current?.setAttribute('inert', '')
     else listRows.current?.removeAttribute('inert')
   }, [picking, fwdSweep])
-  const startChat = useCallback((id: string) => {
+  const [stagedReply, setStagedReply] = useState<{ peer: string; object: ComposerObject; seq: number } | null>(null)
+  const stageSeq = useRef(0)
+  const stageReplyFor = useCallback((peer: string, object: ComposerObject) => {
+    const key = dmDraftKey(slug, peer)
+    const prev = readComposerDraft(key)
+    writeComposerDraft(key, {
+      text: prev?.text ?? '',
+      attached: prev?.attached ?? [],
+      object,
+      selections: prev?.selections,
+      notice: prev?.notice,
+    })
+    setStagedReply({ peer, object, seq: ++stageSeq.current })
+  }, [slug])
+  const startChat = useCallback((id: string, reply?: ComposerObject) => {
     closePicker()
     const node = nodes.get(id)
     const has = chats.find(c => c.peer === id)
+    const open = () => {
+      if (reply) stageReplyFor(id, reply)
+      select(id)
+    }
     // it can already write to the user, or cannot be written to: just open it
-    if (!node || node.state !== 'live' || has?.grant || has?.topLevel || has?.inherited) { select(id); return }
+    if (!node || node.state !== 'live' || has?.grant || has?.topLevel || has?.inherited) { open(); return }
     audienceAction(slug, 'grant', id)
-      .then(() => { setAudBump(n => n + 1); refresh?.(); select(id) })
+      .then(() => { setAudBump(n => n + 1); refresh?.(); open() })
       .catch((e: Error) => toast([`could not open a chat with ${id}: ${e.message}`]))
-  }, [nodes, chats, slug, select, refresh, toast, closePicker])
+  }, [nodes, chats, slug, select, refresh, toast, closePicker, stageReplyFor])
 
   // a request from outside to open one agent's chat. With `grant` (an inbox link's Open chat, USER
   // 2026-11-25 ma84dfc37f5a6) it is New chat's path: a target without a user audience is granted one
   // first, and a refused grant shows its error and opens nothing. It waits for the audiences read: before
   // it, the chats cannot tell who already holds an audience, and a panel opened by the request has none
-  const openedChat = useRef<number | null>(null)
   useEffect(() => {
-    if (!openChat || openedChat.current === openChat.seq) return
+    if (!openChat || (openedChat.current?.slug === slug && openedChat.current.seq === openChat.seq)) return
     if (openChat.grant && grants === null) return
-    openedChat.current = openChat.seq
-    if (openChat.grant) startChat(openChat.peer)
-    else select(openChat.peer)
-  }, [openChat, select, startChat, grants])
+    openedChat.current = { slug, seq: openChat.seq }
+    onOpenChatHandled?.(openChat.seq)
+    if (openChat.grant) startChat(openChat.peer, openChat.reply)
+    else {
+      if (openChat.reply) stageReplyFor(openChat.peer, openChat.reply)
+      select(openChat.peer)
+    }
+  }, [openChat, slug, select, startChat, grants, stageReplyFor, onOpenChatHandled])
 
   // approving a request is the existing grant; it rejects when the engine refuses
   const approve = useCallback((peer: string) =>
@@ -767,6 +794,9 @@ export function DmPanel({ slug, tree, toast, refresh, close, jumpTo, jumpSeq, ju
                   }}
                   reactionsOf={mailReactions.reactionsOf}
                   onReact={mailReactions.toggle}
+                  stagedReply={stagedReply?.peer === current.peer ? stagedReply : null}
+                  onStagedReplyApplied={(seq) => setStagedReply(cur => cur?.seq === seq ? null : cur)}
+                  onOpenPresentationReply={(recipient, target) => startChat(recipient, target)}
                   onChanged={() => { setReadBump(n => n + 1); refresh?.() }} />
               : <div className="dm-none">
                   <ChatBubbleIcon fontSize="inherit" />
@@ -955,7 +985,7 @@ function DmStanding({ chat, onFocusAgent }: { chat: DmChat; onFocusAgent?: (id: 
 }
 
 function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, flash, onFlash, writing, ownPages, hasMore, loadingMore, loadingOlder, historyMark,
-  onLoadMore, historyError, onRetryHistory, onClose, onCloseHover, onApprove, onAgentSettings, onViewClassic, onForward, readNow, onMarkRead, markReadSeq, onDelete, onUnsend, reactionsOf, onReact, onChanged }: {
+  onLoadMore, historyError, onRetryHistory, onClose, onCloseHover, onApprove, onAgentSettings, onViewClassic, onForward, readNow, onMarkRead, markReadSeq, onDelete, onUnsend, reactionsOf, onReact, stagedReply, onStagedReplyApplied, onOpenPresentationReply, onChanged }: {
   slug: string; tree: TreePayload; chat: DmChat; nodes: Map<string, DmNode>
   toast: ToastFn; refs: RefRoutes
   onFocusAgent?: (id: string) => void
@@ -990,6 +1020,9 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
   onUnsend: (nid: string, mid: string) => Promise<RetractResult>
   reactionsOf?: (m: { id?: string; reactions?: MailReaction[] }) => readonly MailReaction[] | undefined
   onReact?: (m: { id?: string; reactions?: MailReaction[] }, emoji: string, currentlyMine: boolean) => void
+  stagedReply?: { peer: string; object: ComposerObject; seq: number } | null
+  onStagedReplyApplied?: (seq: number) => void
+  onOpenPresentationReply?: (recipient: string, target: ComposerObject) => void
   onChanged: () => void
 }) {
   const peer = chat.peer
@@ -1072,6 +1105,21 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
     [project, peer, castTo.length])
   const unheard = !!project && !megaphone
     && !inboxListened(peer, tree.watchdogs ?? [], listenersLive(nodes as unknown as ReadonlyMap<string, CanvasNode>))
+  const stageObjectBox = useRef<((target: ComposerObject) => void) | null>(null)
+  useEffect(() => {
+    if (!stagedReply) return
+    stageObjectBox.current?.(stagedReply.object)
+    onStagedReplyApplied?.(stagedReply.seq)
+  }, [stagedReply, onStagedReplyApplied])
+  const projectPresentationRecipient = (target: ComposerObject): string | null => {
+    if (chat.kind !== 'project' || target.kind !== 'document') return null
+    const recipient = target.sender
+    if (!recipient || recipient.startsWith('@') || recipient === peer) return null
+    const targetNode = nodes.get(recipient)
+    if (targetNode?.kind === 'project') return null
+    const state = target.presenterState ?? targetNode?.state
+    return state === 'live' ? recipient : null
+  }
   const [replyError, setReplyError] = useState('')
   const boxRef = useRef<HTMLDivElement>(null)
   const addReply = (m: MailRow) => {
@@ -1943,6 +1991,15 @@ function DmConversation({ slug, tree, chat, nodes, toast, refs, onFocusAgent, fl
         {unheard && <InboxNoListeners project={peer} />}
         {canWrite
           ? <MailReplyBox key={peer} target={peer} slug={slug} toast={toast} objectActions broadcast={broadcast}
+              canObjectReply={chat.kind === 'project' ? (t) => t.kind !== 'document' || projectPresentationRecipient(t) !== null : undefined}
+              onObjectReply={chat.kind === 'project' && onOpenPresentationReply ? (t) => {
+                if (t.kind !== 'document') return false
+                const recipient = projectPresentationRecipient(t)
+                if (!recipient) return true
+                onOpenPresentationReply(recipient, { ...t, sender: recipient })
+                return true
+              } : undefined}
+              stageObjectRef={stageObjectBox}
               draftKey={draftKey} quietSent escapeRemovesFile transcriptTexts={chatTexts} attachRef={dropAttach} restoreRef={restoreBox}
               emptyRef={composerEmpty} sketch={sketchOpen} onUnsendLast={unsendLast}
               /* Up and Down walk what was sent to this agent: its desk's own history */

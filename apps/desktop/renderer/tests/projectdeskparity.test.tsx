@@ -48,6 +48,7 @@ import { SlotsView } from '../src/canvas/slotsdesk'
 import { AgentSurfaceRoutesProvider } from '../src/canvas/panelcorner'
 import { buttonAccent, buttonAgentOf, setButtonAgent } from '../src/buttoncolours'
 import { resetNoticeStore } from '../src/noticestore'
+import { captureObjectActions } from '../src/canvas/composerobjects'
 import { setHideRetiredOn, USER } from '../src/canvas/shared'
 import type { CanvasNode, MailRow } from '../src/canvas/shared'
 import type { OpRequest, OpResult, TreePayload, WorkItem } from '../src/types'
@@ -521,13 +522,10 @@ test('G10 a file dropped anywhere on the desk is attached, as on the agent desk'
   assert.equal(drop.defaultPrevented, true, 'the browser does not navigate to the file')
 })
 
-const docs = [{ id: 'p1', title: 'Release plan', at: '2026-10-19T09:00:00.000Z', node: 'website' },
-  { id: 'p2', title: 'Budget', at: '2026-10-19T10:00:00.000Z', node: 'website' }]
-const replyTo = async (el: Element, id: string) => {
-  const card = el.querySelector<HTMLElement>(`.desk-docs [data-doc-id="${id}"]`)!
-  await inAct(() => { card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 })) })
-  const reply = [...document.querySelectorAll<HTMLButtonElement>('.ctxmenu [role="menuitem"]')].find((b) => b.textContent?.trim() === 'Reply')!
-  await inAct(async () => { reply.click(); await flush(2) })
+const tickets = [{ id: 't1', title: 'Release plan' }, { id: 't2', title: 'Budget' }]
+const stageTicket = async (el: Element, item: { id: string; title: string }) => {
+  const reply = captureObjectActions(composerBox(el), '').reply!
+  await inAct(async () => { reply({ kind: 'work_item', org: 'org', id: item.id, title: item.title }); await flush(2) })
 }
 
 test('G11 reply previews are the agent composer\'s: several targets, Cancel all, Escape, kept with the draft, all sent', async (t) => {
@@ -542,23 +540,23 @@ test('G11 reply previews are the agent composer\'s: several targets, Cancel all,
     return inner(url, init)
   }) as typeof fetch
   forgetDrafts(t)
-  const node = project('website', [agent('dev1')], { documents: docs } as Partial<CanvasNode>)
+  const node = project('website', [agent('dev1')])
   const first = await deskView(t, node, { bare: true, openDoc: noop })
-  await replyTo(first.el, 'p1')
+  await stageTicket(first.el, tickets[0]!)
   assert.equal(first.el.querySelectorAll('.reply-preview.reply-preview-composing').length, 1, 'the shared reply preview')
   assert.match(first.el.querySelector('.reply-preview')!.textContent ?? '', /Release plan/)
-  await replyTo(first.el, 'p2')
+  await stageTicket(first.el, tickets[1]!)
   assert.equal(first.el.querySelectorAll('.reply-preview.reply-preview-composing').length, 2, 'a second target joins the first')
   assert.ok([...first.el.querySelectorAll('button.link')].some((b) => b.textContent === 'Cancel all replies'))
   await inAct(() => { composerBox(first.el).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
   assert.equal(first.el.querySelectorAll('.reply-preview').length, 0, 'Escape cancels the prepared replies')
-  await replyTo(first.el, 'p1'); await replyTo(first.el, 'p2')
+  await stageTicket(first.el, tickets[0]!); await stageTicket(first.el, tickets[1]!)
   await first.unmount()
   const again = await deskView(t, node, { bare: true, openDoc: noop })
   assert.equal(again.el.querySelectorAll('.reply-preview.reply-preview-composing').length, 2, 'kept with the draft')
   await typeInto(composerBox(again.el), 'About both')
   await inAct(async () => { composerBox(again.el).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await flush(4) })
-  assert.deepEqual(bodies, [{ text: 'About both', targets: [{ kind: 'document', org: 'org', id: 'p1' }, { kind: 'document', org: 'org', id: 'p2' }] }])
+  assert.deepEqual(bodies, [{ text: 'About both', targets: [{ kind: 'work_item', org: 'org', slug: 't1' }, { kind: 'work_item', org: 'org', slug: 't2' }] }])
   assert.equal(again.el.querySelectorAll('.reply-preview').length, 0, 'a sent reply clears its targets')
 })
 
@@ -585,11 +583,10 @@ test('G12 the notice toggle survives closing the desk, and Alt+N / Alt+B work an
 test('G11b four reply targets in the project composer read as the agent composer\'s: the count, two, then all', async (t) => {
   serve(t)
   forgetDrafts(t)
-  const four = [...docs, { id: 'p3', title: 'Hiring', at: '2026-10-19T11:00:00.000Z', node: 'website' },
-    { id: 'p4', title: 'Roadmap', at: '2026-10-19T12:00:00.000Z', node: 'website' }]
-  const node = project('website', [agent('dev1')], { documents: four } as Partial<CanvasNode>)
+  const four = [...tickets, { id: 't3', title: 'Hiring' }, { id: 't4', title: 'Roadmap' }]
+  const node = project('website', [agent('dev1')])
   const view = await deskView(t, node, { bare: true, openDoc: noop })
-  for (const id of ['p1', 'p2', 'p3', 'p4']) await replyTo(view.el, id)
+  for (const item of four) await stageTicket(view.el, item)
   const composing = () => view.el.querySelectorAll('.reply-preview.reply-preview-composing').length
   const line = (text: string) => [...view.el.querySelectorAll<HTMLElement>('*')].find((e) => e.children.length === 0 && e.textContent?.trim() === text)
   assert.equal(composing(), 2, 'the first two targets show')

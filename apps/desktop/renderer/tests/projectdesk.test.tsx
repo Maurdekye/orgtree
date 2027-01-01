@@ -51,7 +51,15 @@ import { ProjectSquare } from '../src/canvas/projectcard'
 import { NodeConfig } from '../src/canvas/modals'
 import { ActiveAgentSummary } from '../src/shell/treeinfo'
 import { readHistory } from '../src/composerhistory'
-import { draftKey } from '../src/draftstore'
+import { draftKey, resetSharedDrafts } from '../src/draftstore'
+import { readReplies } from '../src/eventReply'
+import { onChatRequest, setClassicMailbox } from '../src/mailboxpref'
+import { useCallback, useState } from 'react'
+import { UserMailbox } from '../src/App'
+import { DmPanel } from '../src/dm/DmPanel'
+import { resetComposerDrafts } from '../src/composerdrafts'
+import { presentationMenu } from '../src/canvas/docs'
+import type { ComposerObject } from '../src/canvas/composerobjects'
 import type { CanvasNode, OpRequest, OpResult } from '../src/canvas/shared'
 import type { TreePayload } from '../src/types'
 
@@ -187,21 +195,20 @@ test('§1c the presented tab counts the project\'s OWN documents (point 27, repl
   assert.equal(el.querySelector('.cc-tabs button[data-tab="presented"] .tab-count')?.textContent, '1')
 })
 
-test('project presentation Reply context action stages the document target and focuses the project composer', async (t) => {
-    const doc = { id: 'p1', title: 'Release plan', at: new Date().toISOString(), node: 'website' }
-    const el = await desk(t, { node: project({ documents: [doc] } as never), openDoc: noop })
-    const calls: { body?: unknown }[] = []
-    const inner = globalThis.fetch
-    globalThis.fetch = ((url: RequestInfo | URL, init?: RequestInit) => {
-      const path = new URL(String(url), 'http://fixture.invalid').pathname
-      if (init?.method === 'POST' && path === '/api/orgs/org/nodes/website/message') {
-        calls.push({ body: JSON.parse(String(init.body)) })
-        return Promise.resolve(new Response(JSON.stringify({ accepted: true, id: 'm1', delivery: 'queued' }),
-          { status: 200, headers: { 'Content-Type': 'application/json' } }))
-      }
-      return inner(url, init)
-    }) as typeof fetch
-    t.after(() => { globalThis.fetch = inner })
+test('project presentation Reply context action routes to the presenting agent (never the project composer) and hides when retired', async (t) => {
+  setClassicMailbox(false)
+  resetComposerDrafts()
+  resetSharedDrafts()
+  t.after(() => { setClassicMailbox(false); resetComposerDrafts(); resetSharedDrafts(); localStorage.clear() })
+  const liveDoc = { id: 'p1', title: 'Release plan', at: new Date().toISOString(), node: 'website', presented_by: 'dev1', presenter_state: 'live' as const }
+  const retiredDoc = { id: 'p2', title: 'Old plan', at: new Date().toISOString(), node: 'website', presented_by: 'old', presenter_state: 'archived' as const }
+  const jumped: string[] = []
+  const chatAsks: { org: string; peer: string; grant?: boolean; reply?: ComposerObject }[] = []
+  const stopChats = onChatRequest((org, peer, opts) => { chatAsks.push({ org, peer, grant: opts?.grant, reply: opts?.reply }) })
+  t.after(stopChats)
+  const el = await desk(t, { node: project({ documents: [liveDoc, retiredDoc] } as never), openDoc: noop, jump: (id) => jumped.push(id) })
+
+  // 1. Live presenter in Chats mode: Reply opens dev1's chat with the presentation attached, never the project composer
   const card = el.querySelector<HTMLElement>('.desk-docs [data-doc-id="p1"]')!
   assert.ok(card, 'the project header presentation card')
   await inAct(() => {
@@ -209,24 +216,244 @@ test('project presentation Reply context action stages the document target and f
   })
   const reply = [...document.querySelectorAll<HTMLButtonElement>('.ctxmenu [role="menuitem"]')]
     .find((item) => item.textContent?.trim() === 'Reply')
-  assert.ok(reply, 'project presentation cards offer a Reply action')
+  assert.ok(reply, 'live project presentation offers Reply')
   await inAct(() => { reply!.click() })
-  const box = el.querySelector<HTMLTextAreaElement>('.project-composer textarea')!
-    assert.equal(document.activeElement === box, true, 'choosing Reply focuses the project composer')
-    // the agent composer's reply preview (desk parity G11)
-    assert.equal(el.querySelector('.reply-preview.reply-preview-composing')?.textContent?.includes('Release plan'), true,
-      'the project composer shows the staged presentation target')
-    await inAct(() => { setText(box, 'Following up on the plan') })
-    await inAct(() => { box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
-    await flush(4)
-    assert.deepEqual(calls, [{ body: { text: 'Following up on the plan', targets: [{ kind: 'document', org: 'org', id: 'p1' }] } }],
-      'a normal project send carries the staged typed document target')
-  })
+  assert.equal(el.querySelector('.reply-preview.reply-preview-composing'), null,
+    'presentation Reply must NOT stage into the project composer')
+  assert.equal(chatAsks.length, 1, 'asks to open presenting agent chat')
+  assert.equal(chatAsks[0]!.org, 'org')
+  assert.equal(chatAsks[0]!.peer, 'dev1')
+  assert.equal(chatAsks[0]!.grant, true)
+  assert.equal(chatAsks[0]!.reply?.kind, 'document')
+  assert.equal(chatAsks[0]!.reply?.id, 'p1')
+  assert.equal(chatAsks[0]!.reply?.sender, 'dev1')
 
-test('project presentation reader can broadcast a reply while preserving its document target', async (t) => {
-    const row = { id: 'p1', node: 'website', title: 'Release plan', at: new Date().toISOString(),
+  // 2. Retired presenter: Reply is ABSENT from the right-click menu (Mention stays)
+  const retiredCard = el.querySelector<HTMLElement>('.desk-docs [data-doc-id="p2"]')!
+  await inAct(() => {
+    retiredCard.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }))
+  })
+  const retiredLabels = [...document.querySelectorAll<HTMLButtonElement>('.ctxmenu [role="menuitem"]')].map((b) => b.textContent?.trim())
+  assert.equal(retiredLabels.includes('Reply'), false, 'retired presenter offers no Reply action')
+  assert.equal(retiredLabels.includes('Mention'), true, 'Mention still works for referencing the doc in project mail')
+  await inAct(() => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })) })
+
+  // 3. Classic mailbox mode: stages the presentation on dev1's desk draft and jumps to dev1
+  setClassicMailbox(true)
+  await inAct(() => {
+    card.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 20, clientY: 20 }))
+  })
+  const classicReply = [...document.querySelectorAll<HTMLButtonElement>('.ctxmenu [role="menuitem"]')]
+    .find((item) => item.textContent?.trim() === 'Reply')!
+  assert.ok(classicReply)
+  await inAct(() => { classicReply.click() })
+  assert.deepEqual(jumped, ['dev1'], 'focuses the presenting agent desk in Classic mode')
+  assert.equal(el.querySelector('.reply-preview.reply-preview-composing'), null, 'still never stages into the project composer')
+  const dev1Key = draftKey('org', 'dev1', undefined as unknown as number)
+  assert.deepEqual(readReplies(dev1Key).map((r) => ({ docId: r.docId, sender: r.sender })), [{ docId: 'p1', sender: 'dev1' }])
+
+  // 4. Plain project message box STILL writes to the project
+  const calls: { path: string; body?: unknown }[] = []
+  const inner = globalThis.fetch
+  globalThis.fetch = ((url: RequestInfo | URL, init?: RequestInit) => {
+    const p = new URL(String(url), 'http://fixture.invalid').pathname
+    if (init?.method === 'POST' && p === '/api/orgs/org/nodes/website/message') {
+      calls.push({ path: p, body: JSON.parse(String(init.body)) })
+      return Promise.resolve(new Response(JSON.stringify({ accepted: true, id: 'm1', delivery: 'queued' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    }
+    return inner(url, init)
+  }) as typeof fetch
+  t.after(() => { globalThis.fetch = inner })
+  const box = el.querySelector<HTMLTextAreaElement>('.project-composer textarea')!
+  await inAct(() => { setText(box, 'Plain project message') })
+  await inAct(() => { box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+  await flush(4)
+  assert.deepEqual(calls, [{ path: '/api/orgs/org/nodes/website/message', body: { text: 'Plain project message' } }])
+})
+
+test('DmPanel opens presenting agent chat with pre-staged presentation reply and sends it to that agent', async (t) => {
+  resetComposerDrafts()
+  t.after(() => { resetComposerDrafts(); localStorage.clear() })
+  const sent: { path: string; body: Record<string, unknown> }[] = []
+  const had = globalThis.fetch
+  globalThis.fetch = ((url: RequestInfo | URL, init?: RequestInit) => {
+    const u = new URL(String(url), 'http://fixture.invalid')
+    const p = u.pathname
+    if (init?.method === 'POST' && p.endsWith('/message')) {
+      sent.push({ path: p, body: JSON.parse(String(init.body || '{}')) })
+      return Promise.resolve(new Response(JSON.stringify({ id: 'm-sent', delivery: 'queued' }), { status: 200 }))
+    }
+    if (p.endsWith('/audiences')) return Promise.resolve(new Response(JSON.stringify({
+      audiences: [{ grantor: '@user', grantee: 'dev1' }, { grantor: '@user', grantee: 'website' }],
+    }), { status: 200 }))
+    if (p.includes('/inbox') || p.includes('/mail')) return Promise.resolve(new Response(JSON.stringify({ pending: [], delivered: [], sent: [], next_cursor: null }), { status: 200 }))
+    return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+  }) as typeof fetch
+  t.after(() => { globalThis.fetch = had })
+  const nd = project()
+  const tPayload = { slug: 'org', roots: [nd] } as unknown as TreePayload
+  const reply1: ComposerObject = { kind: 'document', org: 'org', id: 'p1', title: 'Release plan', sender: 'dev1', presenterState: 'live' }
+  const reply2: ComposerObject = { kind: 'document', org: 'org', id: 'p2', title: 'Second plan', sender: 'dev1', presenterState: 'live' }
+  const view = await mountView(<DmPanel slug="org" tree={tPayload} toast={noop} close={noop} jumpTo={null} refs={refs}
+    openChat={{ peer: 'dev1', seq: 1, grant: true, reply: reply1 }} />, (el) => el)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(8) })
+  assert.match(document.querySelector('[aria-label="Replying to presentation"]')?.textContent ?? '', /Release plan/,
+    'opening chat stages the presentation reply chip')
+  // Repeat while dev1 chat is ALREADY open: updates the mounted composer live
+  await view.render(<DmPanel slug="org" tree={tPayload} toast={noop} close={noop} jumpTo={null} refs={refs}
+    openChat={{ peer: 'dev1', seq: 2, grant: true, reply: reply2 }} />)
+  await inAct(async () => { await flush(6) })
+  assert.match(document.querySelector('[aria-label="Replying to presentation"]')?.textContent ?? '', /Second plan/,
+    'already-open chat receives the newly staged presentation reply')
+  const ta = document.querySelector<HTMLTextAreaElement>('.dm-compose textarea')!
+  await inAct(() => { setText(ta, 'Looks great') })
+  await inAct(() => { document.querySelector<HTMLButtonElement>('.dm-compose .mail-reply-send')!.click() })
+  await inAct(async () => { await flush(6) })
+  assert.equal(sent.length, 1)
+  assert.equal(sent[0]!.path, '/api/orgs/org/nodes/dev1/message')
+  assert.deepEqual(sent[0]!.body.target, { kind: 'document', org: 'org', id: 'p2' })
+
+  // Project chat: right-clicking a presentation link routes Reply to the presenting agent (and hides Reply when retired)
+  await view.render(<DmPanel slug="org" tree={tPayload} toast={noop} close={noop} jumpTo={null} refs={refs}
+    openChat={{ peer: 'website', seq: 3 }} />)
+  await inAct(async () => { await flush(8) })
+  const projBox = document.querySelector<HTMLTextAreaElement>('.dm-compose textarea')!
+  assert.ok(projBox, 'project chat composer mounted')
+  const retiredEntries = presentationMenu(projBox, 'org', {
+    id: 'p-old', title: 'Old plan', node: 'website', presented_by: 'old', tier: 'project', node_state: 'live', presenter_state: 'archived',
+  }, { toast: noop })
+  assert.equal(retiredEntries.some((e) => e !== 'sep' && e.label === 'Reply'), false,
+    'project chat hides Reply on a retired presenter presentation link')
+  const liveEntries = presentationMenu(projBox, 'org', {
+    id: 'p3', title: 'Third plan', node: 'website', presented_by: 'dev1', tier: 'project', node_state: 'live', presenter_state: 'live',
+  }, { toast: noop })
+  const liveReply = liveEntries.find((e) => e !== 'sep' && e.label === 'Reply')
+  assert.ok(liveReply && liveReply !== 'sep', 'project chat offers Reply for a live presenter presentation link')
+  await inAct(async () => { liveReply.onSelect(); await flush(8) })
+  assert.match(document.querySelector('[aria-label="Replying to presentation"]')?.textContent ?? '', /Third plan/,
+    'choosing Reply in a project chat switches to the presenting agent chat with the presentation staged')
+  assert.equal(document.querySelector('.dm-head')?.getAttribute('data-dm-peer'), 'dev1',
+    'switches the open chat to the presenting agent')
+  assert.match(document.querySelector<HTMLTextAreaElement>('.dm-compose textarea')?.placeholder ?? '', /message dev1/)
+})
+
+test('reopening Chats after sending or cancelling a staged presentation reply does not replay it', async (t) => {
+  resetComposerDrafts()
+  localStorage.clear()
+  setClassicMailbox(false)
+  t.after(() => { resetComposerDrafts(); setClassicMailbox(false); localStorage.clear() })
+  if (!window.HTMLElement.prototype.scrollIntoView) window.HTMLElement.prototype.scrollIntoView = () => {}
+  const sent: { path: string; body: Record<string, unknown> }[] = []
+  const had = globalThis.fetch
+  globalThis.fetch = ((url: RequestInfo | URL, init?: RequestInit) => {
+    const u = new URL(String(url), 'http://fixture.invalid')
+    const p = u.pathname
+    if (init?.method === 'POST' && p.endsWith('/message')) {
+      sent.push({ path: p, body: JSON.parse(String(init.body || '{}')) })
+      return Promise.resolve(new Response(JSON.stringify({ id: `m-${sent.length}`, delivery: 'queued' }), { status: 200 }))
+    }
+    if (p.endsWith('/audiences')) return Promise.resolve(new Response(JSON.stringify({
+      audiences: [{ grantor: '@user', grantee: 'dev1' }, { grantor: '@user', grantee: 'dev2' }],
+      requests: [],
+    }), { status: 200 }))
+    if (p.endsWith('/transfers')) return Promise.resolve(new Response(JSON.stringify({ transfers: [], next_cursor: null }), { status: 200 }))
+    if (p.includes('/inbox') || p.includes('/mail')) return Promise.resolve(new Response(JSON.stringify({ pending: [], delivered: [], sent: [], next_cursor: null }), { status: 200 }))
+    return Promise.resolve(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+  }) as typeof fetch
+  t.after(() => { globalThis.fetch = had })
+
+  const nd = project()
+  const tPayload = { slug: 'org', roots: [nd] } as unknown as TreePayload
+  const reply1: ComposerObject = { kind: 'document', org: 'org', id: 'p1', title: 'Release plan', sender: 'dev1', presenterState: 'live' }
+  const reply2: ComposerObject = { kind: 'document', org: 'org', id: 'p2', title: 'Second plan', sender: 'dev1', presenterState: 'live' }
+  const handled: number[] = []
+  let setAsk!: (next: { peer: string; seq: number; grant?: boolean; reply?: ComposerObject } | null) => void
+  let setOpen!: (next: boolean) => void
+  function Shell() {
+    const [open, _setOpen] = useState(true)
+    const [ask, _setAsk] = useState<{ peer: string; seq: number; grant?: boolean; reply?: ComposerObject } | null>({
+      peer: 'dev1', seq: 1, grant: true, reply: reply1,
+    })
+    setOpen = _setOpen
+    setAsk = _setAsk
+    const onHandled = useCallback((seq: number) => {
+      handled.push(seq)
+      _setAsk((cur) => (cur?.seq === seq ? null : cur))
+    }, [])
+    return open
+      ? <UserMailbox slug="org" tree={tPayload} toast={noop} close={() => { _setOpen(false); _setAsk(null) }}
+          jumpTo={null} openChat={ask} onOpenChatHandled={onHandled} />
+      : null
+  }
+  const view = await mountView(<Shell />, (el) => el)
+  t.after(() => view.unmount())
+  await inAct(async () => { await flush(10) })
+  assert.deepEqual(handled, [1], 'consuming openChat notifies the shell once')
+  assert.match(document.querySelector('[aria-label="Replying to presentation"]')?.textContent ?? '', /Release plan/)
+
+  // 1. Send the staged presentation reply, close Chats, reopen Chats, and send a plain follow-up.
+  const ta1 = document.querySelector<HTMLTextAreaElement>('.dm-compose textarea')!
+  await inAct(() => { setText(ta1, 'First reply') })
+  await inAct(() => { document.querySelector<HTMLButtonElement>('.dm-compose .mail-reply-send')!.click() })
+  await inAct(async () => { await flush(6) })
+  assert.equal(document.querySelector('[aria-label="Replying to presentation"]'), null, 'chip clears after send')
+  await inAct(async () => { setOpen(false); await flush(4) })
+  await inAct(async () => { setOpen(true); await flush(10) })
+  assert.equal(document.querySelector('[aria-label="Replying to presentation"]'), null,
+    'reopening Chats does not re-stage an already-sent presentation reply')
+  const ta2 = document.querySelector<HTMLTextAreaElement>('.dm-compose textarea')!
+  await inAct(() => { setText(ta2, 'Plain follow-up') })
+  await inAct(() => { document.querySelector<HTMLButtonElement>('.dm-compose .mail-reply-send')!.click() })
+  await inAct(async () => { await flush(6) })
+  assert.equal(sent.length, 2)
+  assert.deepEqual(sent[0]!.body.target, { kind: 'document', org: 'org', id: 'p1' })
+  assert.equal(sent[1]!.body.target, undefined, 'follow-up after reopen carries no stale presentation target')
+
+  // 2. Stage another reply, cancel it, switch to dev2, close & reopen Chats -> stays on dev2 with no stale chip.
+  await inAct(async () => { setAsk({ peer: 'dev1', seq: 2, grant: true, reply: reply2 }); await flush(8) })
+  assert.deepEqual(handled, [1, 2])
+  assert.match(document.querySelector('[aria-label="Replying to presentation"]')?.textContent ?? '', /Second plan/)
+  const rm = document.querySelector<HTMLButtonElement>('[aria-label="Replying to presentation"] button[aria-label="Remove reply"]')!
+  assert.ok(rm, 'remove button present on staged presentation reply chip')
+  await inAct(async () => { rm.click(); await flush(4) })
+  assert.equal(document.querySelector('[aria-label="Replying to presentation"]'), null, 'chip clears on cancel')
+  const dev2Row = document.querySelector<HTMLElement>('.dm-row[data-dm-chat="dev2"]')!
+  assert.ok(dev2Row, 'dev2 chat row present')
+  await inAct(async () => { dev2Row.click(); await flush(6) })
+  assert.equal(document.querySelector('.dm-head')?.getAttribute('data-dm-peer'), 'dev2')
+  await inAct(async () => { setOpen(false); await flush(4) })
+  await inAct(async () => { setOpen(true); await flush(10) })
+  assert.equal(document.querySelector('.dm-head')?.getAttribute('data-dm-peer'), 'dev2',
+    'reopening Chats keeps the user-selected chat instead of replaying stale chatAsk')
+  const dev1Row = document.querySelector<HTMLElement>('.dm-row[data-dm-chat="dev1"]')!
+  assert.ok(dev1Row, 'dev1 chat row present')
+  await inAct(async () => { dev1Row.click(); await flush(6) })
+  assert.equal(document.querySelector('[aria-label="Replying to presentation"]'), null,
+    'cancelled presentation reply stays cleared after reopen')
+
+  // 3. Shell contract: App.tsx wires onOpenChatHandled and clears chatAsk on inbox open/close paths.
+  const appSrc = readFileSync(path.join(__SRC_DIR__, 'App.tsx'), 'utf8')
+  const mailboxCall = appSrc.slice(appSrc.indexOf('<UserMailbox '), appSrc.indexOf('close={closeInbox} />'))
+  assert.match(mailboxCall, /onOpenChatHandled=\{handleOpenChatHandled\}/, 'App.tsx passes onOpenChatHandled to UserMailbox')
+  assert.match(appSrc.match(/const closeInbox = [^\n]+/)?.[0] ?? '', /setChatAsk\(null\)/, 'closeInbox clears chatAsk')
+  assert.match(appSrc.match(/const openInbox = \(\) => \{[\s\S]*?\r?\n\s*\}/)?.[0] ?? '', /setChatAsk\(null\)/, 'openInbox clears chatAsk')
+  assert.match(appSrc.match(/<AskBell tree=\{tree\} onOpen=\{\(\) => \{[\s\S]*?\r?\n\s*\}\}/)?.[0] ?? '', /setChatAsk\(null\)/, 'v2 AskBell clears chatAsk')
+  assert.match(mailboxCall.match(/onFocusAgent=\{\(id\) => \{[\s\S]*?\r?\n\s*\}\}/)?.[0] ?? '', /setChatAsk\(null\)/, 'onFocusAgent clears chatAsk')
+  assert.match(mailboxCall.match(/onOpenItem=\{\(item\) => \{[\s\S]*?\r?\n\s*\}\}/)?.[0] ?? '', /setChatAsk\(null\)/, 'onOpenItem clears chatAsk')
+  assert.match(mailboxCall.match(/onOpenDoc=\{\(id\) => \{[\s\S]*?\r?\n\s*\}\}/)?.[0] ?? '', /setChatAsk\(null\)/, 'onOpenDoc clears chatAsk')
+})
+
+test('project presentation reader replies to the presenting agent by default and broadcasts with the megaphone', async (t) => {
+    const row = { id: 'p1', node: 'website', presented_by: 'dev1', presenter_state: 'live' as const, title: 'Release plan', at: new Date().toISOString(),
       evicted: false, node_state: 'live', tier: 'project', format: 'markdown' }
+    const retiredRow = { id: 'p-old', node: 'website', presented_by: 'old', presenter_state: 'archived' as const, title: 'Old plan',
+      at: new Date(Date.now() - 1000).toISOString(), evicted: false, node_state: 'live', tier: 'project', format: 'markdown' }
     const calls: { path: string; body?: unknown }[] = []
+    const chats: [string, string][] = []
+    const stopChats = onChatRequest((org, peer) => { chats.push([org, peer]) })
+    t.after(stopChats)
     let rejectBroadcast = false
   const fixture = (inner: typeof fetch) => ((url: RequestInfo | URL, init?: RequestInit) => {
     const u = new URL(String(url), 'http://fixture.invalid')
@@ -237,6 +464,14 @@ test('project presentation reader can broadcast a reply while preserving its doc
     if (path === '/api/orgs/org/documents/p1' && !init?.method)
       return Promise.resolve(new Response(JSON.stringify({ ...row, body: 'Plan body' }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    if (path === '/api/orgs/org/documents/p-old' && !init?.method)
+      return Promise.resolve(new Response(JSON.stringify({ ...retiredRow, body: 'Retired body' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    if (init?.method === 'POST' && path === '/api/orgs/org/nodes/dev1/message') {
+      calls.push({ path, body: JSON.parse(String(init.body)) })
+      return Promise.resolve(new Response(JSON.stringify({ accepted: true, id: 'm-dev1', delivery: 'queued' }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    }
       if (init?.method === 'POST' && path === '/api/orgs/org/nodes/website/broadcast') {
         calls.push({ path, body: JSON.parse(String(init.body)) })
         if (rejectBroadcast) return Promise.resolve(new Response(JSON.stringify({ error: 'rejected' }), { status: 500 }))
@@ -245,27 +480,41 @@ test('project presentation reader can broadcast a reply while preserving its doc
     }
     return inner(url, init)
   }) as typeof fetch
-  const el = await desk(t, { node: project({ documents: [row] } as never), fetch: fixture })
+  const el = await desk(t, { node: project({ documents: [row, retiredRow] } as never), fetch: fixture })
   await inAct(() => { el.querySelector<HTMLButtonElement>('.cc-tabs button[data-tab="presented"]')!.click() })
   await inAct(async () => { await flush(5) })
   const gallery = el.querySelector('.desk-presented')!
-  const card = gallery.querySelector<HTMLElement>('.doc-gallery-row')
+  const card = gallery.querySelector<HTMLElement>('.doc-gallery-row[data-doc-id="p1"]')
   assert.equal(card?.querySelector('.mfrom')?.textContent, 'Release plan', 'the presented tab has the document card')
   assert.ok(card)
   if (!card.classList.contains('on')) await inAct(() => { card.click() })
   await inAct(async () => { await flush(4) })
   const reply = gallery.querySelector<HTMLTextAreaElement>('.mailer-read textarea')
   assert.ok(reply, 'the selected presentation has a reply box')
+  assert.match(reply!.placeholder, /reply to dev1/, 'default reply box names the presenting agent')
+  // Plain reply (megaphone OFF) goes to dev1, NOT website, and opens dev1's chat
+  await inAct(() => { setText(reply!, 'Direct note to presenter') })
+  await inAct(() => { reply!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
+  await flush(5)
+  const plainCalls = calls.splice(0)
+  assert.equal(plainCalls.length, 1, 'ordinary presentation reply goes to the presenting agent')
+  assert.equal(plainCalls[0]!.path, '/api/orgs/org/nodes/dev1/message')
+  const plainBody = plainCalls[0]!.body as Record<string, unknown>
+  assert.equal(plainBody.text, 'Direct note to presenter')
+  assert.deepEqual(plainBody.target, { kind: 'document', org: 'org', id: 'p1' })
+  assert.deepEqual(chats.splice(0), [['org', 'dev1']], 'opens the presenting agent chat')
   const broadcast = gallery.querySelector<HTMLButtonElement>('.mailer-read .cc-broadcast-toggle')
   assert.ok(broadcast, 'project presentation replies offer the broadcast option')
   await inAct(() => { reply!.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', altKey: true, bubbles: true, cancelable: true })) })
   assert.equal(broadcast.getAttribute('aria-pressed'), 'true', 'Alt+B arms broadcast on the presentation reply')
+  assert.match(reply!.placeholder, /reply to all 2 agents under website/, 'armed megaphone placeholder names the project broadcast')
   await inAct(() => { setText(reply!, 'Replying to the plan') })
   await inAct(() => { reply!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })) })
   await flush(5)
     assert.deepEqual(calls, [{ path: '/api/orgs/org/nodes/website/broadcast', body: {
       text: 'Replying to the plan', targets: [{ kind: 'document', org: 'org', id: 'p1' }],
     } }], 'broadcast replies retain the document target for recipients')
+    assert.equal(chats.length, 0, 'megaphone broadcast opens no single-agent chat')
     assert.equal(broadcast.getAttribute('aria-pressed'), 'false', 'successful broadcast disarms the option')
     rejectBroadcast = true
     await inAct(() => { broadcast!.click() })
@@ -274,6 +523,11 @@ test('project presentation reader can broadcast a reply while preserving its doc
     await flush(5)
     assert.equal(broadcast.getAttribute('aria-pressed'), 'true', 'a failed broadcast leaves the option armed')
     assert.equal(reply!.value, 'Retry the plan reply', 'a failed broadcast restores the reply draft')
+  // Retired presenter under live project: no reply box in DocPane
+  const oldCard = gallery.querySelector<HTMLElement>('.doc-gallery-row[data-doc-id="p-old"]')!
+  await inAct(() => { oldCard.click() })
+  await inAct(async () => { await flush(4) })
+  assert.equal(gallery.querySelector('.mailer-read textarea'), null, 'no reply box when presenting agent is retired')
   })
 
 test('§1d point 27: the project\'s own gallery is the cards the engine attributes to it, a renamed project\'s too; its TEAM gallery the subtree\'s as well', async (t) => {

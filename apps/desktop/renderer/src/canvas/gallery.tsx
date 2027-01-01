@@ -35,8 +35,8 @@ import { replySentOnObject } from '../mailboxpref'
 import type { ReplyTarget } from '../generated/events'
 import type { ToastFn, TreeNode } from '../types'
 import { CloseIcon, DocIcon } from '../icons'
-import type { LoadedDoc } from './docs'
-import { dismissDoc, HtmlPresentationView, MockupBadge, presentationMenu, useDoc } from './docs'
+import type { LoadedDoc, PresenterState } from './docs'
+import { dismissDoc, HtmlPresentationView, MockupBadge, presentationMenu, presentationReplyTarget, useDoc } from './docs'
 import { docStateTitle, docUnread, markDocsViewed, useDocViewedVersion } from './docviewed'
 import { useContextMenu } from './contextmenu'
 import { objectTooltipProps } from './objecttooltip'
@@ -742,7 +742,7 @@ function GalleryEntry({ slug, row, children, ...props }: {
  *  A reply box below the body allows messaging the owning agent directly
  *  (only if not retired). */
 function DocPane({ slug, row, toast, onDismissed, close, onFocusAgent, onReply,
-  onBroadcast, projectBroadcast, refs, preloaded }: {
+  onBroadcast, projectBroadcast, presenterStateOf, refs, preloaded }: {
   preloaded?: LoadedDoc
   slug: string
   row: DocRow
@@ -753,6 +753,7 @@ function DocPane({ slug, row, toast, onDismissed, close, onFocusAgent, onReply,
   onReply?: (node: string, text: string, target: PresentationReplyTarget, attachments?: string[], notice?: boolean) => Promise<unknown> | void
   onBroadcast?: (node: string, text: string, target: PresentationReplyTarget, attachments?: string[], notice?: boolean) => Promise<unknown> | void
   projectBroadcast?: { project: string; members: number }
+  presenterStateOf?: (id: string) => PresenterState | undefined
   refs?: { world: RefWorld; onOpen?: (r: ResolvedRef) => void }
 }) {
   // an evicted row has no body to fetch — say so instead of spending a
@@ -771,7 +772,19 @@ function DocPane({ slug, row, toast, onDismissed, close, onFocusAgent, onReply,
     anchor.current = null
     if (a && body && scroller) restoreScroll(scroller, body, a)
   }, [doc])
-  const replyable = !row.evicted && isHired(row) && Boolean(row.node && !row.node.startsWith('@'))
+  // Replies ALWAYS go to the presenting agent, never the project it was
+  // presented under (USER 2027-01-01 m5cafae88dfb7). Prefer `row` (live-polled)
+  // over `doc` so renames/retirements while open take effect immediately.
+  const replyInfo = presentationReplyTarget({
+    node: row.node || doc?.node,
+    presented_by: row.presented_by || doc?.presented_by,
+    tier: row.tier ?? doc?.tier,
+    node_state: row.node_state ?? doc?.node_state,
+    presenter_state: row.presenter_state ?? doc?.presenter_state,
+    evicted: row.evicted,
+  }, presenterStateOf)
+  const replyTarget = replyInfo?.recipient ?? ''
+  const replyable = Boolean(replyInfo?.live && replyTarget)
   const tierOf = (id: string) => refs?.world.tierOf?.(id)
   // an HTML presentation fills the pane's height with its frame (styles.css)
   const htmlPane = !row.evicted && doc?.format === 'html'
@@ -822,16 +835,16 @@ function DocPane({ slug, row, toast, onDismissed, close, onFocusAgent, onReply,
               world={refs?.world} onOpen={refs?.onOpen} /></ReplySelectionSurface>}
             {!doc && !err && <div className="dim pad">loading…</div>}
             {replyable && (
-              <MailReplyBox target={row.node} slug={slug} toast={toast} broadcast={projectBroadcast} selectionActions={doc?.format!=='html'}
+              <MailReplyBox target={replyTarget} slug={slug} toast={toast} broadcast={projectBroadcast} selectionActions={doc?.format!=='html'}
                 onSend={(text, attachments, notice, broadcast, objectTarget, selections) => {
                   const target: PresentationReplyTarget = selections?.length ? [...(objectTarget?[objectTarget]:[]),...selections] : objectTarget ?? { kind: 'document', org: slug, id: row.id }
                   if (broadcast && onBroadcast) return onBroadcast(row.node, text, target, attachments, notice)
-                  // a reply to this presentation went to its agent: its chat opens on it
+                  // a reply to this presentation went to its presenting agent: its chat opens on it
                   // (mailboxpref.ts; the megaphone above goes to no one agent)
-                  if (onReply) return Promise.resolve(onReply(row.node, text, target, attachments, notice))
-                    .then((r) => { replySentOnObject(slug, row.node); return r })
-                  return sendLinkedReply(slug, row.node, text, target, attachments, notice)
-                    .then((r) => { if (r.warnings?.length) toast(r.warnings); replySentOnObject(slug, row.node) })
+                  if (onReply) return Promise.resolve(onReply(replyTarget, text, target, attachments, notice))
+                    .then((r) => { replySentOnObject(slug, replyTarget); return r })
+                  return sendLinkedReply(slug, replyTarget, text, target, attachments, notice)
+                    .then((r) => { if (r.warnings?.length) toast(r.warnings); replySentOnObject(slug, replyTarget) })
                     .catch((e: Error) => {
                       toast([`error: ${e.message}`])
                       throw e
@@ -854,8 +867,10 @@ export interface AgentGalleryViewProps {
   onBroadcast?: (node: string, text: string, target: PresentationReplyTarget, attachments?: string[], notice?: boolean) => Promise<unknown> | void
   projectBroadcastMembers?: number
   /** Desk context-menu action: stages a reply to this presentation in the
-   *  desk composer (using the same reply-target chip as replying to mail). */
+   *  desk composer (or opens the presenting agent's chat/desk from a project). */
   onReplyToDoc?: (doc: DocRow) => void
+  canReplyToDoc?: (doc: DocRow) => boolean
+  presenterStateOf?: (id: string) => PresenterState | undefined
   refs?: { world: RefWorld; onOpen?: (r: ResolvedRef) => void }
   onChanged?: () => void
   initialDocument?: string
@@ -887,7 +902,7 @@ export interface AgentGalleryViewProps {
  * reader remain AgentGalleryView's single implementation; this wrapper only
  * gives that view the same movable/pinnable shell as inbox and docket. */
 export function AgentGalleryModal({ slug, nid, node, toast, close, onFocusAgent,
-  onReply, refs, onChanged, initialDocument, initialLoaded, selectedRow, pinKind: pinKindProp, team, onTeam, onShown }: AgentGalleryViewProps & { close: () => void }) {
+  onReply, presenterStateOf, refs, onChanged, initialDocument, initialLoaded, selectedRow, pinKind: pinKindProp, team, onTeam, onShown }: AgentGalleryViewProps & { close: () => void }) {
   // ONE READER PER AGENT OR PROJECT, AND ONE PER TEAM (docket
   // several-instances-of-the-same-modal-team-slots-i, USER 2026-10-20
   // 19:03:28Z). The window is the scope's instance; the canvas passes it, and
@@ -938,7 +953,7 @@ export function AgentGalleryModal({ slug, nid, node, toast, close, onFocusAgent,
       panel="settings wide gallery-modal" close={close}
       onPanelClick={openLightboxIfEligibleImage}>
       <AgentGalleryView slug={slug} nid={nid} node={node} toast={toast}
-        onFocusAgent={onFocusAgent} onReply={onReply} refs={refs} onShown={setShown}
+        onFocusAgent={onFocusAgent} onReply={onReply} presenterStateOf={presenterStateOf} refs={refs} onShown={setShown}
         onChanged={onChanged} initialDocument={initialDocument ?? (effectiveTeam===continuedTeam ? continued || undefined : undefined)} initialLoaded={initialLoaded} selectedRow={selectedRow} continuedSelection={effectiveTeam===continuedTeam ? continued : undefined}
         collapsible team={effectiveTeam} onTeam={handleTeam} jumpTo={jump} />
     </PinFrame>
@@ -952,7 +967,7 @@ export function AgentGalleryModal({ slug, nid, node, toast, close, onFocusAgent,
  *  limited strictly to presentations made by the selected agent (or its
  *  subtree when the "Team" checkbox is checked). */
 export function AgentGalleryView({ slug, nid, node, toast, onFocusAgent, onReply, onBroadcast,
-  onReplyToDoc, projectBroadcastMembers, refs, onChanged, initialDocument, initialLoaded, selectedRow, onShown,
+  onReplyToDoc, canReplyToDoc, presenterStateOf, projectBroadcastMembers, refs, onChanged, initialDocument, initialLoaded, selectedRow, onShown,
   collapsible, team, onTeam, jumpTo, continuedSelection, showRetired, onShowRetired }: AgentGalleryViewProps) {
   const [localTeam, setLocalTeam] = useState(!!team)
   useEffect(() => { setLocalTeam(!!team) }, [team])
@@ -978,8 +993,9 @@ export function AgentGalleryView({ slug, nid, node, toast, onFocusAgent, onReply
       evicted: false,
       node_state: (node?.state as DocRow['node_state']) ?? 'live',
       tier: node?.tier ?? null,
-      presented_by: d.presented_by ?? null,
+      presented_by: d.presented_by ?? undefined,
       presenter_tier: d.presenter_tier ?? null,
+      presenter_state: d.presenter_state,
     }))
   }, [node, nid])
 
@@ -1060,7 +1076,7 @@ export function AgentGalleryView({ slug, nid, node, toast, onFocusAgent, onReply
       nodeMenu: (id, el) => nodeNav?.current?.(id, el) ?? [],
       open: () => chooseDocument(r.id === selId ? null : r.id),
       openLabel: r.id === selId ? 'Close' : 'Open',
-      reply: onReplyToDoc && !r.evicted ? () => onReplyToDoc(r) : undefined,
+      reply: onReplyToDoc && !r.evicted && (!canReplyToDoc || canReplyToDoc(r)) ? () => onReplyToDoc(r) : undefined,
       toast,
       dismiss: () => dismissDoc(slug, r.id, r.title, toast, () => {
         setDismissed((d) => [...d, r.id])
@@ -1136,7 +1152,8 @@ export function AgentGalleryView({ slug, nid, node, toast, onFocusAgent, onReply
           <div className="mailer-read" data-reading={cur?.id}>
             {cur ? (
               <DocPane key={cur.id} slug={slug} row={cur} toast={toast} onBroadcast={onBroadcast}
-                projectBroadcast={isProject ? { project: nid, members: projectBroadcastMembers ?? 0 } : undefined}
+                projectBroadcast={isProject && onBroadcast ? { project: nid, members: projectBroadcastMembers ?? 0 } : undefined}
+                presenterStateOf={presenterStateOf}
                 preloaded={cur.id === initialDocument && cur.at === initialLoaded?.at ? initialLoaded : undefined}
                 onDismissed={() => {
                   setDismissed((d) => [...d, cur.id])

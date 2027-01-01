@@ -1510,6 +1510,7 @@ export interface RestoreComposerPayload {
 }
 
 export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled = false, objectActions = false, selectionActions = false,
+  canObjectReply, onObjectReply, stageObjectRef,
   toast, broadcast, sendLabel = 'reply', sendTitle, below, desk, draftKey, quietSent = false, history, escapeRemovesFile = false,
   transcriptTexts, attachRef, restoreRef, emptyRef, sketch, onUnsendLast }: {
   target?: string
@@ -1526,6 +1527,13 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
    * embedded in desks automatically own their nearer reply box. */
   objectActions?: boolean
   selectionActions?: boolean
+  /** Optional host filter/redirect for right-click Reply on an object inside this
+   *  surface (e.g. routing presentation replies in a project chat to the presenting agent). */
+  canObjectReply?: (target: ComposerObject) => boolean
+  onObjectReply?: (target: ComposerObject) => boolean
+  /** Imperative seam to stage an object reply into a mounted box (e.g. Reply on a
+   *  project presentation opening an already-open chat with the presenting agent). */
+  stageObjectRef?: MutableRefObject<((target: ComposerObject) => void) | null>
   placeholder?: string
   /** Keep the draft editable while its selected recipient is unavailable. */
   sendDisabled?: boolean
@@ -1627,7 +1635,10 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
       catch (error) { toast?.([error instanceof Error ? error.message : String(error)]) }
     } })
   useObjectComposer(taRef, { key: `${slug}/${target}`, mention: mentions.captureMention, down: mentions.noteRightClickDown,
-    disabled: sendDisabled || !target || !slug, reply: value => {
+    disabled: sendDisabled || !target || !slug,
+    canReply: canObjectReply,
+    reply: value => {
+      if (onObjectReply?.(value)) return
       currentDraft.current.object = value
       setObjectReply(value); taRef.current?.focus({ preventScroll: true })
     } }, objectActions ? 'mail' : 'nested')
@@ -1759,6 +1770,12 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
   }, [sketch])
   useEffect(() => () => closeSheet(), [closeSheet])
   if (attachRef) attachRef.current = attachable ? attach : null
+  if (stageObjectRef) stageObjectRef.current = (value) => {
+    currentDraft.current.object = value
+    setObjectReply(value)
+    taRef.current?.focus({ preventScroll: true })
+  }
+  useEffect(() => () => { if (stageObjectRef) stageObjectRef.current = null }, [stageObjectRef])
   if (emptyRef) emptyRef.current = () => (
     !sendDisabled
     && currentDraft.current.draft === ''
@@ -1969,7 +1986,9 @@ export function MailReplyBox({ target, slug, onSend, placeholder, sendDisabled =
           }} />
         <textarea data-stall-id="mail-reply" ref={taRef} rows={2} value={draft}
           title={enterKey.hint}
-          placeholder={placeholder ?? (target ? `reply to ${target}…` : 'reply…')}
+          placeholder={placeholder ?? (broadcastArmed && broadcast && !broadcast.inbox
+            ? `reply to all ${broadcast.members} agent${broadcast.members === 1 ? '' : 's'} under ${broadcast.project}…`
+            : target ? `reply to ${target}…` : 'reply…')}
           onChange={(e) => { currentDraft.current.draft = e.target.value; setDraft(e.target.value); mentions.syncCaret() }}
           onSelect={mentions.syncCaret}
           onClick={mentions.syncCaret}
