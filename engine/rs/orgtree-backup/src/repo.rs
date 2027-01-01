@@ -261,7 +261,9 @@ impl Repo {
         }
         let before = self.store.unproven();
         // one process writes to the repository, so nothing has to wait for another
-        let opts = PruneOptions::default().instant_delete(true);
+        // no_resize: 10,000 tiny files fill a pack long before its full size. Such packs count as too small, so every
+        // night a tenth of the repository was written anew, its files mixed from all over, and a restore read it many times
+        let opts = PruneOptions::default().instant_delete(true).no_resize(true);
         let plan = self.base.prune_plan(&opts).map_err(lib)?;
         self.base.prune(&opts, plan).map_err(lib)?;
         // what it packed anew belongs to finished backups: read back at once, and never taken away

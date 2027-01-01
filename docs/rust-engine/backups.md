@@ -44,6 +44,10 @@ restic itself is not used because on Windows it blocks renaming and deleting a f
 - **Do not use Windows' background mode.** It limits a process to 32 MB of memory. `quiet.rs` lowers the CPU and disk
   priority instead, uses a quarter of the processors, and pauses longer than it works while the computer is busy. Not the lowest CPU
   priority: beside a build that kept all processors busy, that one got 9 seconds of computing time in 19 minutes.
+- **A restore reads packs in 1 MB blocks** and keeps the 256 used last; one thread reads a block, the others wait
+  (`store.rs`). Whole packs, the oldest dropped first, meant 276 GB read from a 5 GB backup and 2.8 GB of memory.
+- **Clearing old backups never resizes packs** (`no_resize`). 10,000 tiny files fill a pack at about 8 MB. Such packs
+  count as too small, so each night up to a tenth of the backup was written anew with its files mixed.
 - **Do not pipe `pg_basebackup` on Windows.** It writes its output as text and damages it.
 
 - **One process writes** to a backup folder (`orgtree.lock`); reading needs no lock, so the list opens during a
