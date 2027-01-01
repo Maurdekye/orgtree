@@ -106,7 +106,7 @@ pub async fn run(engine: &Arc<Engine>, caller: &Caller, args: &Value) -> Result<
 pub(crate) async fn part(engine: &Engine, client: &Client, org: i64, slug: &str, top: Option<i64>) -> Result<Vec<Node>> {
     let rows = client.query(
         "WITH RECURSIVE down(id) AS (
-           SELECT id FROM ot.agents WHERE org_id = $1 AND state <> 'deleted' AND CASE WHEN $2::bigint IS NULL THEN parent_id IS NULL ELSE id = $2 END
+           SELECT id FROM ot.agents WHERE org_id = $1 AND state <> 'deleted' AND ($2::bigint IS NULL OR id = $2)
            UNION SELECT a.id FROM ot.agents a JOIN down d ON a.parent_id = d.id WHERE a.org_id = $1 AND a.state <> 'deleted')
          SELECT a.id, a.name, a.kind = 'project', a.state = 'live', a.inflight_at IS NOT NULL, a.scratch_dir FROM down JOIN ot.agents a USING (id) ORDER BY a.id",
         &[&org, &top]).await?;

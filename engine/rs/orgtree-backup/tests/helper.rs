@@ -384,6 +384,65 @@ fn old_backups_go_and_the_kept_one_is_whole() {
     assert!(all_files(&d.out) == all_files(&d.src));
 }
 
+/// Writing small packs anew mixes files of all folders, and a restore then has to read each spot many times.
+#[test]
+fn clearing_up_leaves_small_packs_as_they_are() {
+    let d = dirs();
+    let mut h = Helper::start(&d.repo);
+    fs::write(d.src.join("big"), noise(100, 30_000_000)).unwrap();
+    h.backup("r0", &d.src);
+    // this one is half needed later and has to be written anew
+    fs::write(d.src.join("goes"), noise(101, 4_000_000)).unwrap();
+    fs::write(d.src.join("stays"), noise(102, 500_000)).unwrap();
+    for n in 0..10 {
+        fs::write(d.src.join(format!("f{n}")), noise(n, 50_000)).unwrap();
+        h.backup(&format!("r{}", n + 1), &d.src);
+    }
+    fs::remove_file(d.src.join("goes")).unwrap();
+    let last = h.backup("last", &d.src);
+    let packs = |from: usize, to: usize| all_files(&d.repo.join("data")).into_iter().filter(|f| (from..to).contains(&f.1.len())).map(|f| f.0).collect::<Vec<_>>();
+    let (small, half) = (packs(50_000, 60_000), packs(4_000_000, 5_000_000));
+    assert_eq!((small.len(), half.len()), (9, 1), "the first of the ten lies with the two");
+    let runs: Vec<String> = (0..11).map(|n| format!("r{n}")).collect();
+    assert_eq!(h.ok(json!({"cmd": "forget", "runs": runs}))["damaged"], 0);
+    assert_eq!(packs(4_000_000, 5_000_000), Vec::<String>::new(), "what nobody needs still goes");
+    assert_eq!(packs(50_000, 60_000), small);
+    h.restore(&last, &d.out);
+    assert!(all_files(&d.out) == all_files(&d.src));
+}
+
+/// Small packs are never combined (above), so they must not pile up, nor what nobody needs any more.
+#[test]
+fn many_nights_stay_within_bounds() {
+    const NIGHTS: u64 = 40;
+    let d = dirs();
+    let mut h = Helper::start(&d.repo);
+    fs::write(d.src.join("big"), noise(1000, 20_000_000)).unwrap();
+    let mut last = Value::Null;
+    for n in 0..NIGHTS {
+        fs::write(d.src.join(format!("stays{n}")), noise(2000 + n, 20_000)).unwrap();
+        for f in 0..5 {
+            fs::write(d.src.join(format!("changes{f}")), noise(3000 + n * 5 + f, 100_000)).unwrap();
+        }
+        fs::write(d.src.join(format!("goes{n}")), noise(4000 + n, 100_000)).unwrap();
+        let _ = fs::remove_file(d.src.join(format!("goes{}", n.wrapping_sub(2))));
+        last = h.backup(&format!("r{n}"), &d.src);
+        let old: Vec<String> = n.checked_sub(7).map(|o| format!("r{o}")).into_iter().collect();
+        assert_eq!(h.ok(json!({"cmd": "forget", "runs": old}))["damaged"], 0);
+    }
+    let packs: Vec<usize> = all_files(&d.repo.join("data")).into_iter().filter(|f| !f.0.ends_with('/')).map(|f| f.1.len()).collect();
+    // packs with file contents are larger than 20,000 bytes here, those with folder lists smaller
+    let (data, lists) = (packs.iter().filter(|s| **s > 20_000).count(), packs.iter().filter(|s| **s <= 20_000).count());
+    let (size, used) = (packs.iter().sum::<usize>(), 20_000_000 + 40 * 20_000 + 7 * 600_000);
+    println!("{data} packs with contents, {lists} with folder lists, {size} bytes of which about {used} are used");
+    assert!(data <= NIGHTS as usize + 1 && lists <= 3 * 7, "{data} and {lists} packs");
+    // 5% may stay unused; the nights wrote 44.8 MB in all
+    assert!(size < used * 108 / 100, "{size} bytes for {used}");
+    assert_eq!(h.ok(json!({"cmd": "check", "n": 0, "of": 1}))["sound"], true);
+    h.restore(&last, &d.out);
+    assert!(all_files(&d.out) == all_files(&d.src));
+}
+
 #[test]
 fn single_folders_can_be_listed_and_taken_out() {
     let d = dirs();
