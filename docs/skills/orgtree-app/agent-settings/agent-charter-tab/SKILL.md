@@ -28,6 +28,12 @@ Suggest personal instructions when the agent's own objective or constraints need
 
 **Subordinates may message each other** is a separate node-local switch on this tab, ON by default. OFF requires directional audiences between direct siblings and hides their neighbour lines. A peer-only save applies immediately without restarting processes or changing scope grants. It does not inherit down the tree. See `orgtree-peer-mail` (orgtree-working › team) for project settings and audience exceptions.
 
+## Storage
+
+The **Storage** group at the bottom of **General** shows how much room **This agent**'s working folder takes and how much of it is in its top-level `temp` folder, with **Empty temp folder (<size>)**. When the agent has reports below it or a shared team folder with temporary files, a second row (**With everyone below**, or **With its shared folder** when there are no reports below) shows the combined total, temporary size, and counts of agents (including retired) and shared folders, with **Empty all temp folders (<size>)**.
+
+Both buttons ask in a confirmation dialog (which warns if another live agent shares one of those folders or if affected agents are currently working) and permanently delete the contents of those `temp` folders at once, independent of **Save** (the empty `temp` folders stay). Files held open by a program stay; symbolic links or junctions in place of or above `temp` are refused so nothing outside is deleted. Working agents whose own `temp` folder lost files receive a passive notice with the freed size. **Last measured** shows when the cached sizes were taken (refreshed automatically when older than ten minutes) with **Measure again**. The group is absent on a remote organization whose engine is older than this feature; agents inspect and empty their own or subordinate temp folders with `orgtree_storage` (`orgtree-tool-storage`, orgtree-working › inspection).
+
 ## See also
 
 - `orgtree-charters` (orgtree-working › team).

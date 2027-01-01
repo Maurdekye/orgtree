@@ -248,9 +248,11 @@ docker run --rm -it -v orgtree-data-new:/data -v /mnt/other/orgtree-backups:/bac
   --entrypoint orgtree-engine ghcr.io/maurdekye/orgtree-engine:<version> backup restore --from /backup
 ```
 
-Then start the container on the new volume. Every organization starts stopped,
-so that no agent acts on mail that was answered long ago. An interrupted restore
-goes on where it was when you run the same command again.
+Then start the container on the new volume. With a lot of data, a restore (or
+`backup check`) can take hours and keeps the host busy meanwhile. Every
+organization starts stopped, so that no agent acts on mail that was answered
+long ago. An interrupted restore goes on where it was when you run the same
+command again.
 
 **Going back after an update.** Before an update that changes the database, the
 engine keeps a copy of it. Stop the container, then

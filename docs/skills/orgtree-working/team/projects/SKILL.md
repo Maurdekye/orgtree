@@ -40,6 +40,8 @@ A committee without a dedicated manager uses a project with every member directl
 
 A project's folder is `<data>\scratch\<org>\_teams\<project id>`. Every agent under it holds that folder and gets its `AGENTS.md` at session start, labelled as the project's, the way team notes arrive. Every agent above it holds the folder too (its instructions list the projects below it) but does not get the notes.
 
+The project folder also has a built-in top-level `temp` folder for throwaway files (excluded from backups, exports, duplicates and data moves). Retiring or dissolving a project leaves its shared `temp` folder on disk; it is emptied through Project settings' **Storage** block (`orgtree-project-desk`, orgtree-app › desk) or by an authorized agent with [orgtree-tool-storage](../../inspection/tool-storage/SKILL.md) (`include_shared: true`), and removed if the whole organization is deleted.
+
 ## Summary
 
 A project's **Summary** (`description` in the tool/API settings) is the standing charter of every agent under it, nested projects included: their instructions carry "Standing charter from project <name>: …" beside their superiors' team charters, outermost first. A CLI that is already running picks it up at its next start.

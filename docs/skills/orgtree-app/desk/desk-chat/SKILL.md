@@ -150,6 +150,10 @@ validated again, with at most five redirects. Use a supported smaller image
 or an authorized local file when an embed is rejected; a link fallback is not
 evidence that the file or remote host is missing.
 
+## Voice notes
+
+A voice note (detected by filename `voice-note-<digits>.m4a|webm|ogg`; WebM voice notes open as audio rather than video) renders only Hubchat's waveform player—play/pause, seekable waveform and elapsed/total time—with no file card, filename or size, everywhere a file is shown in chats and transcripts. Any other audio file keeps its file card. Only one voice note plays at a time. **Download** sits first in the right-click or long-press menu of whatever encloses the player (a chat bubble, a desk row or a standalone boundary); resting a finger on the waveform opens the menu without seeking. Upload progress, delivery notes and the **Given to the agent as sound** line remain below the player. If a voice note cannot be played (or exceeds the 256 MiB playback ceiling), the ordinary file card returns with the reason. List rows and quotes without text read **Voice note**; the separate Files list keeps filenames.
+
 ## Markdown math formatting
 
 Every Markdown reading surface supports offline LaTeX mathematics: `$x^2$` or

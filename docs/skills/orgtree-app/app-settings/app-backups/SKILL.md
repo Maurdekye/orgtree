@@ -7,7 +7,7 @@ Up: [orgtree-app-settings](../SKILL.md)
 
 # Backups
 
-Orgtree saves its whole data folder to a folder the user chooses, once a night and on a button, while it and the agents keep working. After the first one, only what changed is stored again. Everything is encrypted. Nothing is saved until the user has chosen a place in App settings > **Backups**.
+Orgtree saves its whole data folder to a folder the user chooses, once a night and on a button, while it and the agents keep working. Backups run at lowered CPU and disk priority (and pause while the computer is busy) so ordinary work can continue. After the first one, only what changed is stored again. Everything is encrypted. Nothing is saved until the user has chosen a place in App settings > **Backups**.
 
 Agents explain these controls; the user operates them. An agent with the Org-modifying tools can start a backup and read the state with `orgtree_backup` (`orgtree-tool-backup`, orgtree-working › runtime), and nothing more. The tab isn't there in a window of an organization on a remote engine.
 
@@ -49,12 +49,12 @@ In a network folder that can't be locked, old backups are never deleted, and the
 **Open…** on a saved backup shows what it holds and offers:
 
 - **Check**: reads back everything that is stored and starts the saved database as a test. Orgtree also does this by itself: a thirtieth of the data after each backup, and the database once a month.
-- **Copy files out…**: single files and folders into a new or empty folder the user chooses.
-- **Restore everything…**: into a new folder, while Orgtree keeps running. When it is done and checked, **Switch to it…** closes the windows and starts Orgtree on the restored data. The data that was in use stays, and can be deleted under Runtime > [Data location](../app-runtime-desktop/SKILL.md).
-- **Restore the database…**: chats, tickets, agents and settings alone; the files stay as they are now. It takes effect at the next start.
+- **Copy files out…**: single files and folders into a new or empty folder the user chooses; live files are untouched.
+- **Restore everything…**: into a new, empty folder, while Orgtree keeps running. When it is done and checked, **Switch to it…** closes the windows and starts Orgtree on the restored data. The data that was in use stays untouched on disk, and can be deleted under Runtime > [Data location](../app-runtime-desktop/SKILL.md).
+- **Restore the database…**: chats, tickets, agents and settings alone; the files stay as they are now. It takes effect at the next start, and the database that was in use is set aside beside it (`pg/replaced`) for 30 days rather than overwritten.
 - **Delete…**
 
-An interrupted restore goes on where it stopped when it is started again into the same folder.
+Unlike background backups, a full **Check** or **Restore everything…** runs at full speed rather than throttled: with a lot of data, it can take hours and the computer is busy meanwhile. An interrupted restore goes on where it stopped when it is started again into the same folder.
 
 **After a restore every organization starts stopped** (as with **Stop all**), so that no agent acts on mail that was answered long ago. What happened since the backup is missing. On another computer, access tokens for mail hubs and watchdog credentials have to be entered again, and CLIs may have to be signed in again.
 

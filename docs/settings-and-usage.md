@@ -180,33 +180,6 @@ The **Logo** picker accepts a static PNG/JPEG/WebP up to 5 MiB and 16 million pi
 
 **Hire defaults** sets future agents' folders, visibility, permission mode, native/Orgtree/MCP tools, account and supported fast-mode defaults. It is not a bulk rewrite of existing saved agent settings. Removing/downgrading org folder holdings does restrict existing effective grants; adding the holding back does not automatically restore revoked grants. Those changes commit when the folder/mode click completes; read returned warnings. Unrelated setting changes do not resend folder grants.
 
-### Temp folders
-
-Every agent's working folder, every team's and project's shared folder and every organization's shared folder has a folder called **temp**. Agents are told to keep there what the work doesn't need: build caches, logs of short runs, screenshots taken only to look at something, downloads that can be fetched again, test databases, one-off scripts and the like. Notes, results and files they sent to you don't belong there.
-
-- A folder called `temp` directly in one of these folders is always treated this way, also when an agent made it itself before this version. A `temp` folder further down, for example inside a project, is an ordinary folder.
-- **When an agent is retired, its temp folder is deleted.** The rest of its folder stays.
-- The shared ones stay until somebody empties them.
-- **Storage** in Org settings, agent settings and project settings shows how much room the folders take and how much of it is temporary. Two buttons empty the temp folder of that organization, agent or project alone, or all of them with everything below it. Each button shows how much it frees and asks first. Files that a program is using stay.
-- Deleting an organization deletes all its temp folders.
-- Backups, exports and copies leave them out, and so does moving the data folder: they stay in the old folder.
-
-Agents can also see how much room the working folders take, and empty their own temp folder or those of the agents below them.
-
-### Backups
-
-**App settings > Backups** saves Orgtree's whole data folder every night to a folder you choose, while you and your agents keep working. Choose another disk than the one with your data. After the first backup, only what changed is stored again.
-
-1. Click **Use …** for the suggested disk, or **Choose a folder…**.
-2. Save the **recovery key** somewhere else than on this computer. Backups are encrypted, and nobody can open them on another computer without it.
-3. Click **Back up now…** for the first one. It can take hours; you can keep working.
-
-**Open…** on a saved backup lets you check it, copy single files out, or bring everything or only the database back. A restore never writes over the data in use, and all organizations start stopped afterwards. An organization's files can be left out; its chats, tickets and settings are always saved.
-
-Not in a backup: the [temp folders](#temp-folders) of agents, teams and organizations, project folders outside Orgtree's data folder, and the sign-ins and conversations that a CLI keeps in your own user folder.
-
-Before an update that changes the database, Orgtree also copies the database, so that **Go back…** can undo the update.
-
 ### Less common policies
 
 - **Credit cost bubbling** is app-wide and controls your own hires separately from allocations/model upgrades. On raises intervening grants as needed within the top-level cap; Off requires the paying parent to have free capacity already. Agents remain bounded by their own allocation under their separate funding rules.
@@ -218,6 +191,59 @@ Before an update that changes the database, Orgtree also copies the database, so
 
   Charter-folder scans skip links, junctions, reparse points and cloud placeholders, including linked parent folders. Use absolute paths without `..`. Each folder examines at most 500 directly contained Markdown entries, counting skipped entries too. Files over 1,000,000 bytes are refused before reading their contents. The folder row reports refused paths, skipped files and a shortened listing. Keep cloud files locally available in a plain folder before using them. The hire form shows at most 100,000 characters from a readable preset and marks truncation; text entered directly into an agent charter keeps its existing rules.
 - **History**, **About** and developer diagnostics are reference/recovery surfaces. [Operation](operating-orgtree.md) covers them; [Development](development.md) covers contributor tools.
+
+## Temp folders
+
+Every agent's working folder, every team's and project's shared folder and every organization's shared folder has a built-in folder called **`temp`**. Agents are told to put throwaway files there—build caches, short logs, screenshots taken only to check something, downloads that can be fetched again, test databases, one-off scripts—and to keep notes, results, unsaved work and files sent to you outside it.
+
+- **What counts as a temp folder.** Any folder named `temp` directly inside an agent's working folder, a team/project shared folder or the organization's shared folder always counts as a temp folder, even if it was created before this version (on Windows, in any upper/lower-case spelling). Move anything you want to keep out of it. A plain file named `temp`, or a `temp` folder nested deeper (for example inside a code repository), is untouched.
+- **Storage in settings.** The **Storage** group at the bottom of the first tab of **Organization settings**, **Agent settings** and **Project settings** shows how much room those folders take and how much of it is temporary. **Empty temp folder** empties that organization's, agent's or project's own `temp` folder; **Empty all temp folders** empties it together with everything below it. Both act immediately (independent of Save), show how much they will free and ask first—warning when another agent shares a folder or when affected agents are currently working.
+- **What Empty deletes and what stays safe.** Emptying permanently deletes the files inside those `temp` folders (the empty `temp` folder itself stays) and cannot be undone. Files a program holds open stay in place and are counted in the result. If a symbolic link or junction stands in place of or above a `temp` folder, Orgtree refuses to touch it so nothing outside is deleted (a link inside `temp` is removed itself without following it).
+- **Retiring, deleting and copying.** Retiring an agent deletes its `temp` folder (unless another live agent shares the same folder) while keeping the rest of its folder; shared `temp` folders stay until someone empties them. Deleting an organization deletes all of its `temp` folders. Backups, exports, duplicates and moving the data folder leave top-level `temp` folders out (a data move leaves them in the old folder).
+- **Agents can manage them too.** Agents can check folder sizes and empty their own `temp` folder—or, with Team management tools, those of agents below them and shared team folders—while only you can empty the organization's shared `temp` folder in settings.
+
+## Backups
+
+**App settings > Backups** saves Orgtree's whole data folder—the database (chats, tickets, agents, settings), agents' and shared folders, the built-in mail hub, custom apps and Orgtree-managed sign-ins—to a folder you choose, encrypted, while you and your agents keep working. After the first backup, only what changed is stored again. Nothing is backed up until you pick a folder.
+
+This tab is local to the computer that holds the data: in a window of a remote organization it is not shown, and full access from another computer can never reach your backups or their recovery key. For a standalone engine without the desktop, use the matching `orgtree-engine backup` commands ([Standalone engine](standalone-engine.md#quick-start)).
+
+### Set up backups
+
+1. Open **App settings > Backups** and click **Use …** for the suggested disk or **Choose a folder…**. Pick a folder on a different disk than your data folder (if both are on the same disk, Orgtree keeps a warning visible because a disk failure would take both). Network folders work too. If the folder already holds backups, Orgtree asks for their recovery key; switching to a folder with a different key requires a second confirmation, and Orgtree keeps the earlier key under **Show…** so older backups stay readable.
+2. Save the **recovery key** somewhere else than on this computer, such as a password manager. Every backup is encrypted with it: while this computer's data folder is intact, **Recovery key > Show…** can display it again, but if this computer is lost or you restore on another computer, **nobody can open the backups without the recovery key**—there is no way to recover a lost key.
+3. Click **Back up now…** and choose which organizations' files to include. The first backup can take hours; backups run at lowered CPU and disk priority so you and your agents can keep working.
+
+### Schedule, retention and exclusions
+
+- **Nightly backups.** **Back up every night** is on by default at **04:00**; if the computer was off then, Orgtree makes up the missed backup when it next runs. **Organizations** chooses which organizations' files the nightly run includes (new organizations are included until unticked).
+- **Retention and disk space.** By default Orgtree keeps the last **7 daily** and **4 weekly** backups (adjustable under **Keep**). When less than a tenth of the backup disk is free, the oldest backups of this installation are deleted first, always keeping the newest two complete backups. In a network folder that cannot be locked, Orgtree never deletes old backups and warns you in the tab. If a check detects damaged data in the backup folder, Orgtree stops writing or deleting there until you check the disk and choose a new folder.
+- **Not in a backup:** [temp folders](#temp-folders), project folders outside Orgtree's data folder, sign-ins and conversations that a CLI keeps in your own user folder (your default login), logs, and folders programs rebuild such as `node_modules`. Leaving an organization unticked omits its files and CLI conversations, while its chats, tickets and settings are always saved because the database is saved as a whole.
+
+### Check a backup or restore from it
+
+Click **Open…** on any saved backup under **Saved backups** to inspect what it holds and choose what to do:
+
+- **Check** reads back everything stored and test-starts the saved database (Orgtree also checks a thirtieth of the backup after each run and test-starts the database once a month).
+- **Copy files out…** copies selected files or folders into a new or empty folder you pick, without touching the files in use.
+- **Restore everything…** restores the whole backup into a new, empty folder while Orgtree keeps running, without overwriting the data in use. If a restore is interrupted, starting it again into the same folder picks up where it left off. When it finishes and passes its database check, **Switch to it…** closes your windows, restarts Orgtree on the restored folder and keeps your previous data folder untouched on disk (you can delete it later under **Runtime > Data location**).
+- **Restore the database…** restores only chats, tickets, agents and settings while leaving agent files on disk as they are. It takes effect at the next start; the database that was in use is set aside beside it for 30 days rather than overwritten.
+- **Delete…** removes that backup (freeing only space no other backup needs).
+
+**What to expect during and after a restore:**
+
+- **Time and system load.** Unlike background backups, a full restore or **Check** runs at full speed: with a lot of data, **it can take hours, and your computer is busy meanwhile**.
+- **Organizations start stopped.** After any restore, every organization starts stopped (as with **STOP ALL**), so no agent acts on old mail. Whatever happened since the backup is missing in the restored state.
+- **Another computer or newer version.** On a different computer, re-enter mail hub access tokens and watchdog credentials, and sign in to provider CLIs again if needed. A backup made by a newer Orgtree version cannot be restored by an older one.
+
+### Go back after an update
+
+Under **Before an update**, **Copy the database before an update changes it** is on by default: before a newer version migrates the database, Orgtree copies the stopped database and keeps the last two copies in the data folder. If there is not enough free disk space for the copy, the update still proceeds and Orgtree shows a one-time notice at startup with the missing space and a button to **App settings > Backups** (making a backup then protects you going forward).
+
+- **Go back…** (here, or **Go back to Orgtree \<version\>…** in the error dialog if a new version cannot start) puts the earlier database back and quits so you can reinstall the earlier version—download the earlier installer before confirming, because starting the newer version again would re-migrate the database. What happened since the update is missing, every organization starts stopped, and the newer database stays set aside beside it for 30 days.
+- **Built-in mail hub.** Going back to Orgtree **4.20.0 or later** keeps the built-in mail hub working (Mail hub 2.14.1, bundled from Orgtree 4.21.0, advances its sequence numbers so connected apps do not lose newer messages). If the earlier version is **older than 4.20.0**, Orgtree warns you before confirming that the built-in mail hub will stay off there; its mail stays safe and turns back on when you install a newer Orgtree again.
+
+Full control and error details live in the [Backups reference](skills/orgtree-app/app-settings/app-backups/SKILL.md).
 
 ## Controls
 
