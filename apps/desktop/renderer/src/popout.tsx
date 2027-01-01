@@ -47,6 +47,58 @@ export const useCurrentOrg = () => useContext(CurrentOrg)
 export const useSurface = () => useContext(SurfaceContext)
 export const useSurfaceDocument = () => useContext(SurfaceDocumentContext) ?? document
 export const useOverlayRoot = () => useContext(SurfaceOverlayContext) ?? document.body
+
+type PopoutVisEntry = { shown: boolean; native: boolean; listeners: Set<() => void> }
+const popoutVisibility = new WeakMap<Document, PopoutVisEntry>()
+
+function ensurePopoutVis(doc: Document): PopoutVisEntry {
+  let entry = popoutVisibility.get(doc)
+  if (!entry) {
+    entry = { shown: true, native: false, listeners: new Set() }
+    popoutVisibility.set(doc, entry)
+  }
+  return entry
+}
+
+function setPopoutDocumentShown(doc: Document, shown: boolean): void {
+  const entry = ensurePopoutVis(doc)
+  const changed = !entry.native || entry.shown !== shown
+  entry.native = true
+  entry.shown = shown
+  if (changed) {
+    for (const fn of [...entry.listeners]) {
+      try { fn() } catch { /* never let one listener break visibility fanout */ }
+    }
+  }
+}
+
+/** Whether the window hosting `doc` is hidden or minimized.
+ *  - Main window: `document.visibilityState === 'hidden'`.
+ *  - Popped-out window: native `popout-state` (`visible && !minimized`) whenever main
+ *    reports it (Chromium can leave an adopted about:blank portal's visibilityState
+ *    stale on both show and minimize/hide), falling back to `doc.visibilityState === 'hidden'`
+ *    in a plain browser or test without native popout visibility reports. */
+export function isDocumentHidden(doc: Document): boolean {
+  if (doc === document) return document.visibilityState === 'hidden'
+  const entry = popoutVisibility.get(doc)
+  if (entry?.native) return !entry.shown
+  return doc.visibilityState === 'hidden'
+}
+
+/** Subscribe to visibility transitions for the window hosting `doc`. */
+export function watchDocumentHidden(doc: Document, onChange: () => void): () => void {
+  if (doc === document) {
+    document.addEventListener('visibilitychange', onChange)
+    return () => { document.removeEventListener('visibilitychange', onChange) }
+  }
+  const entry = ensurePopoutVis(doc)
+  entry.listeners.add(onChange)
+  doc.addEventListener('visibilitychange', onChange)
+  return () => {
+    entry.listeners.delete(onChange)
+    doc.removeEventListener('visibilitychange', onChange)
+  }
+}
 /** Mirrored controls use their native document for focus and confirmation. */
 export function SurfaceDocumentOwner({ owner, children }: { owner: Document; children: ReactNode }) {
   return <SurfaceDocumentContext.Provider value={owner}><SurfaceOverlayContext.Provider value={owner.body}>
@@ -492,6 +544,7 @@ export function MovableSurface({ kind, title, org = null, editable = true, child
   // The open window's own content box as main last reported it (popout-state
   // bounds): what its saved row records, Windows' invisible frame excluded.
   const nativeBox = useRef<WindowRect | null>(null)
+  const nativeShown = useRef<boolean | null>(null)
   const capture = (w: Window) => captureWindow(layoutKey, kind, org, w, true, latest.current.restore, nativeBox.current)
 
   // The emergency box is a LAST RESORT, held only while nothing else can
@@ -744,6 +797,7 @@ export function MovableSurface({ kind, title, org = null, editable = true, child
       ? savedWindows().find(r => r.key === layoutKey)
       : undefined
     nativeBox.current = saved?.exact && saved.rect && (restoring || saved.open) ? { ...saved.rect } : null
+    nativeShown.current = null
     let w: Window | null = null
     let committed = false
     try {
@@ -887,6 +941,16 @@ export function MovableSurface({ kind, title, org = null, editable = true, child
       cleanups.current.push(registerWindow({ id: `${kind}:${transaction}:${Math.random()}`, kind, name: popoutName.current, org,
         editable, window: w, redock, reveal, borrow, identity: () => latest.current.restore,
         flush: () => { capture(w!); latest.current.flush?.() } }))
+      if (nativeShown.current !== null) setPopoutDocumentShown(d, nativeShown.current)
+      const openedName = popoutName.current, openedWin = w
+      void desktop()?.getPopoutState?.(openedName)?.then(state => {
+        if (!state || child.current !== openedWin || openedWin.closed) return
+        if (typeof state.visible === 'boolean' || typeof state.minimized === 'boolean') {
+          const shown = state.present && state.visible !== false && state.minimized !== true
+          nativeShown.current = shown
+          setPopoutDocumentShown(d, shown)
+        }
+      }).catch(() => {})
       capture(w)
       setOwner(d); setDetached(true); setError(''); latest.current.onDetached?.(true)
       committed = true
@@ -916,6 +980,11 @@ export function MovableSurface({ kind, title, org = null, editable = true, child
       nativeBox.current = b && [b.x, b.y, b.width, b.height].every(Number.isFinite) && b.width > 0 && b.height > 0
         ? { x: b.x, y: b.y, width: b.width, height: b.height } : null
       if (nativeBox.current && child.current && !child.current.closed) capture(child.current)
+      if (typeof state.visible === 'boolean' || typeof state.minimized === 'boolean') {
+        const shown = state.present && state.visible !== false && state.minimized !== true
+        nativeShown.current = shown
+        if (child.current && !child.current.closed) setPopoutDocumentShown(child.current.document, shown)
+      }
     })
   }, [])
   useLayoutEffect(() => {

@@ -206,9 +206,11 @@ type TrackPopout = (name: string, window: BrowserWindow) => void
 export interface PopoutWindowLike {
   isDestroyed(): boolean
   isMaximized(): boolean
+  isMinimized?(): boolean
+  isVisible?(): boolean
   /** The window's own content box in screen DIPs, where it can tell. */
   getContentBounds?(): Electron.Rectangle
-  on(event: 'maximize' | 'unmaximize' | 'minimize' | 'restore' | 'move' | 'moved' | 'resize' | 'resized', listener: () => void): unknown
+  on(event: 'maximize' | 'unmaximize' | 'minimize' | 'restore' | 'show' | 'hide' | 'move' | 'moved' | 'resize' | 'resized', listener: () => void): unknown
   once(event: 'closed', listener: () => void): unknown
 }
 
@@ -222,7 +224,7 @@ export interface PopoutWindowLike {
  *  the window. An unknown name, a non-string, or a window that has since gone
  *  resolves to nothing and the command does nothing: where the alternative is
  *  acting on the wrong window, refusing is always right. */
-export function popoutRegistry<W extends PopoutWindowLike>(publish: (state: { name: string; present: boolean; maximized: boolean; bounds?: Electron.Rectangle }) => void) {
+export function popoutRegistry<W extends PopoutWindowLike>(publish: (state: { name: string; present: boolean; maximized: boolean; visible?: boolean; minimized?: boolean; bounds?: Electron.Rectangle }) => void) {
   const windows = new Map<string, W>()
   const live = (name: unknown): W | undefined => {
     const window = typeof name === 'string' ? windows.get(name) : undefined
@@ -231,7 +233,14 @@ export function popoutRegistry<W extends PopoutWindowLike>(publish: (state: { na
   const state = (name: string) => {
     const window = live(name)
     const bounds = window?.getContentBounds?.()
-    return { name, present: !!window, maximized: !!window && window.isMaximized(), ...(bounds ? { bounds } : {}) }
+    const visible = window?.isVisible?.()
+    const minimized = window?.isMinimized?.()
+    return {
+      name, present: !!window, maximized: !!window && window.isMaximized(),
+      ...(typeof visible === 'boolean' ? { visible } : {}),
+      ...(typeof minimized === 'boolean' ? { minimized } : {}),
+      ...(bounds ? { bounds } : {}),
+    }
   }
   return {
     state,
@@ -248,6 +257,8 @@ export function popoutRegistry<W extends PopoutWindowLike>(publish: (state: { na
       window.on('unmaximize', report)
       window.on('minimize', report)
       window.on('restore', report)
+      window.on('show', report)
+      window.on('hide', report)
       // ⚠ ITS OWN BOX IS ITS SAVED PLACE (docket
       // 4-5-0-a-saved-pop-out-window-reopens-8-px-off-an). The renderer's
       // screenX/outerWidth include Windows' invisible frame, so a place saved
@@ -261,6 +272,8 @@ export function popoutRegistry<W extends PopoutWindowLike>(publish: (state: { na
         window.on('resized', report)
         window.on('move', later)
         window.on('resize', later)
+        report()
+      } else if (window.isVisible || window.isMinimized) {
         report()
       }
       // Only if it is still THIS window: a later popout may have taken the name

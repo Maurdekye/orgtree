@@ -3,6 +3,7 @@ import { fmtBytes, MidElide } from './img'
 import { DownloadIcon } from '../icons'
 import { isVoiceNote } from './voicenote'
 import { VoicePlayer, voiceStarted } from './voiceplayer'
+import { isDocumentHidden, useSurfaceDocument, watchDocumentHidden } from '../popout'
 
 export const MEDIA_MAX_BYTES = 256 * 1024 * 1024
 const formats: Record<string, [kind: 'video' | 'audio', mime: string]> = {
@@ -38,8 +39,9 @@ const NOT_SUPPORTED = 'This format is not supported here. Download the file to o
  *  preload, same release, no autoplay. A VOICE NOTE is its player alone (USER 2026-12-31 me3c9dead366f), without the card,
  *  the name and the size; its Download is in the menu (voicenote.ts). The card is back when it can't be played. */
 function MediaPlayer({ href, name, bytes, note }: { href: string; name: string; bytes?: number | null; note?: string | null }) {
+  const surfaceDoc = useSurfaceDocument()
   const [error, setError] = useState('')
-  const [onScreen, setOnScreen] = useState(typeof IntersectionObserver === 'undefined')
+  const [onScreen, setOnScreen] = useState(() => typeof IntersectionObserver === 'undefined' && !isDocumentHidden(surfaceDoc))
   const element = useRef<HTMLMediaElement | null>(null), card = useRef<HTMLDivElement>(null)
   const version = useRef(0)
   const format = mediaFormat(name), src = mediaHref(href)
@@ -52,30 +54,32 @@ function MediaPlayer({ href, name, bytes, note }: { href: string; name: string; 
   }
   useEffect(() => {
     const mountedMedia = element.current
-    const fullscreenDocument = mountedMedia?.ownerDocument ?? document
-    let inView = typeof IntersectionObserver === 'undefined', docHidden = false
+    const ownerDoc = card.current?.ownerDocument ?? mountedMedia?.ownerDocument ?? surfaceDoc
+    const Observer = ownerDoc.defaultView?.IntersectionObserver ?? (typeof IntersectionObserver !== 'undefined' ? IntersectionObserver : undefined)
+    let inView = !Observer
     const settle = () => {
       // ⚠ A VIDEO THAT HAS TAKEN THE WHOLE SCREEN IS ON SCREEN, whatever its card reports (USER 2026-10-30
       // md731a537e304 "i cant maximize inline videos"): releasing it here would blank the fullscreen player.
       // Leaving fullscreen settles again, so a card that is then out of view still lets go.
-      if (mountedMedia && fullscreenDocument.fullscreenElement === mountedMedia) return
-      const on = inView && !docHidden
+      if (mountedMedia && ownerDoc.fullscreenElement === mountedMedia) return
+      const on = inView && !isDocumentHidden(ownerDoc)
       setOnScreen(on)
-      if (!on) release()
+      if (!on) release(mountedMedia)
     }
-    const observer = typeof IntersectionObserver === 'undefined' ? null : new IntersectionObserver(entries => {
+    const observer = !Observer ? null : new Observer(entries => {
       const latest = entries.at(-1)
       if (latest) { inView = latest.isIntersecting; settle() }
     })
     if (card.current) observer?.observe(card.current)
-    const visibility = () => { docHidden = document.hidden; settle() }
-    document.addEventListener('visibilitychange', visibility)
-    fullscreenDocument.addEventListener('fullscreenchange', settle)
+    const stopVisibility = watchDocumentHidden(ownerDoc, settle)
+    ownerDoc.addEventListener('fullscreenchange', settle)
+    settle()
     return () => {
-      release(mountedMedia); observer?.disconnect()
-      document.removeEventListener('visibilitychange', visibility); fullscreenDocument.removeEventListener('fullscreenchange', settle)
+      observer?.disconnect()
+      stopVisibility()
+      ownerDoc.removeEventListener('fullscreenchange', settle)
     }
-  }, [])
+  }, [surfaceDoc])
   // a player asks for its metadata (and a video its first frame) while its card is on screen, and lets go when it is not
   useEffect(() => {
     const media = element.current
@@ -84,7 +88,7 @@ function MediaPlayer({ href, name, bytes, note }: { href: string; name: string; 
     setError('')
     media.src = src
     return () => release(media)
-  }, [onScreen])
+  }, [onScreen, surfaceDoc])
   const fail = () => { release(); setError('Preview unavailable. Download the file to open it in another app.') }
   return <div ref={card} className={voice ? 'voicenote' : `filecard mediacard ${kind}card`}
     data-voice-href={voice ? href : undefined} data-voice-name={voice ? name : undefined}

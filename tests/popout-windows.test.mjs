@@ -7,8 +7,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { build } from 'esbuild'
 import { createRequire } from 'node:module'
+
+// a worktree without node_modules names the dependency checkout (ORGTREE_TEST_DEPS)
+const { build } = createRequire(process.env.ORGTREE_TEST_DEPS || import.meta.url)('esbuild')
 
 const out = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'orgtree-popout-')), 'windows.cjs')
 // 'electron' is stubbed, not bundled and not left external: outside an Electron
@@ -297,4 +299,33 @@ test('the name a command carries is the window revealPopout acts on', () => {
   revealPopout(registry.window('orgtree-popout-2'))
   assert.deepEqual(theirs.calls, ['show', 'focus'])
   assert.deepEqual(mine.calls, [], 'raising one presentation\'s window must never raise another\'s')
+})
+
+test('a popout window that reports visibility and minimization publishes visible and minimized on show, hide, minimize and restore', () => {
+  const published = []
+  const registry = popoutRegistry(state => published.push(state))
+  const window = fakeWindow()
+  window.visible = true
+  window.minimized = false
+  window.isVisible = function () { return this.visible }
+  window.isMinimized = function () { return this.minimized }
+  registry.track('orgtree-popout-1', window)
+  assert.equal(published.at(-1).visible, true)
+  assert.equal(published.at(-1).minimized, false)
+  window.visible = false
+  window.minimized = true
+  window.fire('minimize')
+  assert.equal(published.at(-1).visible, false)
+  assert.equal(published.at(-1).minimized, true)
+  window.visible = true
+  window.minimized = false
+  window.fire('restore')
+  assert.equal(published.at(-1).visible, true)
+  assert.equal(published.at(-1).minimized, false)
+  window.visible = false
+  window.fire('hide')
+  assert.equal(published.at(-1).visible, false)
+  window.visible = true
+  window.fire('show')
+  assert.equal(published.at(-1).visible, true)
 })

@@ -1,7 +1,8 @@
 import './harness'
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { inAct, mountView } from './harness'
+import { flush, inAct, mountView } from './harness'
+import { MovableSurface, PopoutButton } from '../src/popout'
 import { SentFileCard } from '../src/canvas/filecard'
 import { MediaCard, MEDIA_MAX_BYTES, mediaHref } from '../src/canvas/media'
 import { MailReadPane } from '../src/canvas/mail'
@@ -212,4 +213,150 @@ test('a recording in the transcript says how the agent was given it', async t =>
   t.after(() => v.unmount())
   assert.deepEqual([...v.el.querySelectorAll('.mediacard')].map(c => c.querySelector('.fc-note')?.textContent ?? ''),
     ['Given to the agent as sound', 'Given to the agent as a file, not as sound', ''])
+})
+
+test('popped-out voice notes and inline videos follow their own window visibility, not the main window', async t => {
+  const m = mediaMocks(t)
+  const realOpen = window.open, host = window as Window & { orgtreeDesktop?: unknown }, realBridge = host.orgtreeDesktop
+  const g = globalThis as Record<string, unknown>, realMut = g.MutationObserver
+  const docProto = window.Document.prototype
+  const realHidden = Object.getOwnPropertyDescriptor(docProto, 'hidden')
+  const realVis = Object.getOwnPropertyDescriptor(docProto, 'visibilityState')
+  g.MutationObserver = (window as unknown as Record<string, unknown>).MutationObserver
+  const opened: { name: string; child: { document: Document; closed: boolean; close(): void } }[] = []
+  const hiddenByDoc = new WeakMap<Document, boolean>()
+  Object.defineProperty(docProto, 'hidden', { configurable: true, get() { return hiddenByDoc.get(this) ?? false } })
+  Object.defineProperty(docProto, 'visibilityState', { configurable: true, get() { return (hiddenByDoc.get(this) ?? false) ? 'hidden' : 'visible' } })
+  const setDocHidden = async (doc: Document, value: boolean) => {
+    hiddenByDoc.set(doc, value)
+    await inAct(async () => { doc.dispatchEvent(new window.Event('visibilitychange')); await flush() })
+  }
+  window.open = ((_url?: string | URL, name?: string) => {
+    const doc = document.implementation.createHTMLDocument('popout'), noop = () => {}
+    const child = { document: doc, closed: false, screenX: 200, screenY: 120, outerWidth: 600, outerHeight: 500,
+      MutationObserver: window.MutationObserver,
+      focus: noop, close() { child.closed = true }, addEventListener: noop, removeEventListener: noop,
+      requestAnimationFrame: (cb: (at: number) => void) => setTimeout(() => cb(0), 0) as unknown as number,
+      cancelAnimationFrame: (id: number) => clearTimeout(id) }
+    Object.defineProperty(doc, 'defaultView', { value: child, configurable: true })
+    opened.push({ name: String(name ?? ''), child })
+    return child as unknown as Window
+  }) as typeof window.open
+  const listeners = new Set<(event: { type: string; data: unknown }) => void>()
+  host.orgtreeDesktop = {
+    onEvent: (fn: (event: { type: string; data: unknown }) => void) => { listeners.add(fn); return () => { listeners.delete(fn) } },
+    getWindowControlsState: () => Promise.resolve({ visible: true, restoreWindows: false, minimized: false, maximized: false }),
+    focusPopout: () => Promise.resolve(),
+  }
+  t.after(() => {
+    window.open = realOpen
+    if (realBridge === undefined) delete host.orgtreeDesktop; else host.orgtreeDesktop = realBridge
+    if (realMut === undefined) delete g.MutationObserver; else g.MutationObserver = realMut
+    if (realHidden) Object.defineProperty(docProto, 'hidden', realHidden)
+    if (realVis) Object.defineProperty(docProto, 'visibilityState', realVis)
+  })
+  const emit = (type: string, data: Record<string, unknown>) =>
+    inAct(async () => { for (const fn of [...listeners]) fn({ type, data }); for (let i = 0; i < 4; i++) await flush() })
+  const voiceHref = '/api/orgs/synthetic/nodes/agent/file?path=voice-note-1766484000000.webm'
+  const v = await mountView(<>
+    <div id="main-host">
+      <MediaCard href={voiceHref} name="voice-note-1766484000000.webm" bytes={1200} />
+      <MediaCard href={href} name="clip.webm" bytes={1200} />
+    </div>
+    <MovableSurface kind="desk:agent" org="synthetic" title="agent">
+      <PopoutButton />
+      <MediaCard href={voiceHref} name="voice-note-1766484000000.webm" bytes={1200} />
+      <MediaCard href={href} name="clip.webm" bytes={1200} />
+    </MovableSurface>
+  </>, el => el)
+  t.after(() => v.unmount())
+  await inAct(async () => { for (let i = 0; i < 4; i++) await flush() })
+  await inAct(async () => { (v.el.querySelector('.popout-button') as HTMLElement).click(); for (let i = 0; i < 5; i++) await flush() })
+  assert.equal(opened.length, 1)
+  const { name, child } = opened[0]!
+  await emit('popout-state', { name, present: true, maximized: false, visible: true, minimized: false })
+  const mainAudio = v.el.querySelector('#main-host audio')!
+  const mainVideo = v.el.querySelector('#main-host video')!
+  const popAudio = child.document.querySelector('audio')!
+  const popVideo = child.document.querySelector('video')!
+  assert.ok(popAudio && popVideo, `expected popout media (error=${v.el.textContent?.slice(0, 120)})`)
+  assert.equal(popAudio.getAttribute('src'), voiceHref + '&media=true')
+  assert.equal(popVideo.getAttribute('src'), href + '&media=true')
+
+  // Main window minimized/hidden: main media releases, popped-out media keeps its source
+  // (even if Chromium reports the adopted about:blank document as hidden while native says visible)
+  await setDocHidden(child.document, true)
+  await setDocHidden(document, true)
+  await emit('window-state', { visible: false, minimized: true, maximized: false, restoreWindows: false })
+  assert.equal(mainAudio.hasAttribute('src'), false, 'main window audio releases when main hides')
+  assert.equal(mainVideo.hasAttribute('src'), false, 'main window video releases when main hides')
+  assert.equal(popAudio.getAttribute('src'), voiceHref + '&media=true', 'popped-out voice note stays loaded when main minimizes')
+  assert.equal(popVideo.getAttribute('src'), href + '&media=true', 'popped-out video stays loaded when main minimizes')
+
+  // Popped-out window minimized: releases media even when Chromium leaves child.document.hidden === false
+  await setDocHidden(child.document, false)
+  await emit('popout-state', { name, present: true, maximized: false, visible: false, minimized: true })
+  assert.equal(popAudio.hasAttribute('src'), false, 'minimized popped-out voice note releases its source')
+  assert.equal(popVideo.hasAttribute('src'), false, 'minimized popped-out video releases its source')
+  assert.ok(m.pause.mock.callCount() > 0)
+
+  // Popped-out window restored: media reloads paused; main window restored: main media reloads paused
+  await emit('popout-state', { name, present: true, maximized: false, visible: true, minimized: false })
+  assert.equal(popAudio.getAttribute('src'), voiceHref + '&media=true', 'restored popout voice note reloads')
+  assert.equal(popVideo.getAttribute('src'), href + '&media=true', 'restored popout video reloads')
+  assert.equal(m.play.mock.callCount(), 0, 'nothing autoplays on restore')
+  await setDocHidden(document, false)
+  await emit('window-state', { visible: true, minimized: false, maximized: false, restoreWindows: false })
+  assert.equal(mainAudio.getAttribute('src'), voiceHref + '&media=true', 'restored main audio reloads')
+  assert.equal(mainVideo.getAttribute('src'), href + '&media=true', 'restored main video reloads')
+})
+
+test('without native popout visibility reports, popped-out media falls back to its own document.hidden', async t => {
+  mediaMocks(t)
+  const realOpen = window.open, g = globalThis as Record<string, unknown>, realMut = g.MutationObserver
+  const docProto = window.Document.prototype
+  const realHidden = Object.getOwnPropertyDescriptor(docProto, 'hidden')
+  const realVis = Object.getOwnPropertyDescriptor(docProto, 'visibilityState')
+  g.MutationObserver = (window as unknown as Record<string, unknown>).MutationObserver
+  const hiddenByDoc = new WeakMap<Document, boolean>()
+  Object.defineProperty(docProto, 'hidden', { configurable: true, get() { return hiddenByDoc.get(this) ?? false } })
+  Object.defineProperty(docProto, 'visibilityState', { configurable: true, get() { return (hiddenByDoc.get(this) ?? false) ? 'hidden' : 'visible' } })
+  const setDocHidden = async (doc: Document, value: boolean) => {
+    hiddenByDoc.set(doc, value)
+    await inAct(async () => { doc.dispatchEvent(new window.Event('visibilitychange')); await flush() })
+  }
+  let childDoc!: Document
+  window.open = (() => {
+    const doc = document.implementation.createHTMLDocument('popout'), noop = () => {}
+    childDoc = doc
+    const child = { document: doc, closed: false, screenX: 200, screenY: 120, outerWidth: 600, outerHeight: 500,
+      MutationObserver: window.MutationObserver, focus: noop, close() { child.closed = true },
+      addEventListener: noop, removeEventListener: noop,
+      requestAnimationFrame: (cb: (at: number) => void) => setTimeout(() => cb(0), 0) as unknown as number,
+      cancelAnimationFrame: (id: number) => clearTimeout(id) }
+    Object.defineProperty(doc, 'defaultView', { value: child, configurable: true })
+    return child as unknown as Window
+  }) as typeof window.open
+  t.after(() => {
+    window.open = realOpen
+    if (realMut === undefined) delete g.MutationObserver; else g.MutationObserver = realMut
+    if (realHidden) Object.defineProperty(docProto, 'hidden', realHidden)
+    if (realVis) Object.defineProperty(docProto, 'visibilityState', realVis)
+  })
+  const voiceHref = '/api/orgs/synthetic/nodes/agent/file?path=voice-note-1766484000000.webm'
+  const v = await mountView(<MovableSurface kind="desk:plain" org="synthetic" title="plain">
+    <PopoutButton />
+    <MediaCard href={voiceHref} name="voice-note-1766484000000.webm" bytes={1200} />
+  </MovableSurface>, el => el)
+  t.after(() => v.unmount())
+  await inAct(async () => { for (let i = 0; i < 4; i++) await flush() })
+  await inAct(async () => { (v.el.querySelector('.popout-button') as HTMLElement).click(); for (let i = 0; i < 5; i++) await flush() })
+  const popAudio = childDoc.querySelector('audio')!
+  assert.equal(popAudio.getAttribute('src'), voiceHref + '&media=true')
+  await setDocHidden(document, true)
+  assert.equal(popAudio.getAttribute('src'), voiceHref + '&media=true', 'hiding main document does not release popout audio')
+  await setDocHidden(childDoc, true)
+  assert.equal(popAudio.hasAttribute('src'), false, 'hiding the popout document releases its audio')
+  await setDocHidden(childDoc, false)
+  assert.equal(popAudio.getAttribute('src'), voiceHref + '&media=true', 'showing the popout document reloads it')
 })

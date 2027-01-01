@@ -132,6 +132,11 @@ export interface DesktopEvent { type: 'engine-status' | 'engine-event' | 'prefer
  *  once the window is gone. */
 export interface PopoutWindowState {
   name: string; present: boolean; maximized: boolean
+  /** Whether the native popout window is shown and not minimized (present whenever
+   *  the native host can report it). Chromium can leave an adopted about:blank
+   *  portal's `document.hidden` stale on both show and minimize/hide. */
+  visible?: boolean
+  minimized?: boolean
   /** WHY it went away, when it did. `parent-teardown` means its organization's
    *  main window closed and took it with it, which is NOT the user closing
    *  that panel — those panels come back when the organization is reopened,
