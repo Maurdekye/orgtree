@@ -13210,8 +13210,13 @@ mod account_gate_pg_tests {
 
         let root = PathBuf::from(std::env::var("ORGTREE_ORGINBOX_TEST_ROOT").expect("owned engine root"));
         let g2_home = root.join("synthetic-google-2");
-        let _ = std::fs::create_dir_all(g2_home.join(".gemini"));
-        let _ = std::fs::write(g2_home.join(".gemini").join("oauth_token.json"), b"{}");
+        let g2_token_dir = g2_home.join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&g2_token_dir).unwrap();
+        std::fs::write(g2_token_dir.join("antigravity-oauth-token"), b"{}").unwrap();
+        let g_off_home = root.join("synthetic-google-off");
+        let g_off_token_dir = g_off_home.join(".gemini").join("antigravity-cli");
+        std::fs::create_dir_all(&g_off_token_dir).unwrap();
+        std::fs::write(g_off_token_dir.join("antigravity-oauth-token"), b"{}").unwrap();
         let mut engine = Engine::for_tests(root);
         let mgr = deadpool_postgres::Manager::from_config(
             cfg,
@@ -13251,7 +13256,7 @@ mod account_gate_pg_tests {
         let inactive = AccountInfo {
             id: "google-off".into(), provider: "google".into(), kind: "subscription".into(),
             label: "google-off".into(), email: None, tint_ordinal: 0, auth: "authenticated".into(),
-            config_dir: Some("synthetic/google-off".into()), enabled: false, origin_org: None,
+            config_dir: Some(g_off_home.to_string_lossy().into_owned()), enabled: false, origin_org: None,
             marks: HashMap::new(), ord: 1, ambient: false, credential: 0, harness: None,
         };
         Arc::get_mut(&mut engine).unwrap().accounts = Accounts::for_tests(vec![g2, m1, inactive]);
@@ -13292,19 +13297,23 @@ mod account_gate_pg_tests {
 
         // 1. Native Antigravity at 100%: account_gate must allow trying the turn (no pre-turn refusal).
         let (a_agy_nat, ctx_agy_nat) = build("agy-nat", "hydrogen", "google", None).await;
-        assert!(a_agy_nat.account_gate(&ctx_agy_nat, None).is_ok(), "exhausted native Antigravity must be allowed to try its turn");
+        let res = a_agy_nat.account_gate(&ctx_agy_nat, None);
+        assert!(res.is_ok(), "exhausted native Antigravity must be allowed to try its turn: {res:?}");
 
         // 2. Registered Antigravity profile marked limited: must allow trying the turn.
         let (a_agy_prof, ctx_agy_prof) = build("agy-prof", "hydrogen", "google", Some("google-2")).await;
-        assert!(a_agy_prof.account_gate(&ctx_agy_prof, None).is_ok(), "marked Antigravity profile must be allowed to try its turn");
+        let res = a_agy_prof.account_gate(&ctx_agy_prof, None);
+        assert!(res.is_ok(), "marked Antigravity profile must be allowed to try its turn: {res:?}");
 
         // 3. Registered Muse account marked limited: must allow trying the turn.
         let (a_muse, ctx_muse) = build("muse-lim", "wonder", "muse", Some("muse-1")).await;
-        assert!(a_muse.account_gate(&ctx_muse, None).is_ok(), "marked Muse account must be allowed to try its turn");
+        let res = a_muse.account_gate(&ctx_muse, None);
+        assert!(res.is_ok(), "marked Muse account must be allowed to try its turn: {res:?}");
 
-        // 4. Control: inactive account is STILL refused by account_gate.
+        // 4. Control: inactive account is STILL refused by account_gate as inactive (not SignedOut).
         let (a_off, ctx_off) = build("agy-off", "hydrogen", "google", Some("google-off")).await;
-        assert!(a_off.account_gate(&ctx_off, None).is_err(), "inactive account must stay refused");
+        let off_err = a_off.account_gate(&ctx_off, None).unwrap_err().to_string();
+        assert!(off_err.contains("inactive"), "inactive account must stay refused as inactive, got: {off_err}");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
