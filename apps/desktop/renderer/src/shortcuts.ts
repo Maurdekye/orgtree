@@ -263,7 +263,7 @@ export const BUILTIN: (Shortcut & { why: string })[] = [
     why: 'Enter submits a one-line form field',
     sources: [R('canvas/accounts.tsx'), R('canvas/chartersettings.tsx'),
       R('canvas/openrouterkeys.tsx'), R('canvas/templates.tsx'), R('canvas/turnlimitssetting.tsx'),
-        R('canvas/lsbrowser.tsx'), R('canvas/deskcount.tsx')] },
+        R('canvas/lsbrowser.tsx'), R('canvas/deskcount.tsx'), R('canvas/backups.tsx')] },
   { keys: ['Tab'], action: 'Move focus',
     why: 'keeps Tab inside a dialog, or closes a menu as focus leaves it',
     sources: [R('canvas/modals.tsx'), R('canvas/tempdesk.tsx'), R('shell/menu.tsx'),
