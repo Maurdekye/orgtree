@@ -14,10 +14,20 @@
 - **If a folder named `temp` is already there, it now counts as one.** This applies at the top level of agents' folders and shared folders. Move anything you want to keep out of it.
 - **See what takes up space.** The settings of organizations, projects and agents show the size of their folders. **Empty temp folder** shows how much it frees, and asks first.
 
+## Chats and desks
+
+- **A desk keeps following new messages** when an event arrives and when your draft gets longer than three lines. Scrolling up still stops it right away.
+- **A click on a quote, link or button in a chat no longer gets lost** when older messages load at that moment.
+- **A new look for "Reply to selection".** The quote is small, says where it comes from and shortens long passages. Several passages share one block.
+- **A click on a quote takes you to the passage and stays there.** The view no longer jumps back at your next click.
+- **A reply to a project's presentation goes to the agent who presented it.** Before, it went to the project.
+- **Downloading works in desks opened in their own window.** Before, nothing happened there.
+- **Voice notes show only their player,** as in Hubchat. **Download** is in the right-click menu.
+
 ## Also new
 
-- **Voice notes show only their player,** as in Hubchat. **Download** is in the right-click menu.
-- **Downloading works in desks opened in their own window.** Before, nothing happened there.
+- **A short internet fault no longer signs you out of Google.** Agents on Antigravity wait and go on by themselves when the connection is back. If an account really is signed out, a waiting agent reports it once. Under **App settings > Providers**, the main Google account now has a **Refresh** button too.
+- **The Dead letters tab of a project is easier to read.** Each job has its own card with who sent it, what it was and why it was given up. **Details** shows the attempts.
 - **Setting up large organizations is faster.**
 - **The X of tall windows works everywhere.** Its upper part sometimes did nothing.
 
